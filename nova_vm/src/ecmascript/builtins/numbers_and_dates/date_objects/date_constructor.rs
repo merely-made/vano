@@ -14,7 +14,8 @@ use crate::{
 };
 
 use super::date_prototype::{
-    MS_PER_MINUTE, make_date, make_day, make_full_year, make_time, to_date_string, utc,
+    MONTH_NAMES, MS_PER_MINUTE, WEEKDAY_NAMES, date_from_time, make_date, make_day, make_full_year,
+    make_time, to_date_string, utc,
 };
 
 pub(crate) struct DateConstructor;
@@ -357,9 +358,8 @@ mod parse_date {
 
     /// Parse a date string according to the steps specified in [`Date.parse`][spec].
     ///
-    /// We parse three different formats:
+    /// We parse two formats:
     /// - The [`Date Time String Format`][spec-format] specified in the spec: `YYYY-MM-DDTHH:mm:ss.sssZ`
-    /// - The `toString` format: `Thu Jan 01 1970 00:00:00 GMT+0000`
     /// - The `toUTCString` format: `Thu, 01 Jan 1970 00:00:00 GMT`
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-date.parse
@@ -376,14 +376,57 @@ mod parse_date {
         //     return Some(t.unix_timestamp() * 1000 + i64::from(t.millisecond()));
         // }
 
-        // `toUTCString` format: `Thu, 01 Jan 1970 00:00:00 GMT`
-        // TODO:
-        // if let Ok(t) = PrimitiveDateTime::parse(&date, &format_description!("[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT[end]")) {
-        //     let t = t.assume_utc();
-        //     return Some(t.unix_timestamp() * 1000 + i64::from(t.millisecond()));
-        // }
+        parse_utc_string(date).unwrap_or(f64::NAN)
+    }
 
-        f64::NAN
+    fn parse_utc_string(date: &str) -> Option<f64> {
+        let mut fields = date.split(' ');
+        let weekday = fields.next()?.strip_suffix(',')?;
+        let day = two_digits(fields.next()?)?;
+        let month_name = fields.next()?;
+        let month = MONTH_NAMES.iter().position(|&name| name == month_name)?;
+        let year = fields.next()?;
+        let year_digits = year.strip_prefix('-').unwrap_or(year);
+        if !WEEKDAY_NAMES.contains(&weekday)
+            || !(1..=31).contains(&day)
+            || !(4..=6).contains(&year_digits.len())
+            || !year_digits.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let year = year.parse::<i32>().ok()?;
+
+        let mut clock = fields.next()?.split(':');
+        let hour = two_digits(clock.next()?)?;
+        let minute = two_digits(clock.next()?)?;
+        let second = two_digits(clock.next()?)?;
+        if hour > 23
+            || minute > 59
+            || second > 59
+            || clock.next().is_some()
+            || fields.next() != Some("GMT")
+            || fields.next().is_some()
+        {
+            return None;
+        }
+
+        let date = make_date(
+            make_day(year.into(), month as f64, day.into()),
+            make_time(hour.into(), minute.into(), second.into(), 0.0),
+        );
+        let date = DateValue::time_clip(date).get_f64()?;
+        // MakeDay normalizes overflow, but the formatter never emits it.
+        (date_from_time(date) == day).then_some(date)
+    }
+
+    fn two_digits(text: &str) -> Option<u8> {
+        let &[first, second] = text.as_bytes() else {
+            return None;
+        };
+        if !first.is_ascii_digit() || !second.is_ascii_digit() {
+            return None;
+        }
+        Some((first - b'0') * 10 + (second - b'0'))
     }
 
     /// Parses a date string according to the [`Date Time String Format`][spec].

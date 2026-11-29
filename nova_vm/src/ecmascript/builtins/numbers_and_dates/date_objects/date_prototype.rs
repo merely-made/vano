@@ -14,6 +14,11 @@ use crate::{
     heap::{IntrinsicFunctionIndexes, WellKnownSymbols},
 };
 
+pub(super) const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+pub(super) const MONTH_NAMES: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 pub(crate) struct DatePrototype;
 
 struct DatePrototypeGetDate;
@@ -1224,32 +1229,9 @@ impl DatePrototype {
             ));
         };
         // 5. Let weekday be the Name of the entry in Table 65 with the Number WeekDay(tv).
-        let weekday = match week_day(tv) {
-            0 => "Sun",
-            1 => "Mon",
-            2 => "Tue",
-            3 => "Wed",
-            4 => "Thu",
-            5 => "Fri",
-            6 => "Sat",
-            _ => unreachable!(),
-        };
+        let weekday = WEEKDAY_NAMES[usize::from(week_day(tv))];
         // 6. Let month be the Name of the entry in Table 66 with the Number MonthFromTime(tv).
-        let month = match month_from_time(tv) {
-            0 => "Jan",
-            1 => "Feb",
-            2 => "Mar",
-            3 => "Apr",
-            4 => "May",
-            5 => "Jun",
-            6 => "Jul",
-            7 => "Aug",
-            8 => "Sep",
-            9 => "Oct",
-            10 => "Nov",
-            11 => "Dec",
-            _ => unreachable!(),
-        };
+        let month = MONTH_NAMES[usize::from(month_from_time(tv))];
         // 7. Let day be ToZeroPaddedDecimalString(ℝ(DateFromTime(tv)), 2).
         let day = to_zero_padded_decimal_string(date_from_time(tv), 2);
         // 8. Let yv be YearFromTime(tv).
@@ -1617,7 +1599,7 @@ fn month_from_time(t: f64) -> u8 {
 /// The abstract operation DateFromTime takes argument t (a finite time value)
 /// and returns an integral Number in the inclusive interval from 1𝔽 to 31𝔽.
 /// It returns the day of the month in which t falls.
-fn date_from_time(t: f64) -> u8 {
+pub(super) fn date_from_time(t: f64) -> u8 {
     // 1. Let inLeapYear be InLeapYear(t).
     let in_leap_year = in_leap_year(t);
 
@@ -2260,32 +2242,9 @@ fn time_string(tv: f64) -> std::string::String {
 /// and returns a String.
 fn date_string(tv: f64) -> std::string::String {
     // 1. Let weekday be the Name of the entry in Table 65 with the Number WeekDay(tv).
-    let weekday = match week_day(tv) {
-        0 => "Sun",
-        1 => "Mon",
-        2 => "Tue",
-        3 => "Wed",
-        4 => "Thu",
-        5 => "Fri",
-        6 => "Sat",
-        _ => unreachable!(),
-    };
+    let weekday = WEEKDAY_NAMES[usize::from(week_day(tv))];
     // 2. Let month be the Name of the entry in Table 66 with the Number MonthFromTime(tv).
-    let month = match month_from_time(tv) {
-        0 => "Jan",
-        1 => "Feb",
-        2 => "Mar",
-        3 => "Apr",
-        4 => "May",
-        5 => "Jun",
-        6 => "Jul",
-        7 => "Aug",
-        8 => "Sep",
-        9 => "Oct",
-        10 => "Nov",
-        11 => "Dec",
-        _ => unreachable!(),
-    };
+    let month = MONTH_NAMES[usize::from(month_from_time(tv))];
     // 3. Let day be ToZeroPaddedDecimalString(ℝ(DateFromTime(tv)), 2).
     let day = to_zero_padded_decimal_string(date_from_time(tv), 2);
     // 4. Let yv be YearFromTime(tv).
