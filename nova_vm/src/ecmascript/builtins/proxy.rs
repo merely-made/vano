@@ -1018,13 +1018,59 @@ impl<'a> InternalMethods<'a> for Proxy<'a> {
 
     fn try_get<'gc>(
         self,
-        _: &mut Agent,
-        _: PropertyKey,
+        agent: &mut Agent,
+        property_key: PropertyKey,
         _: Value,
         _: Option<PropertyLookupCache>,
         gc: NoGcScope<'gc, '_>,
     ) -> TryResult<'gc, TryGetResult<'gc>> {
-        TryGetResult::Proxy(self.bind(gc)).into()
+        let fallback = TryGetResult::Proxy(self.bind(gc));
+        let ProxyHeapData::NonRevoked {
+            proxy_target: Object::Object(target),
+            proxy_handler: Object::Object(handler),
+            ..
+        } = self.get(agent)
+        else {
+            return fallback.into();
+        };
+
+        // Prove the trap is absent without invoking accessors or exotic prototypes.
+        let trap_key = BUILTIN_STRING_MEMORY.get.into();
+        if handler.property_storage().get(agent, trap_key).is_some() {
+            return fallback.into();
+        }
+        if let Some(prototype) = handler.internal_prototype(agent) {
+            let Object::Object(prototype) = prototype else {
+                return fallback.into();
+            };
+            if prototype.internal_prototype(agent).is_some()
+                || prototype.property_storage().get(agent, trap_key).is_some()
+            {
+                return fallback.into();
+            }
+        }
+
+        // Use raw storage so an ambient cache for a shape on the Proxy's side
+        // cannot be populated on the target's side. The caller keeps the
+        // original receiver when invoking an accessor.
+        let mut object = target.bind(gc);
+        loop {
+            if let Some((value, descriptor, _)) = object.property_storage().get(agent, property_key)
+            {
+                if let Some(value) = value {
+                    return TryGetResult::Value(value.bind(gc)).into();
+                }
+                return descriptor
+                    .and_then(|descriptor| descriptor.getter_function(gc))
+                    .map_or(TryGetResult::Unset, TryGetResult::Get)
+                    .into();
+            }
+            match object.internal_prototype(agent) {
+                Some(Object::Object(prototype)) => object = prototype.bind(gc),
+                None => return TryGetResult::Unset.into(),
+                Some(_) => return fallback.into(),
+            }
+        }
     }
 
     /// ### [10.5.8 \[\[Get\]\] ( P, Receiver )](https://tc39.es/ecma262/#sec-proxy-object-internal-methods-and-internal-slots-get-p-receiver)
