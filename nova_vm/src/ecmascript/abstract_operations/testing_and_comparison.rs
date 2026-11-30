@@ -80,9 +80,8 @@ pub(crate) fn is_array<'a, 'gc>(
 /// callable function with a [[Call]] internal method.
 ///
 /// > #### Note
-/// > Nova breaks with the specification to narrow the types automatically, and
-/// > returns an `Option<Function>`. Eventually this should become
-/// > `Option<Callable>` once callable proxies are supported.
+/// > This variant narrows the argument to a `Function`. Use `is_callable_value`
+/// > where the caller can accept proxy objects as well.
 pub(crate) fn is_callable<'a, 'b>(
     argument: impl TryInto<Function<'b>>,
     _: NoGcScope<'a, '_>,
@@ -93,9 +92,15 @@ pub(crate) fn is_callable<'a, 'b>(
     if let Ok(f) = argument.try_into() {
         Some(f.unbind())
     } else {
-        // TODO: Once this handles callable Proxies, remove special case in
-        // Proxy::is_callable.
         None
+    }
+}
+
+/// Tests for a [[Call]] internal method, including on proxy objects.
+pub(crate) fn is_callable_value(agent: &Agent, argument: Value, gc: NoGcScope) -> bool {
+    match argument {
+        Value::Proxy(proxy) => proxy.is_callable(agent, gc),
+        _ => is_callable(argument, gc).is_some(),
     }
 }
 

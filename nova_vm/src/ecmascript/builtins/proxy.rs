@@ -18,9 +18,10 @@ use crate::{
         InternalSlots, JsResult, Object, ObjectShape, OrdinaryObject, PropertyDescriptor,
         PropertyKey, PropertyLookupCache, PropertyOffset, SetAtOffsetProps, SetResult, String,
         TryError, TryGetResult, TryHasResult, TryResult, Value, call, call_function, construct,
-        create_array_from_list, create_property_key_list_from_array_like, get_object_method,
-        is_callable, is_compatible_property_descriptor, is_constructor, is_extensible,
-        object_handle, same_value, to_boolean, try_get_object_method, try_result_into_js,
+        create_array_from_list, create_property_key_list_from_array_like, get, get_object_method,
+        is_callable_value, is_compatible_property_descriptor, is_constructor, is_extensible,
+        object_handle, same_value, throw_not_callable, to_boolean, try_get, try_get_object_method,
+        try_get_result_into_value, try_result_into_js,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, ScopableCollection},
     heap::{
@@ -46,17 +47,9 @@ object_handle!(Proxy);
 arena_vec_access!(Proxy, 'a, ProxyHeapData, proxies);
 
 impl Proxy<'_> {
-    pub(crate) fn is_callable(self, agent: &Agent, gc: NoGcScope) -> bool {
+    pub(crate) fn is_callable(self, agent: &Agent, _: NoGcScope) -> bool {
         match self.get(agent) {
-            ProxyHeapData::NonRevoked { proxy_target, .. } => {
-                if let Object::Proxy(proxy_target) = proxy_target {
-                    // TODO: Remove this once is_callable handles callable
-                    // Proxies.
-                    proxy_target.is_callable(agent, gc)
-                } else {
-                    is_callable(*proxy_target, gc).is_some()
-                }
-            }
+            ProxyHeapData::NonRevoked { callable, .. } => *callable,
             ProxyHeapData::_RevokedCallable => true,
             ProxyHeapData::_Revoked => false,
         }
@@ -1686,13 +1679,12 @@ impl<'a> InternalMethods<'a> for Proxy<'a> {
         } = validate_non_revoked_proxy(agent, self, nogc)
             .unbind()?
             .bind(nogc);
+        agent.check_call_depth(nogc).unbind()?;
         // 5. Let trap be ? GetMethod(handler, "apply").
-        let trap = if let Some(trap) = try_result_into_js(try_get_object_method(
-            agent,
-            handler,
-            BUILTIN_STRING_MEMORY.apply.into(),
-            nogc,
-        ))
+        let apply = BUILTIN_STRING_MEMORY.apply.into();
+        let trap = if let Some(trap) = try_result_into_js(try_get_result_into_value(try_get(
+            agent, handler, apply, None, nogc,
+        )))
         .unbind()?
         .bind(nogc)
         {
@@ -1706,9 +1698,7 @@ impl<'a> InternalMethods<'a> for Proxy<'a> {
                 let handler = handler.unbind();
                 args.with_scoped(
                     agent,
-                    |agent, _, gc| {
-                        get_object_method(agent, handler, BUILTIN_STRING_MEMORY.apply.into(), gc)
-                    },
+                    |agent, _, gc| get(agent, handler, apply, gc),
                     gc.reborrow(),
                 )
                 .unbind()?
@@ -1722,7 +1712,7 @@ impl<'a> InternalMethods<'a> for Proxy<'a> {
             trap
         };
         // 6. If trap is undefined, then
-        let Some(trap) = trap else {
+        if trap.is_undefined() || trap.is_null() {
             // a. Return ? Call(target, thisArgument, argumentsList).
             return call(
                 agent,
@@ -1731,11 +1721,14 @@ impl<'a> InternalMethods<'a> for Proxy<'a> {
                 Some(arguments_list.unbind()),
                 gc,
             );
-        };
+        }
+        if !is_callable_value(agent, trap, gc.nogc()) {
+            return Err(throw_not_callable(agent, gc.into_nogc()).unbind());
+        }
         // 7. Let argArray be CreateArrayFromList(argumentsList).
         let arg_array = create_array_from_list(agent, arguments_list.as_slice(), gc.nogc());
         // 8. Return ? Call(trap, handler, « target, thisArgument, argArray »).
-        call_function(
+        call(
             agent,
             trap.unbind(),
             handler.unbind().into(),
@@ -1885,9 +1878,11 @@ pub fn proxy_create<'a>(
         ));
     };
     // 3. Let P be MakeBasicObject(« [[ProxyHandler]], [[ProxyTarget]] »).
+    let callable = is_callable_value(agent, target.into(), gc);
     let p = agent.heap.create(ProxyHeapData::NonRevoked {
         proxy_target: target,
         proxy_handler: handler,
+        callable,
     });
     // 4. Set P's essential internal methods, except for [[Call]] and
     // [[Construct]], to the definitions specified in 10.5.

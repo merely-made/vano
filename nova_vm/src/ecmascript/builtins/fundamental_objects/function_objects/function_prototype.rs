@@ -10,9 +10,9 @@ use crate::{
         BuiltinIntrinsic, BuiltinIntrinsicConstructor, ExceptionType, Function, InternalSlots,
         JsResult, Number, OrdinaryObject, PropertyKey, Realm, SetFunctionNamePrefix, String,
         TryError, TryGetResult, TryResult, Value, bound_function_create,
-        builders::BuiltinFunctionBuilder, call_function, create_list_from_array_like,
-        handle_try_get_result, has_own_property, is_callable, ordinary_has_instance,
-        set_function_name, to_integer_or_infinity_number, try_get, try_has_own_property,
+        builders::BuiltinFunctionBuilder, call, create_list_from_array_like, handle_try_get_result,
+        has_own_property, is_callable, is_callable_value, ordinary_has_instance, set_function_name,
+        to_integer_or_infinity_number, try_get, try_has_own_property,
     },
     engine::{Bindable, GcScope, Scopable},
     heap::{
@@ -104,21 +104,21 @@ impl FunctionPrototype {
         let this_arg = args.get(0).bind(gc.nogc());
         let arg_array = args.get(1).bind(gc.nogc());
         // 1. Let func be the this value.
-        let Some(func) = is_callable(this_value, gc.nogc()) else {
+        if !is_callable_value(agent, this_value, gc.nogc()) {
             // 2. If IsCallable(func) is false, throw a TypeError exception.
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Not a callable value",
                 gc.into_nogc(),
             ));
-        };
+        }
         if arg_array.is_undefined() || arg_array.is_null() {
             // 3. If argArray is either undefined or null, then
             //   a. TODO: Perform PrepareForTailCall().
             //   b. Return ? Call(func, thisArg).
-            return call_function(agent, func.unbind(), this_arg.unbind(), None, gc);
+            return call(agent, this_value.unbind(), this_arg.unbind(), None, gc);
         }
-        let func = func.scope(agent, gc.nogc());
+        let func = this_value.scope(agent, gc.nogc());
         let this_arg = this_arg.scope(agent, gc.nogc());
         // 4. Let argList be ? CreateListFromArrayLike(argArray).
         let args_list = create_list_from_array_like(agent, arg_array.unbind(), gc.reborrow())
@@ -126,7 +126,7 @@ impl FunctionPrototype {
             .bind(gc.nogc());
         // 5. TODO: Perform PrepareForTailCall().
         // 6.Return ? Call(func, thisArg, argList).
-        call_function(
+        call(
             agent,
             func.get(agent),
             this_arg.get(agent),
@@ -327,20 +327,26 @@ impl FunctionPrototype {
         let nogc = gc.nogc();
         let this_value = this_value.bind(nogc);
         let this_arg = args.get(0).bind(nogc);
-        let Some(func) = is_callable(this_value, nogc) else {
+        if !is_callable_value(agent, this_value, nogc) {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Not a callable value",
                 gc.into_nogc(),
             ));
-        };
+        }
         // TODO: PrepareForTailCall
         let args = if !args.is_empty() {
             args.slice_from(1)
         } else {
             args
         };
-        call_function(agent, func.unbind(), this_arg.unbind(), Some(args), gc)
+        call(
+            agent,
+            this_value.unbind(),
+            this_arg.unbind(),
+            Some(args),
+            gc,
+        )
     }
 
     fn to_string<'gc>(

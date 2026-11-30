@@ -6,8 +6,8 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, ExceptionType,
         InternalMethods, JsResult, Object, PropertyDescriptor, Realm, String, Value,
-        builders::OrdinaryObjectBuilder, call_function, construct, create_array_from_list,
-        create_list_from_array_like, is_callable, is_constructor, to_property_key_complex,
+        builders::OrdinaryObjectBuilder, call, construct, create_array_from_list,
+        create_list_from_array_like, is_callable_value, is_constructor, to_property_key_complex,
         to_property_key_simple, try_result_into_js,
     },
     engine::{Bindable, GcScope, Scopable},
@@ -137,13 +137,13 @@ impl ReflectObject {
         let arguments_list = arguments.get(2).bind(nogc);
 
         // 1. If IsCallable(target) is false, throw a TypeError exception.
-        let Some(target) = is_callable(target, nogc) else {
+        if !is_callable_value(agent, target, nogc) {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Value is not callable",
                 gc.into_nogc(),
             ));
-        };
+        }
         let target = target.scope(agent, nogc);
         let this_argument = this_argument.scope(agent, nogc);
         // 2. Let args be ? CreateListFromArrayLike(argumentsList).
@@ -152,7 +152,7 @@ impl ReflectObject {
             .bind(gc.nogc());
         // TODO: 3. Perform PrepareForTailCall().
         // 4. Return ? Call(target, thisArgument, args)
-        call_function(
+        call(
             agent,
             target.get(agent),
             this_argument.get(agent),

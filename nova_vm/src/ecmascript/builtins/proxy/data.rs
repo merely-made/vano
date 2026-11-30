@@ -16,6 +16,8 @@ pub(crate) enum ProxyHeapData<'a> {
         proxy_target: Object<'a>,
         /// [[ProxyHandler]]
         proxy_handler: Object<'a>,
+        /// Whether [[Call]] was installed when this proxy was created.
+        callable: bool,
     },
     /// A callable Proxy was revoked.
     _RevokedCallable,
@@ -30,6 +32,7 @@ impl HeapMarkAndSweep for ProxyHeapData<'static> {
         let Self::NonRevoked {
             proxy_target,
             proxy_handler,
+            ..
         } = self
         else {
             return;
@@ -42,6 +45,7 @@ impl HeapMarkAndSweep for ProxyHeapData<'static> {
         let Self::NonRevoked {
             proxy_target,
             proxy_handler,
+            ..
         } = self
         else {
             return;

@@ -667,18 +667,20 @@ pub(crate) fn call<'gc>(
     arguments_list: Option<ArgumentsList>,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    // 1. If argumentsList is not present, set argumentsList to a new empty List.
-    let arguments_list = arguments_list.unwrap_or_default();
     // 2. If IsCallable(F) is false, throw a TypeError exception.
-    match is_callable(f, gc.nogc()) {
-        None => Err(throw_not_callable(agent, gc.into_nogc()).unbind()),
-        // 3. Return ? F.[[Call]](V, argumentsList).
-        Some(f) => {
-            let current_stack_size = agent.stack_refs.borrow().len();
-            let result = f.unbind().internal_call(agent, v, arguments_list, gc);
-            agent.stack_refs.borrow_mut().truncate(current_stack_size);
-            result
+    // 3. Return ? F.[[Call]](V, argumentsList).
+    if let Value::Proxy(proxy) = f {
+        if !proxy.is_callable(agent, gc.nogc()) {
+            return Err(throw_not_callable(agent, gc.into_nogc()).unbind());
         }
+        let current_stack_size = agent.stack_refs.borrow().len();
+        let result = proxy.internal_call(agent, v, arguments_list.unwrap_or_default(), gc);
+        agent.stack_refs.borrow_mut().truncate(current_stack_size);
+        result
+    } else if let Some(f) = is_callable(f, gc.nogc()) {
+        call_function(agent, f.unbind(), v, arguments_list, gc)
+    } else {
+        Err(throw_not_callable(agent, gc.into_nogc()).unbind())
     }
 }
 
@@ -1095,9 +1097,9 @@ pub(crate) fn create_list_from_array_like<'gc>(
         }
         // TODO: TypedArrays
         _ if obj.is_object() => {
-            let object = Object::try_from(obj).unwrap();
+            let object = Object::try_from(obj).unwrap().scope(agent, gc.nogc());
             // 3. Let len be ? LengthOfArrayLike(obj).
-            let len = length_of_array_like(agent, object, gc.reborrow()).unbind()?;
+            let len = length_of_array_like(agent, object.get(agent), gc.reborrow()).unbind()?;
             let len = usize::try_from(len).unwrap();
             // 4. Let list be a new empty list.
             let mut list = Vec::<Value>::with_capacity(len).scope(agent, gc.nogc());
@@ -1108,12 +1110,18 @@ pub(crate) fn create_list_from_array_like<'gc>(
                 // b. Let next be ? Get(obj, indexName).
                 let next = get(
                     agent,
-                    object,
+                    object.get(agent),
                     PropertyKey::Integer(SmallInteger::try_from(i as u64).unwrap()),
                     gc.reborrow(),
                 )
-                .unbind()?
-                .bind(gc.nogc());
+                .unbind();
+                let next = match next {
+                    Ok(next) => next.bind(gc.nogc()),
+                    Err(error) => {
+                        drop(list.take(agent));
+                        return Err(error);
+                    }
+                };
                 // d. Append next to list.
                 list.push(agent, next);
                 // e. Set index to index + 1.
