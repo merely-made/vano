@@ -47,6 +47,16 @@ object_handle!(Proxy);
 arena_vec_access!(Proxy, 'a, ProxyHeapData, proxies);
 
 impl Proxy<'_> {
+    pub(crate) fn has_is_html_dda(self, agent: &Agent) -> bool {
+        matches!(
+            self.get(agent),
+            ProxyHeapData::NonRevoked {
+                is_html_dda: true,
+                ..
+            }
+        )
+    }
+
     pub(crate) fn is_callable(self, agent: &Agent, _: NoGcScope) -> bool {
         match self.get(agent) {
             ProxyHeapData::NonRevoked { callable, .. } => *callable,
@@ -1861,6 +1871,28 @@ pub fn proxy_create<'a>(
     handler: Value,
     gc: NoGcScope<'a, '_>,
 ) -> JsResult<'a, Proxy<'a>> {
+    proxy_create_with_html_dda(agent, target, handler, false, gc)
+}
+
+/// Creates the host proxy implementing `document.all` with the `[[IsHTMLDDA]]` slot.
+/// A JavaScript proxy created around it does not inherit that slot.
+/// Returns a TypeError if either argument is not an object.
+pub fn html_dda_proxy_create<'a>(
+    agent: &mut Agent,
+    target: Value,
+    handler: Value,
+    gc: NoGcScope<'a, '_>,
+) -> JsResult<'a, Proxy<'a>> {
+    proxy_create_with_html_dda(agent, target, handler, true, gc)
+}
+
+fn proxy_create_with_html_dda<'a>(
+    agent: &mut Agent,
+    target: Value,
+    handler: Value,
+    is_html_dda: bool,
+    gc: NoGcScope<'a, '_>,
+) -> JsResult<'a, Proxy<'a>> {
     // 1. If target is not an Object, throw a TypeError exception.
     let Ok(target) = Object::try_from(target.unbind()) else {
         return Err(agent.throw_exception_with_static_message(
@@ -1883,6 +1915,7 @@ pub fn proxy_create<'a>(
         proxy_target: target,
         proxy_handler: handler,
         callable,
+        is_html_dda,
     });
     // 4. Set P's essential internal methods, except for [[Call]] and
     // [[Construct]], to the definitions specified in 10.5.

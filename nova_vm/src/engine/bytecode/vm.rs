@@ -1247,7 +1247,7 @@ pub(crate) fn typeof_operator(agent: &Agent, val: Value, gc: NoGcScope) -> Strin
         // 5. If val is null, return "object".
         Value::Null |
         // 11. Assert: val is an Object.
-        // 12. NOTE: This step is replaced in section B.3.6.3.
+        // 12. Annex B's [[IsHTMLDDA]] case is handled in the proxy branch.
         Value::Object(_)  |
         Value::Array(_)  |
         Value::Error(_)  |
@@ -1320,7 +1320,9 @@ pub(crate) fn typeof_operator(agent: &Agent, val: Value, gc: NoGcScope) -> Strin
         Value::BuiltinPromiseFinallyFunction(_) |
         Value::BuiltinProxyRevokerFunction => BUILTIN_STRING_MEMORY.function,
         Value::Proxy(proxy) => {
-            if proxy.is_callable(agent, gc) {
+            if proxy.has_is_html_dda(agent) {
+                BUILTIN_STRING_MEMORY.undefined
+            } else if proxy.is_callable(agent, gc) {
                 BUILTIN_STRING_MEMORY.function
             } else {
                 BUILTIN_STRING_MEMORY.object

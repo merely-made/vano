@@ -18,6 +18,8 @@ pub(crate) enum ProxyHeapData<'a> {
         proxy_handler: Object<'a>,
         /// Whether [[Call]] was installed when this proxy was created.
         callable: bool,
+        /// Whether the host installed [[IsHTMLDDA]] on this proxy.
+        is_html_dda: bool,
     },
     /// A callable Proxy was revoked.
     _RevokedCallable,

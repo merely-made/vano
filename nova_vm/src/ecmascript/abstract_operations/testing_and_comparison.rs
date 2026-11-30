@@ -611,10 +611,12 @@ pub(crate) fn is_loosely_equal<'a>(
         return Ok(true);
     }
 
-    // TODO:
-    // 4. Perform the following steps:
-    // a. If x is an Object, x has an [[IsHTMLDDA]] internal slot, and y is either undefined or null, return true.
-    // b. If x is either undefined or null, y is an Object, and y has an [[IsHTMLDDA]] internal slot, return true.
+    // B.3.6.2: Objects with [[IsHTMLDDA]] are loosely equal to null and undefined.
+    if let (Value::Proxy(proxy), Value::Undefined | Value::Null)
+    | (Value::Undefined | Value::Null, Value::Proxy(proxy)) = (x, y)
+    {
+        return Ok(proxy.has_is_html_dda(agent));
+    }
 
     // 5. If x is a Number and y is a String, return ! IsLooselyEqual(x, ! ToNumber(y)).
     if let (Ok(x), Ok(y)) = (Number::try_from(x), String::try_from(y)) {

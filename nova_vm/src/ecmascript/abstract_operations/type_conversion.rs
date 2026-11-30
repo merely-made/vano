@@ -217,7 +217,10 @@ pub(crate) fn to_boolean(agent: &Agent, argument: Value) -> bool {
         return false;
     }
 
-    // 3. NOTE: This step is replaced in section B.3.6.1.
+    // B.3.6.1: Objects with [[IsHTMLDDA]] are falsy.
+    if let Value::Proxy(proxy) = argument {
+        return !proxy.has_is_html_dda(agent);
+    }
 
     // 4. Return true.
     true
