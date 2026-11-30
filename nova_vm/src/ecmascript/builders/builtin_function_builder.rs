@@ -492,6 +492,7 @@ impl
             realm: self.realm,
             initial_name: Some(self.name.0),
             behaviour: self.behaviour.0,
+            captures: None,
         };
 
         let slot = self
@@ -546,6 +547,7 @@ impl
             realm,
             initial_name: Some(name),
             behaviour,
+            captures: None,
         };
 
         let slot = agent
@@ -595,6 +597,7 @@ impl<T: Into<Object<'static>>>
             realm,
             initial_name: Some(name),
             behaviour,
+            captures: None,
         };
 
         let slot = agent

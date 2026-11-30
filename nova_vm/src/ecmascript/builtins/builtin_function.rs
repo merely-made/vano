@@ -7,9 +7,9 @@ use std::{borrow::Cow, ptr::NonNull};
 
 use crate::{
     ecmascript::{
-        Agent, BUILTIN_STRING_MEMORY, BuiltinFunctionHeapData, ExceptionType, ExecutionContext,
-        Function, FunctionInternalProperties, InternalSlots, JsResult, Object, OrdinaryObject,
-        PropertyKey, Realm, ScopedValuesIterator, String, Value, function_handle,
+        Agent, Array, BUILTIN_STRING_MEMORY, BuiltinFunctionHeapData, ExceptionType,
+        ExecutionContext, Function, FunctionInternalProperties, InternalSlots, JsResult, Object,
+        OrdinaryObject, PropertyKey, Realm, ScopedValuesIterator, String, Value, function_handle,
     },
     engine::{Bindable, GcScope, HeapRootCollection, NoGcScope, bindable_handle},
     heap::{
@@ -854,8 +854,40 @@ pub fn create_builtin_function<'a>(
             // 8. Set func.[[Realm]] to realm.
             realm,
             object_index,
+            captures: None,
         })
         .bind(gc)
+}
+
+/// Creates a native function with private captures that travel with it through GC and snapshots.
+pub fn create_builtin_function_with_captures<'a>(
+    agent: &mut Agent,
+    behaviour: Behaviour,
+    args: BuiltinFunctionArgs,
+    captures: &[Value],
+    gc: NoGcScope<'a, '_>,
+) -> BuiltinFunction<'a> {
+    let captures = Array::from_slice(agent, captures, gc);
+    let function = create_builtin_function(agent, behaviour, args, gc);
+    function.get_mut(agent).captures = Some(captures.unbind());
+    function
+}
+
+/// Returns capture `index` for the active native function.
+///
+/// # Panics
+///
+/// Panics when called outside of a function execution context.
+pub fn active_builtin_capture<'a>(
+    agent: &Agent,
+    index: usize,
+    gc: NoGcScope<'a, '_>,
+) -> Option<Value<'a>> {
+    let Function::BuiltinFunction(function) = agent.active_function_object(gc) else {
+        return None;
+    };
+    let captures = function.get(agent).captures.bind(gc)?;
+    captures.as_slice(agent).get(index).copied().flatten()
 }
 
 impl<'a> CreateHeapData<BuiltinFunctionHeapData<'a>, BuiltinFunction<'a>> for Heap {
@@ -895,10 +927,12 @@ impl HeapMarkAndSweep for BuiltinFunctionHeapData<'static> {
             realm,
             initial_name,
             behaviour: _,
+            captures,
         } = self;
         realm.mark_values(queues);
         initial_name.mark_values(queues);
         object_index.mark_values(queues);
+        captures.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -908,9 +942,11 @@ impl HeapMarkAndSweep for BuiltinFunctionHeapData<'static> {
             realm,
             initial_name,
             behaviour: _,
+            captures,
         } = self;
         realm.sweep_values(compactions);
         initial_name.sweep_values(compactions);
         object_index.sweep_values(compactions);
+        captures.sweep_values(compactions);
     }
 }

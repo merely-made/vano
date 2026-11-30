@@ -8,8 +8,8 @@ pub(crate) use data::*;
 
 use crate::{
     ecmascript::{
-        Agent, InternalMethods, InternalSlots, OrdinaryObject, ProtoIntrinsics, Value, WeakKey,
-        object_handle,
+        Agent, InternalMethods, InternalSlots, Object, OrdinaryObject, ProtoIntrinsics, Value,
+        WeakKey, object_handle,
     },
     engine::Bindable,
     heap::{
@@ -33,6 +33,11 @@ object_handle!(WeakMap);
 arena_vec_access!(WeakMap, 'a, WeakMapRecord, weak_maps);
 
 impl<'m> WeakMap<'m> {
+    /// Reads an object-keyed entry without invoking JavaScript or unwrapping proxies.
+    pub fn get_object_entry(self, agent: &mut Agent, key: Object<'m>) -> Option<Value<'m>> {
+        self.get_v(agent, key.into())
+    }
+
     pub(crate) fn delete(self, agent: &mut Agent, key: WeakKey<'m>) -> bool {
         self.get_mut(agent).delete(key)
     }
