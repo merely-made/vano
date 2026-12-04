@@ -272,98 +272,35 @@ impl<'a> String<'a> {
         strings: impl AsRef<[Self]>,
         gc: NoGcScope<'gc, '_>,
     ) -> String<'gc> {
-        // TODO: This function will need heavy changes once we support creating
-        // WTF-8 strings, since WTF-8 concatenation isn't byte concatenation.
-
-        // We use this status enum so we can reuse one of the heap string inputs
-        // if the output would be identical, and so we don't allocate at all
-        // until it's clear we need a new heap string.
-        enum Status<'a> {
-            Empty,
-            ExistingString(HeapString<'a>),
-            SmallString { data: [u8; 7], len: usize },
-            String(Wtf8Buf),
-        }
         let strings = strings.as_ref();
-        let mut status = if strings.len() > 1 {
-            let len = strings.iter().fold(0usize, |a, s| a + s.len_(agent));
-            if len > 7 {
-                Status::String(Wtf8Buf::with_capacity(len))
-            } else {
-                Status::Empty
-            }
-        } else {
-            Status::Empty
-        };
+        let mut nonempty = strings.iter().filter(|s| !s.is_empty_string());
+        let Some(first) = nonempty.next() else { return String::EMPTY_STRING };
+        if nonempty.next().is_none() {
+            return first.bind(gc);
+        }
 
-        fn push_string_to_wtf8(agent: &Agent, buf: &mut Wtf8Buf, string: String) {
-            match string {
-                String::String(s) => {
-                    buf.push_wtf8(s.get(agent).as_wtf8());
-                }
-                String::SmallString(s) => {
-                    buf.push_wtf8(s.as_wtf8());
-                }
+        let byte_len = strings.iter().map(|s| s.len_(agent)).sum();
+        if byte_len <= 7 {
+            // The stack fast path can copy complete scalar strings. Crossing
+            // a surrogate boundary requires WTF-8 concatenation below.
+            let mut bytes = [0; 7];
+            let mut end = 0;
+            for string in strings {
+                let Some(text) = string.as_str(agent) else { break };
+                bytes[end..end + text.len()].copy_from_slice(text.as_bytes());
+                end += text.len();
+            }
+            if end == byte_len {
+                let scalar = core::str::from_utf8(&bytes[..end]).unwrap();
+                return SmallString::try_from(scalar).unwrap().into();
             }
         }
 
+        let mut result = Wtf8Buf::with_capacity(byte_len);
         for string in strings {
-            if string.is_empty_string() {
-                continue;
-            }
-
-            match &mut status {
-                Status::Empty => {
-                    status = match string {
-                        String::SmallString(smstr) => Status::SmallString {
-                            data: *smstr.data(),
-                            len: smstr.len(),
-                        },
-                        String::String(idx) => Status::ExistingString(*idx),
-                    };
-                }
-                Status::ExistingString(s) => {
-                    let s = *s;
-                    let mut result =
-                        Wtf8Buf::with_capacity(s.get(agent).len() + string.len_(agent));
-                    result.push_wtf8(s.get(agent).as_wtf8());
-                    push_string_to_wtf8(agent, &mut result, *string);
-                    status = Status::String(result)
-                }
-                Status::SmallString { data, len } => {
-                    let string_len = string.len_(agent);
-                    if *len + string_len <= 7 {
-                        let String::SmallString(smstr) = string else {
-                            unreachable!()
-                        };
-                        data[*len..(*len + string_len)]
-                            .copy_from_slice(&smstr.data()[..string_len]);
-                        *len += string_len;
-                    } else {
-                        let mut result = Wtf8Buf::with_capacity(*len + string_len);
-                        // SAFETY: Since SmallStrings are guaranteed UTF-8, `&data[..len]` is the result
-                        // of concatenating UTF-8 strings, which is always valid UTF-8.
-                        result.push_str(unsafe { core::str::from_utf8_unchecked(&data[..*len]) });
-                        push_string_to_wtf8(agent, &mut result, *string);
-                        status = Status::String(result);
-                    }
-                }
-                Status::String(buffer) => push_string_to_wtf8(agent, buffer, *string),
-            }
+            result.push_wtf8(string.as_wtf8(agent));
         }
-
-        match status {
-            Status::Empty => String::EMPTY_STRING,
-            Status::ExistingString(idx) => String::String(idx.bind(gc)),
-            Status::SmallString { data, len } => {
-                // SAFETY: Since SmallStrings are guaranteed UTF-8, `&data[..len]` is the result of
-                // concatenating UTF-8 strings, which is always valid UTF-8.
-                let str_slice = unsafe { core::str::from_utf8_unchecked(&data[..len]) };
-                // SAFETY: small statuses are guaranteed to be 7 bytes or fewer.
-                unsafe { SmallString::from_str_unchecked(str_slice) }.into()
-            }
-            Status::String(string) => agent.heap.create(string).bind(gc),
-        }
+        agent.heap.create(result).bind(gc)
     }
 
     /// Byte length of the string.

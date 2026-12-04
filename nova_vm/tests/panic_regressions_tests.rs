@@ -29,6 +29,22 @@ fn run_script<'gc>(
 }
 
 #[test]
+fn concatenation_preserves_utf16_at_inline_string_boundaries() {
+    let mut agent = GcAgent::new(AgentOptions::default(), &DefaultHostHooks);
+    let realm = agent.create_default_realm();
+    agent.run_in_realm(&realm, |agent, gc| {
+        let value = run_script(agent, r#"
+            const high = String.fromCharCode(0xd83d), low = String.fromCharCode(0xde80);
+            high + low === '🚀' && high.concat('', low) === '🚀' &&
+                'x' + high + low === 'x🚀' && 'longer:' + high + low === 'longer:🚀' &&
+                low + high === '\uDE80\uD83D' && high + '' === high && 'é' + 'x' === 'éx'
+        "#, gc);
+        assert_eq!(value, Value::Boolean(true));
+    });
+    agent.remove_realm(realm);
+}
+
+#[test]
 fn tagged_template_installs_raw_on_its_existing_array_object() {
     let mut agent = GcAgent::new(AgentOptions::default(), &DefaultHostHooks);
     let realm = agent.create_default_realm();
