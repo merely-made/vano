@@ -489,6 +489,8 @@ fn internalize_json_property<'a>(
     reviver: Scoped<Function>,
     mut gc: GcScope<'a, '_>,
 ) -> JsResult<'a, Value<'a>> {
+    // Each level of a deeply nested value recurses on the native stack.
+    agent.check_call_depth(gc.nogc()).unbind()?;
     // 1. Let val be ? Get(holder, name).
     let val = get(
         agent,
@@ -943,6 +945,8 @@ fn serialize_json_object<'a, 'b>(
     value: Object<'static>,
     mut gc: GcScope<'a, 'b>,
 ) -> JsResult<'a, ()> {
+    // Each level of a deeply nested value recurses on the native stack.
+    agent.check_call_depth(gc.nogc()).unbind()?;
     let value = value.bind(gc.nogc());
     // 1. If state.[[Stack]] contains value, throw a TypeError exception
     //    because the structure is cyclical.
@@ -1113,6 +1117,8 @@ fn serialize_json_array<'a, 'b>(
     value: Object<'static>,
     mut gc: GcScope<'a, 'b>,
 ) -> JsResult<'a, ()> {
+    // Each level of a deeply nested value recurses on the native stack.
+    agent.check_call_depth(gc.nogc()).unbind()?;
     let value = value.bind(gc.nogc());
     // 1. If state.[[Stack]] contains value, throw a TypeError exception because the structure is cyclical.
     if state

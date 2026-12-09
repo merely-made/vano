@@ -50,3 +50,16 @@ fn json_parse_grammar_and_values() {
         "#,
     );
 }
+
+/// A reviver or `JSON.stringify` over a very deep value throws a RangeError
+/// instead of overflowing the native stack.
+#[test]
+fn deep_values_throw_instead_of_overflowing() {
+    script_is_true(
+        r#"
+        const text = '['.repeat(100000) + ']'.repeat(100000);
+        function range(f) { try { f(); return false; } catch (e) { return e instanceof RangeError; } }
+        range(() => JSON.parse(text, (k, v) => v)) && range(() => JSON.stringify(JSON.parse(text)))
+        "#,
+    );
+}
