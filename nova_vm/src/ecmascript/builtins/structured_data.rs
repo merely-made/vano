@@ -10,6 +10,8 @@ mod atomics_object;
 mod data_view_objects;
 #[cfg(feature = "json")]
 mod json_object;
+#[cfg(feature = "json")]
+mod json_parse;
 #[cfg(feature = "shared-array-buffer")]
 mod shared_array_buffer_objects;
 

@@ -34,15 +34,13 @@ ryu-js = { workspace = true }
 small_string = { path = "../small_string", version = "1.0.0" }
 soavec = { workspace = true }
 soavec_derive = { workspace = true }
-sonic-rs = { workspace = true, optional = true }
 unicode-normalization = { workspace = true }
 wtf8 = { workspace = true }
 xsum = { workspace = true }
 temporal_rs = { workspace = true, optional = true }
 
 # Browser wasm uses JavaScript's crypto source. `ahash` omits its runtime RNG on
-# wasm, and Genet's vendored sonic-rs does the same, so nothing pulls
-# getrandom 0.3 on wasm. Only `rand`'s getrandom 0.4 branch needs the JS backend.
+# wasm, so nothing pulls getrandom 0.3 on wasm. Only `rand`'s getrandom 0.4 branch needs the JS backend.
 [target.'cfg(target_family = "wasm")'.dependencies]
 ahash = { workspace = true, features = ["std"] }
 ecmascript_atomics = { workspace = true, optional = true, features = ["single-threaded"] }
@@ -75,7 +73,7 @@ atomics = [
 
 ]
 date = []
-json = ["dep:sonic-rs"]
+json = []
 math = []
 regexp = ["dep:regress"]
 shared-array-buffer = ["array-buffer", "dep:ecmascript_atomics"]
