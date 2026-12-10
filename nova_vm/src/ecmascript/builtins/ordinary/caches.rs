@@ -435,6 +435,42 @@ impl Caches<'static> {
             range,
             bits,
         );
+        // Shapes and prototypes in a cache are held weakly: a cache keyed by a
+        // property name is shared by every realm in the agent, so a strong
+        // entry would keep a removed realm's shapes (and through them its
+        // intrinsics) alive. An entry whose shape or prototype died is
+        // cleared; a lookup then takes the slow path and refills it.
+        for (record, prototypes) in self
+            .property_lookup_caches
+            .iter_mut()
+            .zip(self.property_lookup_cache_prototypes.iter_mut())
+        {
+            for ((shape, offset), prototype) in record
+                .shapes
+                .iter_mut()
+                .zip(record.offsets.iter_mut())
+                .zip(prototypes.prototypes.iter_mut())
+            {
+                let Some(old_shape) = *shape else {
+                    debug_assert!(prototype.is_none());
+                    continue;
+                };
+                let new_shape = old_shape.sweep_weak_reference(compactions);
+                let new_prototype = prototype.map(|p| p.sweep_weak_reference(compactions));
+                match (new_shape, new_prototype) {
+                    (Some(s), None) => *shape = Some(s),
+                    (Some(s), Some(Some(p))) => {
+                        *shape = Some(s);
+                        *prototype = Some(p);
+                    }
+                    _ => {
+                        *shape = None;
+                        *offset = PropertyOffset(0);
+                        *prototype = None;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -999,33 +1035,28 @@ impl HeapMarkAndSweep for PropertyLookupCache<'static> {
 impl HeapMarkAndSweep for PropertyLookupCacheRecord<'static> {
     fn mark_values(&self, queues: &mut WorkQueues) {
         let Self {
-            shapes,
+            // Shapes are held weakly; see `Caches::sweep_cache`.
+            shapes: _,
             offsets: _,
             next: next_cache,
         } = self;
-        shapes.as_slice().mark_values(queues);
         next_cache.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         let Self {
-            shapes,
+            // Shapes are swept weakly in `Caches::sweep_cache`.
+            shapes: _,
             offsets: _,
             next: next_cache,
         } = self;
-        shapes.as_mut_slice().sweep_values(compactions);
         next_cache.sweep_values(compactions);
     }
 }
 
 impl HeapMarkAndSweep for PropertyLookupCacheRecordPrototypes<'static> {
-    fn mark_values(&self, queues: &mut WorkQueues) {
-        let Self { prototypes } = self;
-        prototypes.as_slice().mark_values(queues);
-    }
+    // Prototypes are held and swept weakly in `Caches::sweep_cache`.
+    fn mark_values(&self, _queues: &mut WorkQueues) {}
 
-    fn sweep_values(&mut self, compactions: &CompactionLists) {
-        let Self { prototypes } = self;
-        prototypes.as_mut_slice().sweep_values(compactions);
-    }
+    fn sweep_values(&mut self, _compactions: &CompactionLists) {}
 }

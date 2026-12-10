@@ -981,10 +981,10 @@ bindable_handle!(ObjectShapeTransitionMap);
 
 /// Lookup-table to find a root Object Shape for a given prototype.
 ///
-/// > NOTE: The values in the map are held weakly, while keys are held
-/// > strongly. We do not mind keeping the prototype object in memory a single
-/// > extra GC collection cycle. Entries are removed from the table if no child
-/// > shape refers to them (transitively) anymore.
+/// > NOTE: Keys and values are both held weakly. A live root shape marks its
+/// > prototype, so an entry survives exactly while its shape does. Entries
+/// > are removed from the table if no child shape refers to them
+/// > (transitively) anymore.
 #[derive(Debug, Clone)]
 #[repr(transparent)]
 pub(crate) struct PrototypeShapeTable {
@@ -1274,9 +1274,11 @@ impl HeapMarkAndSweep for ObjectShapeTransitionMap<'static> {
 }
 
 impl HeapMarkAndSweep for PrototypeShapeTable {
-    fn mark_values(&self, queues: &mut WorkQueues) {
-        let Self { table } = self;
-        table.mark_values(queues);
+    fn mark_values(&self, _queues: &mut WorkQueues) {
+        // Neither keys nor values are marked. A marked key would root every
+        // prototype that ever had a root shape, so no realm could be
+        // collected. A live value marks its own prototype (the key), so the
+        // sweep below only ever keeps entries whose key survived.
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
