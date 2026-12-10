@@ -46,7 +46,7 @@ use crate::{
         Rootable, Vm, bindable_handle,
     },
     heap::{
-        ArenaAccess, CompactionLists, CreateHeapData, Heap, HeapIndexHandle, HeapMarkAndSweep,
+        ArenaAccess, CompactionLists, CreateHeapData, Heap, HeapMarkAndSweep,
         PrimitiveHeapAccess, WorkQueues, heap_gc,
     },
     ndt,
@@ -774,7 +774,6 @@ pub trait HostHooks: core::fmt::Debug {
 /// ```
 pub struct GcAgent {
     agent: Agent,
-    realm_roots: Vec<Option<Realm<'static>>>,
 }
 
 /// # ECMAScript Realm root
@@ -785,7 +784,7 @@ pub struct GcAgent {
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct RealmRoot {
-    /// Defines an index in the GcAgent::realm_roots vector that contains the
+    /// Defines an index in the Agent::realm_roots vector that contains the
     /// RealmIdentifier of this Realm.
     index: u8,
 }
@@ -819,7 +818,6 @@ impl GcAgent {
     pub fn new(options: AgentOptions, host_hooks: &'static dyn HostHooks) -> Self {
         Self {
             agent: Agent::new(options, host_hooks),
-            realm_roots: Vec::with_capacity(1),
         }
     }
 
@@ -835,9 +833,8 @@ impl GcAgent {
     pub fn snapshot_clone(&self, host_hooks: &'static dyn HostHooks) -> Self {
         let mut clone = Self {
             agent: self.agent.clone_for_snapshot(host_hooks),
-            realm_roots: self.realm_roots.clone(),
         };
-        let rooted_realms = clone.realm_roots.clone();
+        let rooted_realms = clone.agent.realm_roots.clone();
         for realm in rooted_realms.into_iter().flatten() {
             realm.replace_host_defined(&mut clone.agent, None);
         }
@@ -850,6 +847,7 @@ impl GcAgent {
     /// [`Realm`]: crate::ecmascript::Realm
     fn root_realm(&mut self, identifier: Realm<'static>) -> RealmRoot {
         let index = if let Some((index, deleted_entry)) = self
+            .agent
             .realm_roots
             .iter_mut()
             .enumerate()
@@ -858,8 +856,8 @@ impl GcAgent {
             *deleted_entry = Some(identifier);
             index
         } else {
-            self.realm_roots.push(Some(identifier));
-            self.realm_roots.len() - 1
+            self.agent.realm_roots.push(Some(identifier));
+            self.agent.realm_roots.len() - 1
         };
         // Agent's Realm creation should've already popped the context that
         // created this Realm. The context stack should now be empty.
@@ -904,15 +902,16 @@ impl GcAgent {
         let error_message = "Cannot remove a non-existing Realm";
         // After this removal, the Realm can be collected by GC.
         let _ = self
+            .agent
             .realm_roots
             .get_mut(index as usize)
             .expect(error_message)
             .take()
             .expect(error_message);
-        while let Some(r) = self.realm_roots.last()
+        while let Some(r) = self.agent.realm_roots.last()
             && r.is_none()
         {
-            let _ = self.realm_roots.pop();
+            let _ = self.agent.realm_roots.pop();
         }
     }
 
@@ -955,6 +954,7 @@ impl GcAgent {
         let index = realm_root.index;
         let error_message = "Couldn't find Realm by RealmRoot";
         *self
+            .agent
             .realm_roots
             .get(index as usize)
             .expect(error_message)
@@ -973,10 +973,7 @@ impl GcAgent {
         }
         let (mut gc, mut scope) = unsafe { GcScope::create_root() };
         let gc = GcScope::new(&mut gc, &mut scope);
-        let Self {
-            agent, realm_roots, ..
-        } = self;
-        heap_gc(agent, realm_roots, gc);
+        self.agent.gc(gc);
     }
 }
 
@@ -1022,6 +1019,10 @@ pub struct Agent {
     /// [`Agent::check_call_depth`] measures the current stack against it. `0` until the
     /// first entry.
     stack_base: usize,
+    /// The realms the embedder holds through a [`RealmRoot`]: the garbage
+    /// collector's realm roots. Any other realm lives only while something
+    /// reaches it.
+    realm_roots: Vec<Option<Realm<'static>>>,
 }
 
 impl Agent {
@@ -1049,6 +1050,7 @@ impl Agent {
             private_names_counter: self.private_names_counter,
             module_async_evaluation_count: self.module_async_evaluation_count,
             stack_base: 0,
+            realm_roots: self.realm_roots.clone(),
         }
     }
 
@@ -1068,6 +1070,7 @@ impl Agent {
             private_names_counter: 0,
             module_async_evaluation_count: 0,
             stack_base: 0,
+            realm_roots: Vec::with_capacity(1),
         }
     }
 
@@ -1083,14 +1086,12 @@ impl Agent {
     ///
     /// [`Bindable::bind`]: crate::engine::Bindable::bind
     pub fn gc(&mut self, gc: GcScope) {
-        let mut root_realms = self
-            .heap
-            .realms
-            .iter()
-            .enumerate()
-            .map(|(i, _)| Some(Realm::from_index(i)))
-            .collect::<Vec<_>>();
+        // Only realms the embedder roots are roots: a removed realm must be
+        // collectable even when collection runs during script execution. A
+        // realm in use is reached from the execution context stack.
+        let mut root_realms = core::mem::take(&mut self.realm_roots);
         heap_gc(self, &mut root_realms, gc);
+        self.realm_roots = root_realms;
     }
 
     /// Checks if garbage collection should be performed based on the number of
@@ -1860,6 +1861,8 @@ impl HeapMarkAndSweep for Agent {
             private_names_counter: _,
             module_async_evaluation_count: _,
             stack_base: _,
+            // Marked and swept by `heap_gc` as its root realms.
+            realm_roots: _,
         } = self;
 
         execution_context_stack.iter().for_each(|ctx| {
@@ -1912,6 +1915,8 @@ impl HeapMarkAndSweep for Agent {
             private_names_counter: _,
             module_async_evaluation_count: _,
             stack_base: _,
+            // Marked and swept by `heap_gc` as its root realms.
+            realm_roots: _,
         } = self;
 
         execution_context_stack
