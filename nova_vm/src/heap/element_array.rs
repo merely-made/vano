@@ -16,6 +16,9 @@ use crate::{
 use core::mem::MaybeUninit;
 use std::collections::{TryReserveError, hash_map::Entry};
 
+#[cfg(test)]
+mod key_copy_tests;
+
 /// Shared access to an element storage.
 pub(crate) struct ElementStorageRef<'a, 'gc> {
     pub values: &'a [Option<Value<'gc>>],
@@ -2000,7 +2003,7 @@ impl ElementArrays {
         if new_cap == *cap {
             return Ok(());
         }
-        let new_index = self.grow_keys_internal(*cap, *index, new_cap, old_len);
+        let new_index = self.copy_keys_between_classes(*cap, *index, new_cap, old_len);
         *index = new_index?;
         *cap = new_cap;
         Ok(())
@@ -2468,7 +2471,7 @@ impl ElementArrays {
             }
         } else {
             // Change in capacity.
-            self.grow_keys_internal(cap, index, new_cap, len)
+            self.copy_keys_between_classes(cap, index, new_cap, len)
         };
         Ok((new_cap, new_index?))
     }
@@ -2905,162 +2908,43 @@ impl ElementArrays {
         }
     }
 
-    /// Grow a keys storage to new capacity.
-    fn grow_keys_internal<'a>(
+    /// Copy a key prefix between distinct storage classes. A branch of a
+    /// shared shape can need less space than its parent's backing allocation.
+    fn copy_keys_between_classes<'a>(
         &mut self,
         cap: ElementArrayKey,
         index: PropertyKeyIndex,
         new_cap: ElementArrayKey,
         len: u32,
     ) -> Result<PropertyKeyIndex<'a>, TryReserveError> {
-        let Self {
-            k2pow1,
-            k2pow2,
-            k2pow3,
-            k2pow4,
-            k2pow6,
-            k2pow8,
-            k2pow10,
-            k2pow12,
-            k2pow16,
-            k2pow24,
-            k2pow32,
-            ..
-        } = self;
-        match new_cap {
-            ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
-            ElementArrayKey::E1 => {
-                let source = match cap {
+        debug_assert_ne!(cap, new_cap);
+        // Each pool has a different const-generic type. Take the source
+        // borrow out of the destination set before borrowing the prefix.
+        macro_rules! copy_prefix {
+            ($($class:ident => $pool:ident),+ $(,)?) => {{
+                $(let mut $pool = Some(&mut self.$pool);)+
+                let prefix = match cap {
                     ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    _ => unreachable!(),
+                    $(ElementArrayKey::$class => $pool.take().unwrap().get_raw(index, len),)+
                 };
-                k2pow1.push(source)
-            }
-            ElementArrayKey::E2 => {
-                let source = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    ElementArrayKey::E1 => k2pow1.get_raw(index, len),
-                    _ => unreachable!(),
-                };
-                k2pow2.push(source)
-            }
-            ElementArrayKey::E3 => {
-                let source = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    ElementArrayKey::E1 => k2pow1.get_raw(index, len),
-                    ElementArrayKey::E2 => k2pow2.get_raw(index, len),
-                    _ => unreachable!(),
-                };
-                k2pow3.push(source)
-            }
-            ElementArrayKey::E4 => {
-                let source = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    ElementArrayKey::E1 => k2pow1.get_raw(index, len),
-                    ElementArrayKey::E2 => k2pow2.get_raw(index, len),
-                    ElementArrayKey::E3 => k2pow3.get_raw(index, len),
-                    _ => unreachable!(),
-                };
-                k2pow4.push(source)
-            }
-            ElementArrayKey::E6 => {
-                let source = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    ElementArrayKey::E1 => k2pow1.get_raw(index, len),
-                    ElementArrayKey::E2 => k2pow2.get_raw(index, len),
-                    ElementArrayKey::E3 => k2pow3.get_raw(index, len),
-                    ElementArrayKey::E4 => k2pow4.get_raw(index, len),
-                    _ => unreachable!(),
-                };
-                k2pow6.push(source)
-            }
-            ElementArrayKey::E8 => {
-                let source = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    ElementArrayKey::E1 => k2pow1.get_raw(index, len),
-                    ElementArrayKey::E2 => k2pow2.get_raw(index, len),
-                    ElementArrayKey::E3 => k2pow3.get_raw(index, len),
-                    ElementArrayKey::E4 => k2pow4.get_raw(index, len),
-                    ElementArrayKey::E6 => k2pow6.get_raw(index, len),
-                    _ => unreachable!(),
-                };
-                k2pow8.push(source)
-            }
-            ElementArrayKey::E10 => {
-                let source = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    ElementArrayKey::E1 => k2pow1.get_raw(index, len),
-                    ElementArrayKey::E2 => k2pow2.get_raw(index, len),
-                    ElementArrayKey::E3 => k2pow3.get_raw(index, len),
-                    ElementArrayKey::E4 => k2pow4.get_raw(index, len),
-                    ElementArrayKey::E6 => k2pow6.get_raw(index, len),
-                    ElementArrayKey::E8 => k2pow8.get_raw(index, len),
-                    _ => unreachable!(),
-                };
-                k2pow10.push(source)
-            }
-            ElementArrayKey::E12 => {
-                let source = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    ElementArrayKey::E1 => k2pow1.get_raw(index, len),
-                    ElementArrayKey::E2 => k2pow2.get_raw(index, len),
-                    ElementArrayKey::E3 => k2pow3.get_raw(index, len),
-                    ElementArrayKey::E4 => k2pow4.get_raw(index, len),
-                    ElementArrayKey::E6 => k2pow6.get_raw(index, len),
-                    ElementArrayKey::E8 => k2pow8.get_raw(index, len),
-                    ElementArrayKey::E10 => k2pow10.get_raw(index, len),
-                    _ => unreachable!(),
-                };
-                k2pow12.push(source)
-            }
-            ElementArrayKey::E16 => {
-                let source = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    ElementArrayKey::E1 => k2pow1.get_raw(index, len),
-                    ElementArrayKey::E2 => k2pow2.get_raw(index, len),
-                    ElementArrayKey::E3 => k2pow3.get_raw(index, len),
-                    ElementArrayKey::E4 => k2pow4.get_raw(index, len),
-                    ElementArrayKey::E6 => k2pow6.get_raw(index, len),
-                    ElementArrayKey::E8 => k2pow8.get_raw(index, len),
-                    ElementArrayKey::E10 => k2pow10.get_raw(index, len),
-                    ElementArrayKey::E12 => k2pow12.get_raw(index, len),
-                    _ => unreachable!(),
-                };
-                k2pow16.push(source)
-            }
-            ElementArrayKey::E24 => {
-                let source = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    ElementArrayKey::E1 => k2pow1.get_raw(index, len),
-                    ElementArrayKey::E2 => k2pow2.get_raw(index, len),
-                    ElementArrayKey::E3 => k2pow3.get_raw(index, len),
-                    ElementArrayKey::E4 => k2pow4.get_raw(index, len),
-                    ElementArrayKey::E6 => k2pow6.get_raw(index, len),
-                    ElementArrayKey::E8 => k2pow8.get_raw(index, len),
-                    ElementArrayKey::E10 => k2pow10.get_raw(index, len),
-                    ElementArrayKey::E12 => k2pow12.get_raw(index, len),
-                    ElementArrayKey::E16 => k2pow16.get_raw(index, len),
-                    _ => unreachable!(),
-                };
-                k2pow24.push(source)
-            }
-            ElementArrayKey::E32 => {
-                let source = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
-                    ElementArrayKey::E1 => k2pow1.get_raw(index, len),
-                    ElementArrayKey::E2 => k2pow2.get_raw(index, len),
-                    ElementArrayKey::E3 => k2pow3.get_raw(index, len),
-                    ElementArrayKey::E4 => k2pow4.get_raw(index, len),
-                    ElementArrayKey::E6 => k2pow6.get_raw(index, len),
-                    ElementArrayKey::E8 => k2pow8.get_raw(index, len),
-                    ElementArrayKey::E10 => k2pow10.get_raw(index, len),
-                    ElementArrayKey::E12 => k2pow12.get_raw(index, len),
-                    ElementArrayKey::E16 => k2pow16.get_raw(index, len),
-                    ElementArrayKey::E24 => k2pow24.get_raw(index, len),
-                    _ => unreachable!(),
-                };
-                k2pow32.push(source)
-            }
+                match new_cap {
+                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
+                    $(ElementArrayKey::$class => $pool.expect("distinct key classes").push(prefix),)+
+                }
+            }};
+        }
+        copy_prefix! {
+            E1 => k2pow1,
+            E2 => k2pow2,
+            E3 => k2pow3,
+            E4 => k2pow4,
+            E6 => k2pow6,
+            E8 => k2pow8,
+            E10 => k2pow10,
+            E12 => k2pow12,
+            E16 => k2pow16,
+            E24 => k2pow24,
+            E32 => k2pow32,
         }
     }
 
