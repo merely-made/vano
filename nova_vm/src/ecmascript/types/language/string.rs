@@ -274,7 +274,9 @@ impl<'a> String<'a> {
     ) -> String<'gc> {
         let strings = strings.as_ref();
         let mut nonempty = strings.iter().filter(|s| !s.is_empty_string());
-        let Some(first) = nonempty.next() else { return String::EMPTY_STRING };
+        let Some(first) = nonempty.next() else {
+            return String::EMPTY_STRING;
+        };
         if nonempty.next().is_none() {
             return first.bind(gc);
         }
@@ -286,7 +288,9 @@ impl<'a> String<'a> {
             let mut bytes = [0; 7];
             let mut end = 0;
             for string in strings {
-                let Some(text) = string.as_str(agent) else { break };
+                let Some(text) = string.as_str(agent) else {
+                    break;
+                };
                 bytes[end..end + text.len()].copy_from_slice(text.as_bytes());
                 end += text.len();
             }

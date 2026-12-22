@@ -9,7 +9,8 @@ pub(crate) use data::*;
 use crate::{
     ecmascript::{
         Agent, BUILTIN_STRING_MEMORY, InternalMethods, InternalSlots, JsError, JsResult,
-        OrdinaryObject, PromiseCapability, ProtoIntrinsics, Value, get, object_handle,
+        OrdinaryObject, PromiseCapability, PromiseRejectionTrackerOperation, ProtoIntrinsics,
+        Value, get, object_handle,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::{
@@ -70,19 +71,23 @@ impl<'a> Promise<'a> {
     }
 
     /// Create a new rejected, unhandled Promise.
+    ///
+    /// Like RejectPromise, this reports the promise to
+    /// HostPromiseRejectionTracker.
     pub(crate) fn new_rejected(agent: &mut Agent, error: Value, gc: NoGcScope<'a, '_>) -> Self {
-        {
-            let created: Promise = agent.heap.create(PromiseHeapData {
-                object_index: None,
-                promise_state: PromiseState::Rejected {
-                    promise_result: error.unbind(),
-                    is_handled: false,
-                },
-            });
-            created.create_backing_object(agent);
-            created
-        }
-        .bind(gc)
+        let promise: Promise = agent.heap.create(PromiseHeapData {
+            object_index: None,
+            promise_state: PromiseState::Rejected {
+                promise_result: error.unbind(),
+                is_handled: false,
+            },
+        });
+        promise.create_backing_object(agent);
+        let promise = promise.bind(gc);
+        agent
+            .host_hooks
+            .promise_rejection_tracker(promise.unbind(), PromiseRejectionTrackerOperation::Reject);
+        promise
     }
 
     /// Get the result of a resolved Promise, or None if the Promise is not

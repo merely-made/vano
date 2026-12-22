@@ -12,7 +12,9 @@ fn script_is_true(source: &str) {
     let realm = agent.create_default_realm();
     agent.run_in_realm(&realm, |agent, gc| {
         let source = JsString::from_string(agent, source.to_owned(), gc.nogc()).unbind();
-        let value = agent.run_script(source, gc).expect("script should complete");
+        let value = agent
+            .run_script(source, gc)
+            .expect("script should complete");
         assert_eq!(value, Value::Boolean(true));
     });
     agent.remove_realm(realm);

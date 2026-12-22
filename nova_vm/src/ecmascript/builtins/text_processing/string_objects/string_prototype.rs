@@ -1745,29 +1745,36 @@ impl StringPrototype {
             .unbind()?
             .scope(agent, gc.nogc());
 
-        // 8. Let position be StringIndexOf(s, searchString, 0).
-        let subject = s.get(agent).to_string_lossy(agent).into_owned();
-        let search_str = search_string_root
-            .get(agent)
+        // Everything are strings and replaceValue has no "$" pattern:
+        // `"foo".replace("o", "a")` => use rust's replace
+        if !replace_string.to_string_lossy(agent).contains('$') {
+            let result = s.to_string_lossy(agent).replacen(
+                search_string_root.to_string_lossy(agent).deref(),
+                &replace_string.to_string_lossy(agent),
+                1,
+            );
+            return Ok(String::from_string(agent, result, gc.into_nogc()).into());
+        }
+
+        // 7. Let searchLength be the length of searchString.
+        let search_length = search_string_root.to_string_lossy(agent).len();
+        // 8. Let position be StringIndexOf(string, searchString, 0).
+        let Some(utf8_position) = s
             .to_string_lossy(agent)
-            .into_owned();
-        let utf8_position = match subject.find(search_str.deref()) {
-            Some(position) => position,
-            // 9. If position is not-found, return s.
-            None => return Ok(s.get(agent).into()),
+            .find(search_string_root.to_string_lossy(agent).deref())
+        else {
+            // 9. If position is not-found, return string.
+            return Ok(s.get(agent).into());
         };
-        // 10. Let preceding be the substring of s from 0 to position.
-        let preceding = subject[..utf8_position].to_string();
-        // 11. Let following be the substring of s from position + searchLength.
-        let following = subject[utf8_position + search_str.len()..].to_string();
         let position = s.get(agent).utf16_index_(agent, utf8_position);
 
         // 13. Else,
-        //     a. Let captures be a new empty List.
-        //     b. Let replacement be ? GetSubstitution(searchString, s, position, captures, undefined, replaceValue).
+        // a. Assert: replaceValue is a String.
+        // b. Let captures be a new empty List.
+        // c. Let replacement be ! GetSubstitution(searchString, string, position, captures, undefined, replaceValue).
         let replacement = get_substitution(
             agent,
-            search_string_root.clone(),
+            search_string_root,
             s.clone(),
             position,
             vec![],
@@ -1778,13 +1785,19 @@ impl StringPrototype {
         .unbind()?
         .bind(gc.nogc());
 
+        let string = s.to_string_lossy(agent);
+        let replacement = replacement.to_string_lossy_(agent);
+        // 10. Let preceding be the substring of string from 0 to position.
+        let preceding = &string[..utf8_position];
+        // 11. Let following be the substring of string from position + searchLength.
+        let following = &string[utf8_position + search_length..];
         // 14. Return the string-concatenation of preceding, replacement, and following.
-        let result = format!(
-            "{}{}{}",
-            preceding,
-            replacement.to_string_lossy_(agent),
-            following
+        let mut result = std::string::String::with_capacity(
+            preceding.len() + replacement.len() + following.len(),
         );
+        result.push_str(preceding);
+        result.push_str(&replacement);
+        result.push_str(following);
         Ok(String::from_string(agent, result, gc.into_nogc()).into())
     }
 
@@ -1970,26 +1983,47 @@ impl StringPrototype {
             .unbind()?
             .scope(agent, gc.nogc());
 
-        // 7. Let searchLength be the length of searchString.
-        let search_str = search_string_root
-            .get(agent)
-            .to_string_lossy(agent)
-            .into_owned();
-        let search_length = search_str.len();
-        // 8. Let advanceBy be max(1, searchLength).
-        let advance_by = max(1, search_length);
-
-        // 9-11. Collect all match positions (as UTF-8 byte offsets).
-        let subject = s.get(agent).to_string_lossy(agent).into_owned();
-        let mut match_positions: Vec<usize> = vec![];
-        let mut position = 0;
-        while let Some(pos) = subject
-            .split_at_checked(position)
-            .and_then(|(_, str)| str.find(search_str.deref()))
-        {
-            match_positions.push(position + pos);
-            position += advance_by + pos;
+        // Everything are strings and replaceValue has no "$" pattern:
+        // `"foo".replaceAll("o", "a")` => use rust's replace
+        if !replace_string.to_string_lossy(agent).contains('$') {
+            let result = s.to_string_lossy(agent).replace(
+                search_string_root.to_string_lossy(agent).deref(),
+                &replace_string.to_string_lossy(agent),
+            );
+            return Ok(String::from_string(agent, result, gc.into_nogc()).into());
         }
+
+        let (string_length, search_length, match_positions) = {
+            let string = s.to_string_lossy(agent);
+            let search_string = search_string_root.to_string_lossy(agent);
+            // 7. Let searchLength be the length of searchString.
+            let search_length = search_string.len();
+            // 8. Let advanceBy be max(1, searchLength).
+            // NOTE: For an empty searchString, advance by one code point so
+            // that the next position stays on a UTF-8 char boundary.
+            let advance_by = |position: usize| {
+                max(
+                    string[position..].chars().next().map_or(1, char::len_utf8),
+                    search_length,
+                )
+            };
+            // 9. Let matchPositions be a new empty List.
+            let mut match_positions: Vec<usize> = vec![];
+            // 10. Let position be StringIndexOf(string, searchString, 0).
+            let mut position = 0;
+            // 11. Repeat, while position is not not-found,
+            while let Some(pos) = string
+                .split_at_checked(position)
+                .and_then(|(_, str)| str.find(search_string.deref()))
+            {
+                // a. Append position to matchPositions.
+                match_positions.push(position + pos);
+                // b. Set position to StringIndexOf(string, searchString,
+                //    position + advanceBy).
+                position += pos + advance_by(position + pos);
+            }
+            (string.len(), search_length, match_positions)
+        };
 
         // If none has found, return s.
         if match_positions.is_empty() {
@@ -1998,18 +2032,25 @@ impl StringPrototype {
 
         // 12. Let endOfLastMatch be 0.
         let mut end_of_last_match = 0;
+
         // 13. Let result be the empty String.
-        let mut result = std::string::String::with_capacity(subject.len());
+        let replace_length = replace_string.to_string_lossy(agent).len();
+        let mut result = std::string::String::with_capacity(
+            string_length + match_positions.len() * replace_length.saturating_sub(search_length),
+        );
+
         // 14. For each element p of matchPositions, do
         for p in match_positions {
-            //     b. Else, let replacement be
-            //        ? GetSubstitution(searchString, string, p, «», undefined, replaceValue).
-            let utf16_position = s.get(agent).utf16_index_(agent, p);
+            // c. Else,
+            // i. Assert: replaceValue is a String.
+            // ii. Let captures be a new empty List.
+            // iii. Let replacement be ! GetSubstitution(searchString, string, p, captures, undefined, replaceValue).
+            let position = s.get(agent).utf16_index_(agent, p);
             let replacement = get_substitution(
                 agent,
                 search_string_root.clone(),
                 s.clone(),
-                utf16_position,
+                position,
                 vec![],
                 None,
                 replace_string.clone(),
@@ -2017,20 +2058,23 @@ impl StringPrototype {
             )
             .unbind()?
             .bind(gc.nogc());
+
+            let string = s.to_string_lossy(agent);
             // a. Let preserved be the substring of string from endOfLastMatch to p.
-            let preserved = &subject[end_of_last_match..p];
+            let preserved = &string[end_of_last_match..p];
             // d. Set result to the string-concatenation of result, preserved, and replacement.
-            let replacement_str = replacement.to_string_lossy_(agent);
-            result.reserve(preserved.len() + replacement_str.len());
             result.push_str(preserved);
-            result.push_str(&replacement_str);
+            result.push_str(&replacement.to_string_lossy_(agent));
+            // e. Set endOfLastMatch to p + searchLength.
             end_of_last_match = p + search_length;
         }
 
-        // 15. If endOfLastMatch < the length of string, append the remainder.
-        if end_of_last_match < subject.len() {
-            result.push_str(&subject[end_of_last_match..]);
+        // 15. If endOfLastMatch < the length of string, then
+        if end_of_last_match < string_length {
+            // a. Set result to the string-concatenation of result and the substring of string from endOfLastMatch.
+            result.push_str(&s.to_string_lossy(agent)[end_of_last_match..]);
         }
+
         // 16. Return result.
         Ok(String::from_string(agent, result, gc.into_nogc()).into())
     }
@@ -3514,8 +3558,11 @@ pub(crate) fn get_substitution<'gc, 'scope>(
         // a. NOTE: The following steps isolate ref (a prefix of
         //    templateRemainder), determine refReplacement (its replacement),
         //    and then append that replacement to result.
-        // h. Else, let ref be the first code point of templateRemainder and
-        //    let refReplacement be ref.
+        // h. Else,
+        // i. Let ref be the substring of templateRemainder from 0 to 1.
+        // ii. Let refReplacement be ref.
+        // Set up front and overwritten by the "$" pattern branches below.
+        // Takes one UTF-8 code point to stay on a char boundary.
         let first_char_len = template_remainder
             .chars()
             .next()

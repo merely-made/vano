@@ -36,7 +36,6 @@ use num_traits::Num;
 use oxc_ast::ast;
 use oxc_ecmascript::BoundNames;
 use oxc_semantic::{NodeId, ScopeFlags, SymbolFlags};
-use oxc_span::GetSpan;
 use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 use template_literals::get_template_object;
 use wtf8::{CodePoint, Wtf8Buf};
@@ -882,7 +881,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Identi
                             node = nodes.parent_id(node);
                         }
                         if decl_id == node
-                            && reference_in_own_declaration_is_tdz(
+                            && is_declaration_tdz(
                                 nodes,
                                 decl_id,
                                 ref_id,
@@ -931,52 +930,6 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Identi
     }
 }
 
-/// Whether a reference inside a variable's own declaration runs before the
-/// variable is initialized.
-///
-/// oxc gives a destructured variable's whole declarator as its declaration, so
-/// `b = a` in `const [a, b = a] = x` is inside `a`'s declaration, but it runs
-/// after `a` is bound. A pattern binds in source order after the initializer
-/// runs, so a reference is in the TDZ if it is in the initializer, comes before
-/// the binding, or is in the binding's own default. `var` has no TDZ at all.
-/// Declarations other than variable declarators (parameters among them) keep
-/// the conservative answer.
-fn reference_in_own_declaration_is_tdz(
-    nodes: &oxc_semantic::AstNodes,
-    decl_id: NodeId,
-    ref_id: NodeId,
-    binding: oxc_span::Span,
-    is_lexical: bool,
-) -> bool {
-    let oxc_ast::AstKind::VariableDeclarator(declarator) = nodes.get_node(decl_id).kind() else {
-        return true;
-    };
-    if !is_lexical {
-        return false;
-    }
-    let reference = nodes.get_node(ref_id).kind().span();
-    if declarator
-        .init
-        .as_ref()
-        .is_some_and(|init| init.span().contains_inclusive(reference))
-    {
-        return true;
-    }
-    if reference.start < binding.start {
-        return true;
-    }
-    let mut node = ref_id;
-    while node != decl_id {
-        if let oxc_ast::AstKind::AssignmentPattern(pattern) = nodes.get_node(node).kind()
-            && pattern.left.span().contains_inclusive(binding)
-        {
-            return true;
-        }
-        node = nodes.parent_id(node);
-    }
-    false
-}
-
 /// Formal parameter lists also have a temporal dead-zone; when the list does
 /// not contain duplicates (which we consider always escaping), any reference to
 /// later parameters from earlier parameters' default expressions is in a TDZ.
@@ -996,6 +949,60 @@ fn is_parameter_tdz(nodes: &oxc_semantic::AstNodes, decl_id: NodeId, ref_id: Nod
     }
     // If our reference comes after the formal parameter we might still be in
     // the TDZ but a followup check tests for that.
+    false
+}
+
+/// Checks if a reference that is found inside its own declaration is in the
+/// TDZ of the binding.
+///
+/// A binding in a declaration's pattern is initialised once its own pattern
+/// element has been destructured, so a reference to it is in the TDZ only if
+/// it comes before the binding in the pattern, or if it is in the initializer
+/// or default value whose result the binding is destructured from. Eg. in
+/// `const { a, b = a } = o` the reference in `b = a` is not in the TDZ, while
+/// in `const { a = a } = o` and `const [a] = a` it is.
+fn is_declaration_tdz(
+    nodes: &oxc_semantic::AstNodes,
+    decl_id: NodeId,
+    ref_id: NodeId,
+    binding_span: oxc_span::Span,
+    is_lexical: bool,
+) -> bool {
+    use oxc_ast::AstKind;
+    use oxc_span::GetSpan;
+    if !is_lexical
+        && matches!(
+            nodes.get_node(decl_id).kind(),
+            AstKind::VariableDeclarator(_)
+        )
+    {
+        // A `var` has no TDZ.
+        return false;
+    }
+    let ref_span = nodes.get_node(ref_id).kind().span();
+    if ref_span.start < binding_span.start {
+        // Reference comes before the binding.
+        return true;
+    }
+    let mut node = ref_id;
+    while node != decl_id {
+        node = nodes.parent_id(node);
+        let (pattern, init) = match nodes.get_node(node).kind() {
+            AstKind::AssignmentPattern(p) => (p.left.span(), Some(p.right.span())),
+            AstKind::FormalParameter(p) => {
+                (p.pattern.span(), p.initializer.as_ref().map(|i| i.span()))
+            }
+            AstKind::VariableDeclarator(d) => (d.id.span(), d.init.as_ref().map(|i| i.span())),
+            _ => continue,
+        };
+        if init.is_some_and(|init| init.contains_inclusive(ref_span))
+            && pattern.contains_inclusive(binding_span)
+        {
+            // Reference is in the value that the binding gets destructured
+            // from.
+            return true;
+        }
+    }
     false
 }
 

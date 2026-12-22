@@ -46,8 +46,8 @@ use crate::{
         Rootable, Vm, bindable_handle,
     },
     heap::{
-        ArenaAccess, CompactionLists, CreateHeapData, Heap, HeapMarkAndSweep,
-        PrimitiveHeapAccess, WorkQueues, heap_gc,
+        ArenaAccess, CompactionLists, CreateHeapData, Heap, HeapMarkAndSweep, PrimitiveHeapAccess,
+        WorkQueues, heap_gc,
     },
     ndt,
 };

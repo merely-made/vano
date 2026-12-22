@@ -1864,6 +1864,11 @@ pub fn parse_module<'a>(
                 }
             }
             ast::ModuleDeclaration::ExportNamedDeclaration(ee) => {
+                // Type-only exports are erased by TypeScript.
+                #[cfg(feature = "typescript")]
+                if ee.export_kind.is_type() {
+                    continue;
+                }
                 if let Some(source) = &ee.source {
                     // export { a, b as c } from "source";
                     //  ExportSpecifier : ModuleExportName
@@ -1873,6 +1878,11 @@ pub fn parse_module<'a>(
                     requested_modules.push(module_request);
                     debug_assert!(ee.declaration.is_none());
                     for entry in ee.specifiers.iter() {
+                        // Type-only specifiers are erased by TypeScript.
+                        #[cfg(feature = "typescript")]
+                        if entry.export_kind.is_type() {
+                            continue;
+                        }
                         // 1. Let sourceName be the StringValue of the first ModuleExportName.
                         let source_name = String::from_str(agent, entry.local.name().as_str(), gc);
                         // 2. Let exportName be the StringValue of the second ModuleExportName.
@@ -1906,6 +1916,18 @@ pub fn parse_module<'a>(
                     //  ExportDeclaration : export Declaration
                     //  ExportDeclaration : export VariableStatement
                     if let Some(decl) = &ee.declaration {
+                        // oxc's BoundNames yields nothing for enums, but a non-ambient
+                        // enum has a runtime binding.
+                        #[cfg(feature = "typescript")]
+                        if let ast::Declaration::TSEnumDeclaration(e) = decl
+                            && !e.declare
+                        {
+                            let name = String::from_str(agent, e.id.name.as_str(), gc);
+                            local_export_entries.push(LocalExportEntryRecord {
+                                local_name: name,
+                                export_name: name,
+                            });
+                        }
                         // 1. Let entries be a new empty List.
                         // 2. Let names be the BoundNames of Declaration.
                         // 2. Let names be the BoundNames of VariableStatement.
@@ -1926,6 +1948,11 @@ pub fn parse_module<'a>(
                         // 4. Return entries.
                     } else {
                         for entry in ee.specifiers.iter() {
+                            // Type-only specifiers are erased by TypeScript.
+                            #[cfg(feature = "typescript")]
+                            if entry.export_kind.is_type() {
+                                continue;
+                            }
                             // 1. Let sourceName be the StringValue of the first ModuleExportName.
                             let local_name_str = entry.local.name().as_str();
                             let source_name = String::from_str(agent, local_name_str, gc);
@@ -1935,39 +1962,51 @@ pub fn parse_module<'a>(
                             } else {
                                 String::from_str(agent, entry.exported.name().as_str(), gc)
                             };
-                            // 10.a.ii. If localName is an imported binding, rewrite this
-                            // export as though it had been re-exported from its original
-                            // module. This preserves the original binding identity through
-                            // ResolveExport and avoids exposing the import binding as local.
-                            if imported_bound_names.contains(local_name_str) {
-                                let import_entry = import_entries
+                            // a. Let localName be sourceName.
+                            let local_name = source_name;
+                            // ParseModule 10.a.ii. If importedBoundNames contains
+                            // ee.[[LocalName]], then
+                            if imported_bound_names.contains(entry.local.name().as_str()) {
+                                // 1. Let ie be the element of importEntries whose [[LocalName]] is ee.[[LocalName]].
+                                let ie = import_entries
                                     .iter()
-                                    .find(|entry| entry.local_name == source_name)
-                                    .expect("imported local name has an ImportEntry");
+                                    .find(|element| element.local_name == local_name)
+                                    .unwrap();
+                                // 2. Append the ExportEntry Record { [[ModuleRequest]]:
+                                //    ie.[[ModuleRequest]], [[ImportName]]: ie.[[ImportName]],
+                                //    [[LocalName]]: null, [[ExportName]]: ee.[[ExportName]] }
+                                //    to indirectExportEntries.
+                                // NOTE: A namespace import (no import name) is re-exported
+                                // the same way, as `export * as ns from "mod"` would be, so
+                                // that ResolveExport sees one binding and not an ambiguity.
                                 indirect_export_entries.push(IndirectExportEntryRecord {
-                                    export_name,
-                                    module_request: import_entry.module_request,
-                                    import_name: import_entry.import_name,
-                                });
-                            } else {
-                                // a. Let localName be sourceName.
-                                // b. Let importName be null.
-                                // 4. Return a List whose sole element is a new ExportEntry Record {
-                                local_export_entries.push(LocalExportEntryRecord {
-                                    // [[ModuleRequest]]: module,
-                                    // [[ImportName]]: importName,
-                                    // [[LocalName]]: localName,
-                                    local_name: source_name,
-                                    // [[ExportName]]: exportName
+                                    module_request: ie.module_request,
+                                    import_name: ie.import_name,
                                     export_name,
                                 });
-                                // }.
+                                continue;
                             }
+                            // b. Let importName be null.
+                            // 4. Return a List whose sole element is a new ExportEntry Record {
+                            local_export_entries.push(LocalExportEntryRecord {
+                                // [[ModuleRequest]]: module,
+                                // [[ImportName]]: importName,
+                                // [[LocalName]]: localName,
+                                local_name,
+                                // [[ExportName]]: exportName
+                                export_name,
+                            });
+                            // }.
                         }
                     }
                 }
             }
             ast::ModuleDeclaration::ExportAllDeclaration(ee) => {
+                // Type-only exports are erased by TypeScript.
+                #[cfg(feature = "typescript")]
+                if ee.export_kind.is_type() {
+                    continue;
+                }
                 if let Some(exported) = &ee.exported {
                     // c. Else,
                     // i. Append ee to indirectExportEntries.
@@ -2095,7 +2134,7 @@ impl HeapMarkAndSweep for SourceTextModuleRecord<'static> {
             abstract_fields,
             cyclic_fields,
             ecmascript_code: _,
-            compiled_bytecode: _,
+            compiled_bytecode,
             context: _,
             import_meta,
             import_entries,
@@ -2106,6 +2145,7 @@ impl HeapMarkAndSweep for SourceTextModuleRecord<'static> {
         } = self;
         abstract_fields.mark_values(queues);
         cyclic_fields.mark_values(queues);
+        compiled_bytecode.mark_values(queues);
         import_meta.mark_values(queues);
         source_code.mark_values(queues);
         import_entries.mark_values(queues);
@@ -2118,7 +2158,7 @@ impl HeapMarkAndSweep for SourceTextModuleRecord<'static> {
             abstract_fields,
             cyclic_fields,
             ecmascript_code: _,
-            compiled_bytecode: _,
+            compiled_bytecode,
             context: _,
             import_meta,
             import_entries,
@@ -2129,6 +2169,7 @@ impl HeapMarkAndSweep for SourceTextModuleRecord<'static> {
         } = self;
         abstract_fields.sweep_values(compactions);
         cyclic_fields.sweep_values(compactions);
+        compiled_bytecode.sweep_values(compactions);
         import_meta.sweep_values(compactions);
         source_code.sweep_values(compactions);
         import_entries.sweep_values(compactions);
