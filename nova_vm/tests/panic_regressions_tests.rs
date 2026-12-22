@@ -315,3 +315,46 @@ fn eval_in_a_promise_job_can_create_a_function_without_an_active_module() {
     });
     agent.remove_realm(realm);
 }
+
+/// A typed array is created before its iterator runs, and its placeholder buffer
+/// index was marked by a collection in `next()`, past the end of the heap. The
+/// iterator was not rooted between steps either.
+#[test]
+fn typed_array_from_an_iterator_survives_collection_between_steps() {
+    let mut agent = GcAgent::new(AgentOptions::default(), &DefaultHostHooks);
+    let realm = agent.create_default_realm();
+    agent.run_in_realm(&realm, |agent, gc| {
+        let result = run_script(
+            agent,
+            r#"
+            let dying = [];
+            for (let i = 0; i < 50000; i++) dying.push({ i });
+            function source() {
+                let n = 0;
+                return {
+                    [Symbol.iterator]() {
+                        return {
+                            next() {
+                                const garbage = [];
+                                for (let i = 0; i < 20000; i++) garbage.push({ i });
+                                return { done: n >= 40, value: n++ };
+                            },
+                        };
+                    },
+                };
+            }
+            const iterable = source();
+            dying = null;
+            const direct = new Float32Array(iterable);
+            const from = Float32Array.from(source());
+            const errors = new AggregateError(source()).errors;
+            direct.length === 40 && direct[39] === 39 &&
+                from.length === 40 && from[39] === 39 &&
+                errors.length === 40 && errors[39] === 39
+            "#,
+            gc,
+        );
+        assert_eq!(result, Value::Boolean(true));
+    });
+    agent.remove_realm(realm);
+}

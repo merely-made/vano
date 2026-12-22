@@ -78,7 +78,11 @@ impl HeapMarkAndSweep for DataViewRecord<'static> {
             byte_offset: _,
         } = self;
         object_index.mark_values(queues);
-        viewed_array_buffer.mark_values(queues);
+        // The buffer is a placeholder until the view is initialised, and the
+        // constructor can run user code, and so collect garbage, before that.
+        if *viewed_array_buffer != ArrayBuffer::_DEF {
+            viewed_array_buffer.mark_values(queues);
+        }
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -89,7 +93,9 @@ impl HeapMarkAndSweep for DataViewRecord<'static> {
             byte_offset: _,
         } = self;
         object_index.sweep_values(compactions);
-        viewed_array_buffer.sweep_values(compactions);
+        if *viewed_array_buffer != ArrayBuffer::_DEF {
+            viewed_array_buffer.sweep_values(compactions);
+        }
     }
 }
 
@@ -103,7 +109,9 @@ impl HeapMarkAndSweep for SharedDataViewRecord<'static> {
             byte_offset: _,
         } = self;
         object_index.mark_values(queues);
-        viewed_array_buffer.mark_values(queues);
+        if *viewed_array_buffer != SharedArrayBuffer::_DEF {
+            viewed_array_buffer.mark_values(queues);
+        }
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -114,6 +122,8 @@ impl HeapMarkAndSweep for SharedDataViewRecord<'static> {
             byte_offset: _,
         } = self;
         object_index.sweep_values(compactions);
-        viewed_array_buffer.sweep_values(compactions);
+        if *viewed_array_buffer != SharedArrayBuffer::_DEF {
+            viewed_array_buffer.sweep_values(compactions);
+        }
     }
 }
