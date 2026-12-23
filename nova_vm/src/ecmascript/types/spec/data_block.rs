@@ -206,6 +206,10 @@ impl DataBlock {
         self.byte_length
     }
 
+    pub(crate) fn owned_bytes(&self) -> usize {
+        if self.foreign { 0 } else { self.byte_length }
+    }
+
     fn as_ptr(&self, byte_offset: usize) -> Option<*const u8> {
         if byte_offset >= self.byte_length {
             None
@@ -716,6 +720,17 @@ unsafe impl Sync for SharedDataBlock {}
 impl core::default::Default for SharedDataBlock {
     fn default() -> Self {
         Self::DANGLING_STATIC_SHARED_DATA_BLOCK
+    }
+}
+
+#[cfg(feature = "shared-array-buffer")]
+impl SharedDataBlock {
+    pub(crate) fn share_of_bytes(&self) -> usize {
+        if self.is_dangling() {
+            return 0;
+        }
+        let owners = unsafe { self.get_rc() }.load(Ordering::Relaxed);
+        self.max_byte_length() / owners.max(1)
     }
 }
 
@@ -1280,6 +1295,7 @@ pub(crate) fn create_byte_data_block<'a>(
         // 2. Let db be a new Data Block value consisting of size bytes.
         // 3. Set all of the bytes of db to 0.
         // 4. Return db.
+        agent.heap.alloc_counter += db.len();
         Ok(db)
     } else {
         // 2. cont: If it is impossible to create such a Data Block, throw a
@@ -1337,6 +1353,7 @@ pub(crate) unsafe fn create_shared_byte_data_block<'a>(
         //    [[Block]]: db, [[ByteIndex]]: i, [[ElementSize]]: 1,
         //    [[Payload]]: zero } to eventsRecord.[[EventList]].
         // 6. Return db.
+        agent.heap.alloc_counter += size as usize;
         Ok(db)
     } else {
         // 2. cont: If it is impossible to create such a Data Block, throw a

@@ -10,8 +10,8 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
         BuiltinIntrinsic, CollectionIteratorKind, ExceptionType, HeapNumber, JsResult, Map,
-        MapIterator, PropertyKey, Realm, String, Value, builders::OrdinaryObjectBuilder,
-        call_function, is_callable, same_value,
+        MapHeapData, MapIterator, PropertyKey, Realm, String, Value,
+        builders::OrdinaryObjectBuilder, call_function, is_callable, same_value,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::{
@@ -408,6 +408,7 @@ impl MapPrototype {
             numbers,
             strings,
             maps,
+            alloc_counter,
             ..
         } = &mut agent.heap;
         let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
@@ -447,6 +448,7 @@ impl MapPrototype {
                 vacant.insert(index);
                 keys.push(Some(key.unbind()));
                 values.push(Some(value.unbind()));
+                *alloc_counter += MapHeapData::ENTRY_BYTES;
             }
         }
         // 7. Return M.

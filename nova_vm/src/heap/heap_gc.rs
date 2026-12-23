@@ -166,6 +166,7 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
             #[cfg(feature = "weak-refs")]
             weak_sets,
             alloc_counter: _,
+            gc_threshold: _,
         } = &agent.heap;
         let Environments {
             declarative: declarative_environments,
@@ -198,6 +199,7 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
             k2pow16,
             k2pow24,
             k2pow32,
+            allocated_bytes: _,
         } = elements;
 
         if !queues.modules.is_empty() {
@@ -1336,6 +1338,7 @@ fn sweep(
         #[cfg(feature = "weak-refs")]
         weak_sets,
         alloc_counter,
+        gc_threshold,
     } = &mut agent.heap;
     // Reset the allocation counter.
     *alloc_counter = 0;
@@ -1370,7 +1373,9 @@ fn sweep(
         k2pow16,
         k2pow24,
         k2pow32,
+        allocated_bytes,
     } = elements;
+    *allocated_bytes = 0;
 
     let mut globals = globals.borrow_mut();
     let globals_iter = globals.iter_mut();
@@ -2102,6 +2107,56 @@ fn sweep(
             });
         }
     });
+    *gc_threshold = compactions.retained_bytes().max(Heap::MIN_GC_THRESHOLD);
+}
+
+#[test]
+fn a_collection_keeps_no_more_than_allocations_counted() {
+    use crate::ecmascript::{AgentOptions, DefaultHostHooks, GcAgent, String};
+
+    for source in [
+        "kept = new Map(); for (let i = 0; i < 300000; i++) kept.set(i, i);",
+        "kept = new Map(Array.from({ length: 200000 }, (_, i) => [i, i]));",
+        "kept = Map.groupBy(Array.from({ length: 200000 }, (_, i) => i), (i) => i);",
+        "kept = new Set(); for (let i = 0; i < 300000; i++) kept.add(i);",
+        "kept = new Set(Array.from({ length: 300000 }, (_, i) => i));",
+        "kept = []; for (let i = 0; i < 100000; i++) kept.push({ i });",
+        "kept = Array.from({ length: 50000 }, (_, i) => [i, i, i]);",
+        "kept = Array.from({ length: 50000 }, (_, i) => () => i);",
+        "kept = Array.from({ length: 50000 }, () => [/a/, /b/]);",
+        "kept = Array.from({ length: 50000 }, () => ({ get a() { return 1; } }));",
+        "kept = Array.from({ length: 50000 }, (_, i) => class { #a = i; });",
+        "kept = Array.from({ length: 20000 }, (_, i) => {
+            const object = {};
+            for (let k = 0; k < 8; k++) object['key ' + (i * 7 + k) % 1000] = k;
+            delete object['key ' + (i * 7) % 1000];
+            return object;
+        });",
+        "kept = []; for (let i = 0; i < 100000; i++) kept.push('a longer string ' + i);",
+        "kept = 'é'.repeat(3 << 20); kept.length;",
+        "kept = new ArrayBuffer(8, { maxByteLength: 8 << 20 }); kept.resize(8 << 20);",
+        "kept = new SharedArrayBuffer(8 << 20);",
+        "kept = new Float64Array(1 << 20);",
+    ] {
+        let mut agent = GcAgent::new(AgentOptions::default(), &DefaultHostHooks);
+        let realm = agent.create_default_realm();
+        agent.run_in_realm(&realm, |agent, mut gc| {
+            agent.gc(gc.reborrow());
+            let before = agent.heap.gc_threshold;
+            agent.heap.gc_threshold = usize::MAX;
+            let text = String::from_string(agent, format!("var {source}"), gc.nogc()).unbind();
+            assert!(agent.run_script(text, gc.reborrow()).is_ok(), "{source}");
+            let counted = agent.heap.allocated_bytes();
+            agent.gc(gc.reborrow());
+            let kept = agent.heap.gc_threshold;
+            assert!(kept > Heap::MIN_GC_THRESHOLD, "{source}: kept {kept}");
+            assert!(
+                kept <= before + counted,
+                "{source}: kept {kept}, counted {counted}"
+            );
+        });
+        agent.remove_realm(realm);
+    }
 }
 
 #[test]

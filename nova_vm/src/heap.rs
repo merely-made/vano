@@ -176,6 +176,7 @@ pub(crate) struct Heap {
     pub(crate) string_hasher: ahash::RandomState,
     /// Counts allocations for garbage collection triggering.
     pub(crate) alloc_counter: usize,
+    pub(crate) gc_threshold: usize,
 }
 
 fn clone_soa_with<T, F>(source: &SoAVec<T>, mut clone_item: F) -> SoAVec<T>
@@ -302,6 +303,7 @@ impl Clone for Heap {
             string_lookup_table: self.string_lookup_table.clone(),
             string_hasher: self.string_hasher.clone(),
             alloc_counter: self.alloc_counter,
+            gc_threshold: self.gc_threshold,
         }
     }
 }
@@ -346,6 +348,13 @@ impl CreateHeapData<Wtf8Buf, String<'static>> for Heap {
 }
 
 impl Heap {
+    pub(crate) const MIN_GC_THRESHOLD: usize = 2 * 1024 * 1024;
+
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        self.alloc_counter
+            .saturating_add(self.elements.allocated_bytes)
+    }
+
     pub(crate) fn new() -> Heap {
         let mut heap = Heap {
             #[cfg(feature = "array-buffer")]
@@ -371,6 +380,7 @@ impl Heap {
             plain_times: Vec::with_capacity(0),
             ecmascript_functions: Vec::with_capacity(1024),
             elements: ElementArrays {
+                allocated_bytes: 0,
                 e2pow1: ElementArray2Pow1::with_capacity(1024),
                 e2pow2: ElementArray2Pow2::with_capacity(1024),
                 e2pow3: ElementArray2Pow3::with_capacity(1024),
@@ -471,6 +481,7 @@ impl Heap {
             #[cfg(feature = "weak-refs")]
             weak_sets: Vec::with_capacity(0),
             alloc_counter: 0,
+            gc_threshold: Self::MIN_GC_THRESHOLD,
         };
 
         const {

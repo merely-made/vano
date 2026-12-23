@@ -10,8 +10,8 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
         BuiltinIntrinsic, CollectionIteratorKind, ExceptionType, JsResult, Number, PropertyKey,
-        Realm, Set, SetIterator, String, Value, builders::OrdinaryObjectBuilder, call_function,
-        canonicalize_keyed_collection_key, is_callable, same_value,
+        Realm, Set, SetHeapData, SetIterator, String, Value, builders::OrdinaryObjectBuilder,
+        call_function, canonicalize_keyed_collection_key, is_callable, same_value,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::{
@@ -98,6 +98,7 @@ impl SetPrototype {
             numbers,
             strings,
             sets,
+            alloc_counter,
             ..
         } = &mut agent.heap;
         let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
@@ -137,6 +138,7 @@ impl SetPrototype {
             let index = u32::try_from(values.len()).unwrap();
             entry.insert(index);
             values.push(Some(value.unbind()));
+            *alloc_counter += SetHeapData::ENTRY_BYTES;
         }
         // i. Return S.
         // 6. Return S.

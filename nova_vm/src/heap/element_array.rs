@@ -1611,6 +1611,7 @@ pub(crate) type PropertyKeyArray2Pow32 = PropertyKeyArray<4294967296>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ElementArrays {
+    pub(crate) allocated_bytes: usize,
     /// up to 2 elements
     pub(crate) k2pow1: PropertyKeyArray2Pow1,
     pub(crate) e2pow1: ElementArray2Pow1,
@@ -1647,6 +1648,17 @@ pub(crate) struct ElementArrays {
 }
 
 impl ElementArrays {
+    fn count_allocation(&mut self, key: ElementArrayKey) {
+        const {
+            assert!(
+                core::mem::size_of::<Option<PropertyKey>>()
+                    == core::mem::size_of::<Option<Value>>()
+            )
+        };
+        let bytes = (key.capacity() as usize).saturating_mul(core::mem::size_of::<Option<Value>>());
+        self.allocated_bytes = self.allocated_bytes.saturating_add(bytes);
+    }
+
     fn push_values(
         &mut self,
         key: ElementArrayKey,
@@ -1657,6 +1669,7 @@ impl ElementArrays {
             core::mem::size_of::<Option<[Option<Value>; 1]>>(),
             core::mem::size_of::<[Option<Value>; 1]>()
         );
+        self.count_allocation(key);
         let ElementArrays {
             e2pow1,
             e2pow2,
@@ -1716,6 +1729,7 @@ impl ElementArrays {
     ) -> Result<(), TryReserveError> {
         let new_key = ElementArrayKey::from(new_len);
         assert_ne!(new_key, *cap);
+        self.count_allocation(new_key);
         let ElementArrays {
             e2pow1,
             e2pow2,
@@ -2051,6 +2065,8 @@ impl ElementArrays {
         &mut self,
         capacity: usize,
     ) -> Result<(ElementArrayKey, PropertyKeyIndex<'static>), TryReserveError> {
+        let key = ElementArrayKey::from(capacity);
+        self.count_allocation(key);
         let Self {
             k2pow1,
             k2pow2,
@@ -2065,7 +2081,6 @@ impl ElementArrays {
             k2pow32,
             ..
         } = self;
-        let key = ElementArrayKey::from(capacity);
         let index = match key {
             ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => PropertyKeyIndex::ZERO,
             ElementArrayKey::E1 => k2pow1.push(&[])?,
@@ -2269,6 +2284,8 @@ impl ElementArrays {
             debug_assert_eq!(removal_index, 0);
             return Ok((ElementArrayKey::Empty, PropertyKeyIndex::ZERO));
         }
+        let new_cap = ElementArrayKey::from(len.wrapping_sub(1));
+        self.count_allocation(new_cap);
         let Self {
             k2pow1,
             k2pow2,
@@ -2283,7 +2300,6 @@ impl ElementArrays {
             k2pow32,
             ..
         } = self;
-        let new_cap = ElementArrayKey::from(len.wrapping_sub(1));
         let new_index = if new_cap == cap {
             // No change in capacity.
             match new_cap {
@@ -2438,23 +2454,24 @@ impl ElementArrays {
         if capacity == 0 {
             return Ok((ElementArrayKey::Empty, PropertyKeyIndex::ZERO));
         }
-        let Self {
-            k2pow1,
-            k2pow2,
-            k2pow3,
-            k2pow4,
-            k2pow6,
-            k2pow8,
-            k2pow10,
-            k2pow12,
-            k2pow16,
-            k2pow24,
-            k2pow32,
-            ..
-        } = self;
         let new_cap = ElementArrayKey::from(capacity);
         let new_index = if new_cap == cap {
             // No change in capacity.
+            self.count_allocation(new_cap);
+            let Self {
+                k2pow1,
+                k2pow2,
+                k2pow3,
+                k2pow4,
+                k2pow6,
+                k2pow8,
+                k2pow10,
+                k2pow12,
+                k2pow16,
+                k2pow24,
+                k2pow32,
+                ..
+            } = self;
             match new_cap {
                 ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
                 ElementArrayKey::E1 => k2pow1.push_within(index, len),
@@ -2495,6 +2512,7 @@ impl ElementArrays {
             panic!("Should not request realloc with same capacity");
         } else {
             // Change in capacity.
+            self.count_allocation(dst_cap);
             let ElementArrays {
                 e2pow1,
                 e2pow2,
@@ -2918,6 +2936,7 @@ impl ElementArrays {
         len: u32,
     ) -> Result<PropertyKeyIndex<'a>, TryReserveError> {
         debug_assert_ne!(cap, new_cap);
+        self.count_allocation(new_cap);
         // Each pool has a different const-generic type. Take the source
         // borrow out of the destination set before borrowing the prefix.
         macro_rules! copy_prefix {
@@ -3409,6 +3428,7 @@ impl ElementArrays {
         elements_vector: &ElementsVector<'a>,
     ) -> ElementsVector<'a> {
         let index = elements_vector.elements_index.get_index();
+        self.count_allocation(elements_vector.cap);
         let ElementArrays {
             e2pow1,
             e2pow2,

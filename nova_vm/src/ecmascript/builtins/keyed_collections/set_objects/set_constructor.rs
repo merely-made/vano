@@ -10,9 +10,9 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, ArrayHeap, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
         BuiltinIntrinsicConstructor, ExceptionType, Function, IteratorRecord, JsResult, Object,
-        PropertyKey, ProtoIntrinsics, Realm, Set, String, Value, builders::BuiltinFunctionBuilder,
-        call_function, canonicalize_keyed_collection_key, get, get_iterator,
-        if_abrupt_close_iterator, is_callable, iterator_step_value,
+        PropertyKey, ProtoIntrinsics, Realm, Set, SetHeapData, String, Value,
+        builders::BuiltinFunctionBuilder, call_function, canonicalize_keyed_collection_key, get,
+        get_iterator, if_abrupt_close_iterator, is_callable, iterator_step_value,
         ordinary_create_from_constructor, throw_not_callable,
     },
     engine::{Bindable, GcScope, Scopable},
@@ -124,6 +124,7 @@ impl SetConstructor {
                     numbers,
                     strings,
                     sets,
+                    alloc_counter,
                     ..
                 } = &mut agent.heap;
                 let array_heap = ArrayHeap::new(elements, arrays);
@@ -169,6 +170,7 @@ impl SetConstructor {
                             hashbrown::hash_table::Entry::Vacant(vacant) => {
                                 vacant.insert(next_index);
                                 values.push(Some(value.unbind()));
+                                *alloc_counter += SetHeapData::ENTRY_BYTES;
                             }
                         }
                     });

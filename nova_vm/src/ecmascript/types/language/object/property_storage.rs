@@ -137,9 +137,6 @@ impl<'a> PropertyStorage<'a> {
             unsafe { old_shape.add_private_fields(agent, private_fields)? };
         // SAFETY: insertion index is <= old_len; old_len + private_fields.len() was checked.
         let insertion_end_index = unsafe { insertion_index.unchecked_add(private_fields.len()) };
-        // Note: use saturating_mul to avoid a panic site.
-        agent.heap.alloc_counter +=
-            core::mem::size_of::<Option<Value>>().saturating_mul(private_fields.len());
         elements_vector.len = new_len;
         let ElementStorageMut {
             values,
@@ -405,12 +402,9 @@ impl<'a> PropertyStorage<'a> {
         elements_vector.reserve(&mut agent.heap.elements, new_len)?;
         elements_vector.len = new_len;
         let new_shape = old_shape.get_child_shape(agent, key)?;
-        agent.heap.alloc_counter += core::mem::size_of::<Option<Value>>()
-            + if desc.is_some() {
-                core::mem::size_of::<(u32, ElementDescriptor)>()
-            } else {
-                0
-            };
+        if desc.is_some() {
+            agent.heap.alloc_counter += core::mem::size_of::<(u32, ElementDescriptor)>();
+        }
         let ElementStorageMut {
             values,
             descriptors,

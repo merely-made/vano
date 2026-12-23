@@ -657,7 +657,9 @@ impl<'gc> String<'gc> {
                     let data = StringRecord::from_str(str);
                     // SAFETY: checked that the value is not found.
                     String::String(unsafe {
-                        *alloc_counter += core::mem::size_of::<HeapString>();
+                        *alloc_counter += core::mem::size_of::<StringRecord>()
+                            + core::mem::size_of::<HeapString>()
+                            + data.external_bytes();
                         Self::insert_string_with_hash(strings, string_lookup_table, data, hash)
                     })
                     .bind(gc)
@@ -760,8 +762,8 @@ impl Scoped<'_, String<'static>> {
 
 impl<'a> CreateHeapData<(StringRecord, u64), String<'a>> for Heap {
     fn create(&mut self, (data, hash): (StringRecord, u64)) -> String<'a> {
+        self.alloc_counter += core::mem::size_of::<StringRecord>() + data.external_bytes();
         self.strings.push(data);
-        self.alloc_counter += core::mem::size_of::<StringRecord>();
         let index = BaseIndex::last(&self.strings);
         let s = HeapString(index);
         self.alloc_counter += core::mem::size_of::<HeapString>();

@@ -244,6 +244,10 @@ impl<'a> ArrayBufferHeapData<'a> {
         }
     }
 
+    pub(crate) fn owned_bytes(&self) -> usize {
+        self.buffer.data_block.owned_bytes()
+    }
+
     pub(crate) fn resize(&mut self, new_byte_length: usize) {
         if self.is_resizable() {
             self.buffer.data_block.realloc(new_byte_length);
@@ -270,5 +274,9 @@ impl HeapMarkAndSweep for ArrayBufferHeapData<'static> {
             buffer: _,
         } = self;
         object_index.sweep_values(compactions);
+    }
+
+    fn external_bytes(&self) -> usize {
+        self.owned_bytes()
     }
 }

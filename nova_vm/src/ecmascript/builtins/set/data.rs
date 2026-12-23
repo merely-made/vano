@@ -29,6 +29,10 @@ pub(crate) struct SetHeapData<'a> {
 
 bindable_handle!(SetHeapData);
 
+impl SetHeapData<'_> {
+    pub(crate) const ENTRY_BYTES: usize = core::mem::size_of::<Option<Value<'static>>>();
+}
+
 impl<'set, 'soa> SetHeapDataRef<'set, 'soa> {
     pub(crate) fn cloned_data(&self) -> SetHeapData<'soa> {
         SetHeapData {

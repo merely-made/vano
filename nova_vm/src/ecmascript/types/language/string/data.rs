@@ -234,4 +234,11 @@ impl HeapMarkAndSweep for StringRecord {
             mapping: _,
         } = self;
     }
+
+    fn external_bytes(&self) -> usize {
+        match &self.data {
+            StringBuffer::Owned(buf) => buf.len(),
+            StringBuffer::Static(_) => 0,
+        }
+    }
 }

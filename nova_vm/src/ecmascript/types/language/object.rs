@@ -538,14 +538,12 @@ impl<'a> OrdinaryObject<'a> {
         entries: &[ObjectEntry<'a>],
     ) -> Self {
         let nontrivial_entry_count = entries.iter().filter(|p| !p.is_trivial()).count();
-        agent.heap.alloc_counter += core::mem::size_of::<Option<Value>>() * entries.len()
-            + if nontrivial_entry_count > 0 {
-                core::mem::size_of::<Option<AHashMap<u32, ElementDescriptor<'static>>>>()
-                    + core::mem::size_of::<(u32, ElementDescriptor<'static>)>()
-                        * nontrivial_entry_count
-            } else {
-                0
-            };
+        agent.heap.alloc_counter += if nontrivial_entry_count > 0 {
+            core::mem::size_of::<Option<AHashMap<u32, ElementDescriptor<'static>>>>()
+                + core::mem::size_of::<(u32, ElementDescriptor<'static>)>() * nontrivial_entry_count
+        } else {
+            0
+        };
         let ElementsVector {
             elements_index: values,
             cap,

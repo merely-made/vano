@@ -258,7 +258,10 @@ impl<'ab> ArrayBuffer<'ab> {
     ///
     /// `new_byte_length` must be a safe integer.
     pub(crate) fn resize(self, agent: &mut Agent, new_byte_length: usize) {
+        let before = self.get(agent).owned_bytes();
         self.get_mut(agent).resize(new_byte_length);
+        let after = self.get(agent).owned_bytes();
+        agent.heap.alloc_counter += after.saturating_sub(before);
     }
 
     /// Get temporary access to an ArrayBuffer's backing data block as a slice

@@ -35,6 +35,8 @@ pub(crate) struct MapHeapData<'a> {
 bindable_handle!(MapHeapData);
 
 impl MapHeapData<'_> {
+    pub(crate) const ENTRY_BYTES: usize = 2 * core::mem::size_of::<Option<Value<'static>>>();
+
     pub(crate) fn with_capacity(new_len: usize) -> Self {
         Self {
             keys: Vec::with_capacity(new_len),
@@ -172,5 +174,9 @@ impl HeapMarkAndSweep for MapHeapDataMut<'_, 'static> {
         if moved {
             needs_primitive_rehashing.store(true, Ordering::Relaxed);
         }
+    }
+
+    fn external_bytes(&self) -> usize {
+        self.keys.len() * MapHeapData::ENTRY_BYTES
     }
 }

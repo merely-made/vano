@@ -189,6 +189,7 @@ impl MapConstructor {
             bigints,
             numbers,
             strings,
+            alloc_counter,
             ..
         } = &mut agent.heap;
         let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
@@ -222,6 +223,7 @@ impl MapConstructor {
                     vacant.insert(index);
                     keys.push(Some(key.unbind()));
                     values.push(Some(elements.unbind().into()));
+                    *alloc_counter += MapHeapData::ENTRY_BYTES;
                 }
             }
         }
@@ -301,6 +303,7 @@ pub(crate) fn add_entries_from_iterable_map_constructor<'a>(
                     numbers,
                     strings,
                     maps,
+                    alloc_counter,
                     ..
                 } = &mut agent.heap;
                 let array_heap = ArrayHeap::new(elements, arrays);
@@ -369,6 +372,7 @@ pub(crate) fn add_entries_from_iterable_map_constructor<'a>(
                                 vacant.insert(next_index);
                                 keys.push(Some(key.unbind()));
                                 values.push(Some(value.unbind()));
+                                *alloc_counter += MapHeapData::ENTRY_BYTES;
                             }
                         }
                     }

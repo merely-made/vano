@@ -9,7 +9,7 @@ use std::{
     cell::UnsafeCell,
     hint::assert_unchecked,
     mem::MaybeUninit,
-    sync::atomic::{AtomicU8, Ordering},
+    sync::atomic::{AtomicU8, AtomicUsize, Ordering},
 };
 
 use ahash::AHashMap;
@@ -1624,6 +1624,7 @@ impl Default for CompactionListBuilder {
 }
 
 pub(crate) struct CompactionLists {
+    retained_bytes: AtomicUsize,
     #[cfg(feature = "array-buffer")]
     pub(crate) array_buffers: CompactionList,
     pub(crate) arrays: CompactionList,
@@ -1736,6 +1737,7 @@ impl CompactionLists {
         // areas can exist. We can use this mathematical bound to estimate a good
         // vector allocation.
         Self {
+            retained_bytes: AtomicUsize::new(0),
             modules: CompactionList::from_mark_bits(&bits.modules, &bits.bits),
             scripts: CompactionList::from_mark_bits(&bits.scripts, &bits.bits),
             realms: CompactionList::from_mark_bits(&bits.realms, &bits.bits),
@@ -1890,6 +1892,14 @@ impl CompactionLists {
             typed_arrays: CompactionList::from_mark_bits(&bits.typed_arrays, &bits.bits),
         }
     }
+
+    fn retain_bytes(&self, bytes: usize) {
+        self.retained_bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.retained_bytes.load(Ordering::Relaxed)
+    }
 }
 
 /// Trait for sweeping live heap data and references.
@@ -1909,6 +1919,10 @@ pub(crate) trait HeapMarkAndSweep {
     /// compactions list.
     #[allow(unused_variables)]
     fn sweep_values(&mut self, compactions: &CompactionLists);
+
+    fn external_bytes(&self) -> usize {
+        0
+    }
 }
 
 impl<T> HeapMarkAndSweep for &T
@@ -1924,6 +1938,11 @@ where
     fn sweep_values(&mut self, _compactions: &CompactionLists) {
         unreachable!();
     }
+
+    #[inline(always)]
+    fn external_bytes(&self) -> usize {
+        T::external_bytes(self)
+    }
 }
 
 impl<T> HeapMarkAndSweep for &mut T
@@ -1938,6 +1957,11 @@ where
     #[inline(always)]
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         T::sweep_values(self, compactions);
+    }
+
+    #[inline(always)]
+    fn external_bytes(&self) -> usize {
+        T::external_bytes(self)
     }
 }
 
@@ -2356,15 +2380,18 @@ pub(crate) fn sweep_heap_vector_values<T: HeapMarkAndSweep>(
 ) {
     assert_eq!(vec.len(), range.len());
     let mut iter = range.iter(bits);
+    let mut external_bytes = 0;
     vec.retain_mut(|item| {
         let do_retain = iter.next().unwrap();
         if do_retain {
             item.sweep_values(compactions);
+            external_bytes += item.external_bytes();
             true
         } else {
             false
         }
     });
+    compactions.retain_bytes(core::mem::size_of_val(vec.as_slice()) + external_bytes);
 }
 
 pub(crate) fn sweep_heap_soa_vector_values<T: SoAble>(
@@ -2377,15 +2404,18 @@ pub(crate) fn sweep_heap_soa_vector_values<T: SoAble>(
 {
     assert_eq!(vec.len() as usize, range.len());
     let mut iter = range.iter(bits);
+    let mut external_bytes = 0;
     vec.retain_mut(|mut item| {
         let do_retain = iter.next().unwrap();
         if do_retain {
             item.sweep_values(compactions);
+            external_bytes += item.external_bytes();
             true
         } else {
             false
         }
     });
+    compactions.retain_bytes(vec.len() as usize * core::mem::size_of::<T>() + external_bytes);
 }
 
 pub(crate) fn sweep_heap_elements_vector_descriptors(

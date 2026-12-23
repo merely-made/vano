@@ -40,4 +40,8 @@ impl HeapMarkAndSweep for SharedArrayBufferRecord<'static> {
         } = self;
         backing_object.sweep_values(compactions);
     }
+
+    fn external_bytes(&self) -> usize {
+        self.data_block.share_of_bytes()
+    }
 }

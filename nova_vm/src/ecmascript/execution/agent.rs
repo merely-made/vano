@@ -1097,10 +1097,7 @@ impl Agent {
     /// Checks if garbage collection should be performed based on the number of
     /// bytes allocated since last garbage collection.
     pub(crate) fn check_gc(&mut self) -> bool {
-        // Perform garbage collection if over 2 MiB of allocations have been
-        // performed since last GC.
-        const ALLOC_COUNTER_LIMIT: usize = 1024 * 1024 * 2;
-        self.heap.alloc_counter > ALLOC_COUNTER_LIMIT
+        self.heap.allocated_bytes() > self.heap.gc_threshold
     }
 
     fn get_created_realm_root(&mut self) -> Realm<'static> {

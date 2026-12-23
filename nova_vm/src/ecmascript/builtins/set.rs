@@ -139,4 +139,8 @@ impl HeapMarkAndSweep for SetHeapDataMut<'_, 'static> {
             needs_primitive_rehashing.store(true, core::sync::atomic::Ordering::Relaxed);
         }
     }
+
+    fn external_bytes(&self) -> usize {
+        self.values.len() * SetHeapData::ENTRY_BYTES
+    }
 }
