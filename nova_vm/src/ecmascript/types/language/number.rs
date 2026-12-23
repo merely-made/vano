@@ -1312,39 +1312,19 @@ impl<'a> Number<'a> {
         radix: u32,
         gc: NoGcScope<'gc, '_>,
     ) -> String<'gc> {
-        String::from_string(
-            agent,
+        let string = if let Number::Integer(x) = x {
             with_radix!(
                 radix,
-                match x {
-                    Number::Integer(x) => {
-                        lexical::to_string_with_options::<_, RADIX>(
-                            x.into_i64(),
-                            &lexical::write_integer_options::STANDARD,
-                        )
-                        .to_ascii_lowercase()
-                    }
-                    Number::Number(x) => {
-                        let x = *x.get(agent);
-                        let mut string = lexical::to_string_with_options::<_, RADIX>(
-                            x,
-                            &lexical::write_float_options::JAVASCRIPT_LITERAL,
-                        );
-                        make_float_string_ascii_lowercase(&mut string);
-                        string
-                    }
-                    Number::SmallF64(x) => {
-                        let mut string = lexical::to_string_with_options::<_, RADIX>(
-                            x.into_f64(),
-                            &lexical::write_float_options::JAVASCRIPT_LITERAL,
-                        );
-                        make_float_string_ascii_lowercase(&mut string);
-                        string
-                    }
-                }
-            ),
-            gc,
-        )
+                lexical::to_string_with_options::<_, RADIX>(
+                    x.into_i64(),
+                    &lexical::write_integer_options::STANDARD,
+                )
+                .to_ascii_lowercase()
+            )
+        } else {
+            f64_to_string_with_radix(x.into_f64_(agent), radix)
+        };
+        String::from_string(agent, string, gc)
     }
 
     // ### [6.1.6.1.20 Number::toString ( x, radix )](https://tc39.es/ecma262/#sec-numeric-types-number-tostring)

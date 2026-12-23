@@ -106,16 +106,44 @@ impl NumberPrototype {
         let f = f as usize;
 
         // 6. Set x to ℝ(x).
-        let mut x = x.into_f64_(agent);
-        // This gets rid of -0.0
-        if x == 0.0 {
-            x = 0.0;
-        };
-        if fraction_digits_is_undefined {
-            Ok(f64_to_exponential(agent, x, gc).into())
+        let x = x.into_f64_(agent);
+        // 7. Let s be the empty String.
+        // 8. If x < 0, then
+        //    a. Set s to "-".
+        //    b. Set x to -x.
+        let s = if x < 0.0 { "-" } else { "" };
+        let x = x.abs();
+        // 9. If x = 0, then
+        let (m, e) = if x == 0.0 {
+            // a. Let m be the String value consisting of f + 1 occurrences of
+            //    the code unit 0x0030 (DIGIT ZERO).
+            // b. Let e be 0.
+            ("0".repeat(f + 1), 0)
+        } else if fraction_digits_is_undefined {
+            // 10. Else,
+            // b. Else,
+            //    i. Let e, n, and ff be integers such that ff ≥ 0, 10**ff ≤ n
+            //       < 10**(ff + 1), 𝔽(n × 10**(e - ff)) is 𝔽(x), and ff is as
+            //       small as possible.
+            let text = format!("{x:e}");
+            let (digits, e) = text.split_once('e').unwrap();
+            (digits.replace('.', ""), e.parse().unwrap())
         } else {
-            Ok(f64_to_exponential_with_precision(agent, x, f, gc).into())
-        }
+            // a. If fractionDigits is not undefined, then
+            //    i. Let e and n be integers such that 10**f ≤ n < 10**(f + 1)
+            //       and for which n × 10**(e - f) - x is as close to zero as
+            //       possible. If there are two such sets of e and n, pick the
+            //       e and n for which n × 10**(e - f) is larger.
+            // c. Let m be the String value consisting of the digits of the
+            //    decimal representation of n (in order, with no leading
+            //    zeroes).
+            decimal_digits(x, f + 1)
+        };
+        Ok(Value::from_string(
+            agent,
+            format!("{s}{}", exponential_notation(&m, e)),
+            gc,
+        ))
     }
 
     /// ### [21.1.3.3 Number.prototype.toFixed ( fractionDigits )](https://tc39.es/ecma262/#sec-number.prototype.tofixed)
@@ -180,13 +208,18 @@ impl NumberPrototype {
     }
 
     /// ### [21.1.3.4 Number.prototype.toLocaleString ( \[ reserved1 \[ , reserved2 \] \] )](https://tc39.es/ecma262/#sec-number.prototype.tolocalestring)
+    ///
+    /// > NOTE: the text is the one of web browsers for American English.
+    /// > Locales and options need ECMA-402, which is not implemented.
     fn to_locale_string<'gc>(
         agent: &mut Agent,
         this_value: Value,
-        arguments: ArgumentsList,
+        _: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        Self::to_string(agent, this_value, arguments, gc)
+        let gc = gc.into_nogc();
+        let x = this_number_value(agent, this_value, gc)?.to_real(agent);
+        Ok(String::from_string(agent, locale_number_string(x), gc).into())
     }
 
     /// ### [21.1.3.5 Number.prototype.toPrecision ( precision )](https://tc39.es/ecma262/#sec-number.prototype.toprecision)
@@ -239,206 +272,56 @@ impl NumberPrototype {
                 gc,
             ));
         }
-        let precision = precision as u8;
+        let p = precision as i32;
 
         // 6. Set x to ℝ(x).
-        let mut x_f64 = x.into_f64_(agent);
-
+        let x = x.into_f64_(agent);
         // 7. Let s be the empty String.
-        let mut s = std::string::String::new();
-        let mut m: std::string::String;
-        let mut e: i32;
-
         // 8. If x < 0, then
-        if x_f64 < 0. {
-            // a. Set s to the code unit 0x002D (HYPHEN-MINUS).
-            s.push('-');
-            // b. Set x to -x.
-            x_f64 = -x_f64;
-        }
-
+        //    a. Set s to the code unit 0x002D (HYPHEN-MINUS).
+        //    b. Set x to -x.
+        let s = if x < 0.0 { "-" } else { "" };
+        let x = x.abs();
         // 9. If x = 0, then
-        if x_f64 == 0. {
+        let (m, e) = if x == 0.0 {
             // a. Let m be the String value consisting of p occurrences of the
-            // code unit 0x0030 (DIGIT ZERO).
-            m = "0".repeat(precision as usize);
+            //    code unit 0x0030 (DIGIT ZERO).
             // b. Let e be 0.
-            e = 0;
+            ("0".repeat(p as usize), 0)
         } else {
             // 10. Else,
-
-            // Due to f64 limitations, this part differs a bit from the spec,
-            // but has the same effect. It manipulates the string constructed
-            // by `format`: digits with an optional dot between two of them.
-            m = format!("{x_f64:.100}");
-
-            // a: getting an exponent
-            e = Self::flt_str_to_exp(&m);
-
-            // b: getting relevant digits only
-            if e < 0 {
-                m = m.split_off((1 - e) as usize);
-            } else if let Some(n) = m.find('.') {
-                m.remove(n);
-            }
-
-            // impl: having exactly `precision` digits in `suffix`
-            if Self::round_to_precision(&mut m, precision as usize) {
-                e += 1;
-            }
-
+            // a. Let e and n be integers such that 10**(p - 1) ≤ n < 10**p and
+            //    for which n × 10**(e - p + 1) - x is as close to zero as
+            //    possible. If there are two such sets of e and n, pick the e
+            //    and n for which n × 10**(e - p + 1) is larger.
+            // b. Let m be the String value consisting of the digits of the
+            //    decimal representation of n (in order, with no leading
+            //    zeroes).
+            decimal_digits(x, p as usize)
+        };
+        let m = if e < -6 || e >= p {
             // c. If e < -6 or e ≥ p, then
-            // Note: This is switching to scientific notation.
-            if e < -6 || e >= precision as i32 {
-                // i. Assert: e ≠ 0.
-                assert_ne!(e, 0);
-
-                // ii. If p ≠ 1, then
-                //     1. Let a be the first code unit of m.
-                //     2. Let b be the other p - 1 code units of m.
-                //     3. Set m to the string-concatenation of a, ".", and b.
-                if precision > 1 {
-                    m.insert(1, '.');
-                }
-
-                // vi. Return the string-concatenation of s, m, the code unit
-                // 0x0065 (LATIN SMALL LETTER E), c, and d.
-                m.push('e');
-
-                // iii. If e > 0, then
-                if e >= precision as i32 {
-                    // 1. Let c be the code unit 0x002B (PLUS SIGN).
-                    m.push('+');
-                }
-
-                // iv. Else,
-                //     1. Assert: e < 0.
-                //     2. Let c be the code unit 0x002D (HYPHEN-MINUS).
-                //     3. Set e to -e.
-                // v. Let d be the String value consisting of the digits of
-                // the decimal representation of e (in order, with no leading
-                // zeroes).
-                m.push_str(&e.to_string());
-
-                return Ok(String::from_string(agent, s + &m, gc).into());
-            }
-        }
-
-        // 11. If e = p - 1, return the string-concatenation of s and m.
-        let e_inc = e + 1;
-        if e_inc == precision as i32 {
-            return Ok(String::from_string(agent, s + &m, gc).into());
-        }
-
-        // 12. If e ≥ 0, then
-        if e >= 0 {
+            exponential_notation(&m, e)
+        } else if e == p - 1 {
+            // 11. If e = p - 1, return the string-concatenation of s and m.
+            m
+        } else if e >= 0 {
+            // 12. If e ≥ 0, then
             // a. Set m to the string-concatenation of the first e + 1 code
-            // units of m, the code unit 0x002E (FULL STOP), and the remaining
-            // p - (e + 1) code units of m.
-            m.insert(e_inc as usize, '.');
+            //    units of m, the code unit 0x002E (FULL STOP), and the
+            //    remaining p - (e + 1) code units of m.
+            let (integer, fraction) = m.split_at(e as usize + 1);
+            format!("{integer}.{fraction}")
         } else {
             // 13. Else,
             // a. Set m to the string-concatenation of the code unit 0x0030
-            // (DIGIT ZERO), the code unit 0x002E (FULL STOP), -(e + 1)
-            // occurrences of the code unit 0x0030 (DIGIT ZERO), and the String
-            // m.
-            s.push('0');
-            s.push('.');
-            s.push_str(&"0".repeat(-e_inc as usize));
-        }
-
+            //    (DIGIT ZERO), the code unit 0x002E (FULL STOP), -(e + 1)
+            //    occurrences of the code unit 0x0030 (DIGIT ZERO), and the
+            //    String m.
+            format!("0.{}{m}", "0".repeat(-(e + 1) as usize))
+        };
         // 14. Return the string-concatenation of s and m.
-        Ok(String::from_string(agent, s + &m, gc).into())
-    }
-
-    /// round_to_precision - used in to_precision
-    ///
-    /// This procedure has two roles:
-    /// - If there are enough or more than enough digits in the
-    ///   string to show the required precision, the number
-    ///   represented by these digits is rounded using string
-    ///   manipulation.
-    /// - Else, zeroes are appended to the string.
-    /// - Additionally, sometimes the exponent was wrongly computed and
-    ///   while up-rounding we find that we need an extra digit. When this
-    ///   happens, we return true so that the calling context can adjust
-    ///   the exponent. The string is kept at an exact length of precision.
-    ///
-    /// When this procedure returns, digits is exactly precision long.
-    ///
-    /// Copied from Boa JS engine. Source https://github.com/boa-dev/boa/blob/6f1d7d11ce49040eafe54e5ff2da379be4d998c2/core/engine/src/builtins/number/mod.rs#L351
-    ///
-    /// Copyright (c) 2019 Jason Williams
-    fn round_to_precision(digits: &mut std::string::String, precision: usize) -> bool {
-        if digits.len() > precision {
-            let to_round = digits.split_off(precision);
-            let mut digit = digits
-                .pop()
-                .expect("already checked that length is bigger than precision")
-                as u8;
-            if let Some(first) = to_round.chars().next()
-                && first > '4'
-            {
-                digit += 1;
-            }
-
-            if digit as char == ':' {
-                // ':' is '9' + 1
-                // need to propagate the increment backward
-                let mut replacement = std::string::String::from("0");
-                let mut propagated = false;
-                for c in digits.chars().rev() {
-                    let d = match (c, propagated) {
-                        ('0'..='8', false) => (c as u8 + 1) as char,
-                        (_, false) => '0',
-                        (_, true) => c,
-                    };
-                    replacement.push(d);
-                    if d != '0' {
-                        propagated = true;
-                    }
-                }
-                digits.clear();
-                let replacement = if propagated {
-                    replacement.as_str()
-                } else {
-                    digits.push('1');
-                    &replacement.as_str()[1..]
-                };
-                for c in replacement.chars().rev() {
-                    digits.push(c);
-                }
-                !propagated
-            } else {
-                digits.push(digit as char);
-                false
-            }
-        } else {
-            digits.push_str(&"0".repeat(precision - digits.len()));
-            false
-        }
-    }
-
-    /// Copied from Boa JS engine. Source https://github.com/boa-dev/boa/blob/6f1d7d11ce49040eafe54e5ff2da379be4d998c2/core/engine/src/builtins/number/mod.rs#L318
-    ///
-    /// Copyright (c) 2019 Jason Williams
-    fn flt_str_to_exp(flt: &str) -> i32 {
-        let mut non_zero_encountered = false;
-        let mut dot_encountered = false;
-        for (i, c) in flt.chars().enumerate() {
-            if c == '.' {
-                if non_zero_encountered {
-                    return (i as i32) - 1;
-                }
-                dot_encountered = true;
-            } else if c != '0' {
-                if dot_encountered {
-                    return 1 - (i as i32);
-                }
-                non_zero_encountered = true;
-            }
-        }
-        (flt.len() as i32) - 1
+        Ok(Value::from_string(agent, format!("{s}{m}"), gc))
     }
 
     /// ### [21.1.3.6 Number.prototype.toString ( \[ radix \] )](https://tc39.es/ecma262/#sec-number.prototype.tostring)
@@ -524,46 +407,98 @@ impl NumberPrototype {
     }
 }
 
-fn f64_to_exponential<'a>(agent: &mut Agent, x: f64, gc: NoGcScope<'a, '_>) -> String<'a> {
-    with_signed_exponent(agent, format!("{x:e}"), gc)
-}
-
-fn f64_to_exponential_with_precision<'a>(
-    agent: &mut Agent,
-    x: f64,
-    f: usize,
-    gc: NoGcScope<'a, '_>,
-) -> String<'a> {
-    let x = if is_tie_at_fraction_digits(x, f) {
-        next_away_from_zero(x)
-    } else {
-        x
-    };
-    with_signed_exponent(agent, format!("{x:.f$e}"), gc)
-}
-
-fn is_tie_at_fraction_digits(x: f64, f: usize) -> bool {
-    const LONGEST_EXACT_FRACTION: usize = 766;
-    let exact = format!("{:.LONGEST_EXACT_FRACTION$e}", x.abs());
-    let (mantissa, _) = exact.split_once('e').unwrap();
-    let mantissa = mantissa.trim_end_matches('0');
-    mantissa.len() == "0.".len() + f + 1 && mantissa.ends_with('5')
-}
-
-fn next_away_from_zero(x: f64) -> f64 {
-    f64::from_bits(x.to_bits() + 1)
-}
-
-fn with_signed_exponent<'a>(
-    agent: &mut Agent,
-    mut res: std::string::String,
-    gc: NoGcScope<'a, '_>,
-) -> String<'a> {
-    let idx = res.find('e').unwrap();
-    if res.as_bytes()[idx + 1] != b'-' {
-        res.insert(idx + 1, '+');
+/// Round a finite and positive number to `count` decimal digits. Ties are
+/// rounded up. Returns the digits and the decimal exponent of the first one.
+fn decimal_digits(x: f64, count: usize) -> (std::string::String, i32) {
+    // The standard library formats the exact value but rounds ties to even, so
+    // that the last digits must be cut off here.
+    let text = format!("{x:.*e}", count + 40);
+    let (digits, exponent) = text.split_once('e').unwrap();
+    let mut digits = digits.replace('.', "").into_bytes();
+    let mut exponent = exponent.parse().unwrap();
+    let rounds_up = digits[count] >= b'5';
+    digits.truncate(count);
+    if rounds_up {
+        if let Some(index) = digits.iter().rposition(|digit| *digit != b'9') {
+            digits[index] += 1;
+            digits[index + 1..].fill(b'0');
+        } else {
+            digits.fill(b'0');
+            digits[0] = b'1';
+            exponent += 1;
+        }
     }
-    String::from_string(agent, res, gc)
+    // SAFETY: only ASCII digits.
+    let digits = unsafe { std::string::String::from_utf8_unchecked(digits) };
+    (digits, exponent)
+}
+
+/// Write a number with its digits in groups of three and at most three digits
+/// after the decimal point.
+fn locale_number_string(x: f64) -> std::string::String {
+    if x.is_nan() {
+        return "NaN".to_string();
+    }
+    let sign = if x.is_sign_negative() { "-" } else { "" };
+    let x = x.abs();
+    if x.is_infinite() {
+        return format!("{sign}∞");
+    }
+    if x < 0.0001 {
+        return format!("{sign}0");
+    }
+    // The shortest digits that identify the number.
+    let mut buffer = ryu_js::Buffer::new();
+    let text = buffer.format_finite(x);
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
+    // The number of digits before the decimal point. Numbers with a negative
+    // exponent are smaller than the limit above.
+    let mut integer_digits =
+        mantissa.find('.').unwrap_or(mantissa.len()) + exponent.parse::<usize>().unwrap_or(0);
+    let mut digits = mantissa.replace('.', "").into_bytes();
+    let limit = integer_digits + 3;
+    if digits.len() > limit {
+        let rounds_up = digits[limit] >= b'5';
+        digits.truncate(limit);
+        if rounds_up {
+            let index = digits.iter().rposition(|digit| *digit != b'9');
+            digits[index.map_or(0, |index| index + 1)..].fill(b'0');
+            if let Some(index) = index {
+                digits[index] += 1;
+            } else {
+                digits.insert(0, b'1');
+                integer_digits += 1;
+            }
+        }
+    }
+    if digits.len() < integer_digits {
+        digits.resize(integer_digits, b'0');
+    }
+    // SAFETY: only ASCII digits.
+    let digits = unsafe { std::string::String::from_utf8_unchecked(digits) };
+    let (integer, fraction) = digits.split_at(integer_digits);
+    let fraction = fraction.trim_end_matches('0');
+    let point = if fraction.is_empty() { "" } else { "." };
+    format!("{sign}{}{point}{fraction}", group_digits(integer))
+}
+
+/// Write ASCII digits in groups of three.
+pub(crate) fn group_digits(digits: &str) -> std::string::String {
+    let mut result = std::string::String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.char_indices() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            result.push(',');
+        }
+        result.push(digit);
+    }
+    result
+}
+
+/// Write digits with a decimal point after the first one, and an exponent.
+fn exponential_notation(digits: &str, exponent: i32) -> std::string::String {
+    let (first, rest) = digits.split_at(1);
+    let point = if rest.is_empty() { "" } else { "." };
+    format!("{first}{point}{rest}e{exponent:+}")
 }
 
 /// ### [21.1.3.7.1 ThisNumberValue ( value )](https://tc39.es/ecma262/#sec-thisnumbervalue)

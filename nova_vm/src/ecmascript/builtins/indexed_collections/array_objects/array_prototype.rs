@@ -3502,7 +3502,8 @@ impl ArrayPrototype {
         let array = array.scope(agent, gc.nogc());
         let len = length_of_array_like(agent, array.get(agent), gc.reborrow()).unbind()?;
         // 3. Let separator be the implementation-defined list-separator String value appropriate for the host environment's current locale (such as ", ").
-        let separator = ", ";
+        // Note: web browsers use a plain comma.
+        let separator = ",";
         // 4. Let R be the empty String.
         let mut r = Wtf8Buf::new();
         // 5. Let k be 0.

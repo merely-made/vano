@@ -177,3 +177,8 @@ fn number_operator_tests() {
 fn typed_array_tests() {
     run_test_file("typedArrays.test.js");
 }
+
+#[test]
+fn number_text_tests() {
+    run_test_file("numberTexts.test.js");
+}

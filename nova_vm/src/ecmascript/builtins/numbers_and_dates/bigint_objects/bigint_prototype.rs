@@ -6,7 +6,7 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, BigInt, Builtin, ExceptionType,
         JsResult, PrimitiveObjectData, Realm, String, Value, builders::OrdinaryObjectBuilder,
-        to_integer_or_infinity,
+        group_digits, to_integer_or_infinity,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::{ArenaAccess, WellKnownSymbols},
@@ -43,13 +43,24 @@ impl Builtin for BigIntPrototypeValueOf {
 
 impl BigIntPrototype {
     /// ### [21.2.3.2 BigInt.prototype.toLocaleString ( \[ reserved1 \[ , reserved2 \] \] )](https://tc39.es/ecma262/#sec-bigint.prototype.tolocalestring)
+    ///
+    /// > NOTE: the text is the one of web browsers for American English.
+    /// > Locales and options need ECMA-402, which is not implemented.
     fn to_locale_string<'gc>(
         agent: &mut Agent,
         this_value: Value,
-        arguments: ArgumentsList,
+        _: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        Self::to_string(agent, this_value, arguments, gc)
+        let gc = gc.into_nogc();
+        let x = this_big_int_value(agent, this_value, gc)?;
+        let digits = BigInt::to_string_radix_10(agent, x, gc);
+        let digits = digits.to_string_lossy_(agent);
+        let text = match digits.strip_prefix('-') {
+            Some(digits) => format!("-{}", group_digits(digits)),
+            None => group_digits(&digits),
+        };
+        Ok(String::from_string(agent, text, gc).into())
     }
 
     /// ### [21.2.3.3 BigInt.prototype.toString ( [ radix ] )](https://tc39.es/ecma262/#sec-bigint.prototype.tostring)
