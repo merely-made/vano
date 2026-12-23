@@ -15,9 +15,9 @@ use std::{
 use nova_vm::{
     ecmascript::{
         AbstractModule, Agent, AgentOptions, BindingName, ExceptionType, GcAgent,
-        GraphLoadingStateRecord, HostDefined, HostHooks, Job, JsResult, ModuleRequest, Promise,
-        Referrer, ResolvedBinding, String as JsString, Value, finish_loading_imported_module,
-        parse_module,
+        GraphLoadingStateRecord, HostDefined, HostHooks, Job, JsError, JsResult, ModuleRequest,
+        Promise, Referrer, ResolvedBinding, String as JsString, Value,
+        finish_loading_imported_module, parse_module,
     },
     engine::{Bindable, GcScope, Global, NoGcScope},
 };
@@ -34,6 +34,8 @@ struct OpenImport {
 struct GraphHost {
     modules: RefCell<HashMap<String, Global<AbstractModule<'static>>>>,
     imports: RefCell<Vec<OpenImport>>,
+    /// What the next answer throws if there is no module.
+    failure: RefCell<Option<Global<Value<'static>>>>,
     jobs: RefCell<VecDeque<Job>>,
 }
 
@@ -152,6 +154,8 @@ impl GraphHost {
         let known = self.modules.borrow().contains_key(specifier);
         let result = if known {
             Ok(self.module(agent, specifier, gc))
+        } else if let Some(failure) = self.failure.borrow_mut().take() {
+            Err(JsError::new(failure.take(agent).bind(gc)))
         } else {
             let message = format!("no module {specifier}");
             Err(agent.throw_exception(ExceptionType::Error, message, gc))
@@ -238,6 +242,24 @@ fn an_import_call_can_be_answered_later() {
             "sync,no module missing,ab"
         );
         assert!(host.imports.borrow().is_empty());
+    });
+}
+
+#[test]
+fn a_host_can_throw_a_value_that_it_kept() {
+    with_host(|host, agent, mut gc| {
+        evaluate(
+            agent,
+            "globalThis.kept = {}; import('missing').catch(error => log(error === kept));",
+            gc.reborrow(),
+        );
+        let source = JsString::from_static_str(agent, "kept", gc.nogc()).unbind();
+        let kept = agent.run_script(source, gc.reborrow()).unwrap().unbind();
+        *host.failure.borrow_mut() = Some(Global::new(agent, kept));
+        agent.gc(gc.reborrow());
+        host.answer(agent, "missing", gc.nogc());
+        host.run_jobs(agent, gc.reborrow());
+        assert_eq!(evaluate(agent, "lines.join()", gc.reborrow()), "true");
     });
 }
 

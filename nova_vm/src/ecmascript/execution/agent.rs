@@ -133,7 +133,12 @@ pub struct JsError<'a>(Value<'a>);
 bindable_handle!(JsError);
 
 impl<'a> JsError<'a> {
-    pub(crate) fn new(value: Value<'a>) -> Self {
+    /// Create the error of a throw completion with this [`Value`]. A host
+    /// returns it to throw a value that it did not get from a throw completion
+    /// itself, such as one that it kept.
+    ///
+    /// [`Value`]: crate::ecmascript::Value
+    pub fn new(value: Value<'a>) -> Self {
         Self(value)
     }
 
