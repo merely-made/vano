@@ -14,7 +14,7 @@ use crate::{
         ExceptionType, InternalMethods, InternalSlots, JsResult, Object, OrdinaryObject,
         PropertyDescriptor, PropertyKey, ResolvedBinding, SetResult, String, TryError,
         TryGetResult, TryHasResult, TryResult, Value, get_module_namespace, object_handle,
-        same_value, throw_uninitialized_binding,
+        same_value, throw_uninitialized_binding, to_property_key_simple,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::{
@@ -52,6 +52,21 @@ use super::ordinary::{
 pub struct Module<'a>(BaseIndex<'a, ModuleHeapData<'static>>);
 object_handle!(Module);
 arena_vec_access!(Module, 'a, ModuleHeapData, modules);
+
+/// Get the String that a property key other than a Symbol stands for, which is
+/// the form that \[\[Exports]] has it in.
+fn export_name<'gc>(
+    agent: &mut Agent,
+    property_key: PropertyKey,
+    gc: NoGcScope<'gc, '_>,
+) -> String<'gc> {
+    match property_key.bind(gc) {
+        PropertyKey::SmallString(data) => String::SmallString(data),
+        PropertyKey::String(data) => String::String(data),
+        PropertyKey::Integer(data) => String::from_string(agent, data.into_i64().to_string(), gc),
+        PropertyKey::Symbol(_) | PropertyKey::PrivateName(_) => unreachable!(),
+    }
+}
 
 impl<'a> InternalSlots<'a> for Module<'a> {
     #[inline(always)]
@@ -155,14 +170,7 @@ impl<'a> InternalMethods<'a> for Module<'a> {
             }
             PropertyKey::PrivateName(_) => unreachable!(),
             PropertyKey::Integer(_) | PropertyKey::SmallString(_) | PropertyKey::String(_) => {
-                let key = match property_key {
-                    PropertyKey::SmallString(data) => String::SmallString(data),
-                    PropertyKey::String(data) => String::String(data),
-                    PropertyKey::Integer(data) => {
-                        String::from_string(agent, format!("{}", data.into_i64()), gc)
-                    }
-                    PropertyKey::Symbol(_) | PropertyKey::PrivateName(_) => unreachable!(),
-                };
+                let key = export_name(agent, property_key, gc);
                 // 2. Let exports be O.[[Exports]].
                 let exports: &[String] = &self.get(agent).exports;
                 let exports_contains_p = exports.contains(&key);
@@ -216,14 +224,7 @@ impl<'a> InternalMethods<'a> for Module<'a> {
             }
             PropertyKey::PrivateName(_) => unreachable!(),
             PropertyKey::Integer(_) | PropertyKey::SmallString(_) | PropertyKey::String(_) => {
-                let key = match property_key {
-                    PropertyKey::SmallString(data) => String::SmallString(data),
-                    PropertyKey::String(data) => String::String(data),
-                    PropertyKey::Integer(data) => {
-                        String::from_string(agent, format!("{}", data.into_i64()), gc.nogc())
-                    }
-                    PropertyKey::Symbol(_) | PropertyKey::PrivateName(_) => unreachable!(),
-                };
+                let key = export_name(agent, property_key, gc.nogc());
                 // 2. Let exports be O.[[Exports]].
                 let exports: &[String] = &self.get(agent).exports;
                 let exports_contains_p = exports.contains(&key);
@@ -403,12 +404,7 @@ impl<'a> InternalMethods<'a> for Module<'a> {
     ) -> TryResult<'gc, TryHasResult<'gc>> {
         match property_key {
             PropertyKey::Integer(_) | PropertyKey::SmallString(_) | PropertyKey::String(_) => {
-                let p = match property_key {
-                    PropertyKey::String(data) => String::String(data),
-                    PropertyKey::SmallString(data) => String::SmallString(data),
-                    PropertyKey::Integer(_data) => todo!(),
-                    _ => unreachable!(),
-                };
+                let p = export_name(agent, property_key, gc);
                 // 2. Let exports be O.[[Exports]].
                 let exports: &[String] = &self.get(agent).exports;
                 // 3. If exports contains P, return true.
@@ -470,14 +466,9 @@ impl<'a> InternalMethods<'a> for Module<'a> {
             }
             PropertyKey::PrivateName(_) => unreachable!(),
             PropertyKey::Integer(_) | PropertyKey::SmallString(_) | PropertyKey::String(_) => {
+                let key = export_name(agent, property_key, gc);
                 // 2. Let exports be O.[[Exports]].
                 let exports: &[String] = &self.get(agent).exports;
-                let key = match property_key {
-                    PropertyKey::SmallString(data) => String::SmallString(data),
-                    PropertyKey::String(data) => String::String(data),
-                    PropertyKey::Integer(_) => todo!(),
-                    _ => unreachable!(),
-                };
                 let exports_contains_p = exports.contains(&key);
                 // 3. If exports does not contain P, return undefined.
                 if !exports_contains_p {
@@ -558,14 +549,9 @@ impl<'a> InternalMethods<'a> for Module<'a> {
             }
             PropertyKey::PrivateName(_) => unreachable!(),
             PropertyKey::Integer(_) | PropertyKey::SmallString(_) | PropertyKey::String(_) => {
+                let key = export_name(agent, property_key, gc);
                 // 2. Let exports be O.[[Exports]].
                 let exports: &[String] = &self.get(agent).exports;
-                let key = match property_key {
-                    PropertyKey::SmallString(data) => String::SmallString(data),
-                    PropertyKey::String(data) => String::String(data),
-                    PropertyKey::Integer(_) => todo!(),
-                    _ => unreachable!(),
-                };
                 let exports_contains_p = exports.contains(&key);
                 // 3. If exports does not contain P,
                 if !exports_contains_p {
@@ -645,7 +631,7 @@ impl<'a> InternalMethods<'a> for Module<'a> {
         self,
         agent: &mut Agent,
         property_key: PropertyKey,
-        _: NoGcScope<'gc, '_>,
+        gc: NoGcScope<'gc, '_>,
     ) -> TryResult<'gc, bool> {
         match property_key {
             PropertyKey::Symbol(symbol) => {
@@ -657,12 +643,7 @@ impl<'a> InternalMethods<'a> for Module<'a> {
                 unreachable!()
             }
             PropertyKey::Integer(_) | PropertyKey::SmallString(_) | PropertyKey::String(_) => {
-                let p = match property_key {
-                    PropertyKey::String(data) => String::String(data),
-                    PropertyKey::SmallString(data) => String::SmallString(data),
-                    PropertyKey::Integer(_) => todo!(),
-                    _ => unreachable!(),
-                };
+                let p = export_name(agent, property_key, gc);
                 // 2. Let exports be O.[[Exports]].
                 let exports = &self.get(agent).exports;
                 // 3. If exports contains P,
@@ -684,17 +665,15 @@ impl<'a> InternalMethods<'a> for Module<'a> {
         gc: NoGcScope<'gc, '_>,
     ) -> TryResult<'gc, Vec<PropertyKey<'gc>>> {
         // 1. Let exports be O.[[Exports]].
-        let exports = self
-            .bind(gc)
-            .get(agent)
-            .exports
-            .iter()
-            .map(|string| PropertyKey::from(*string));
-        let exports_count = exports.len();
+        let exports = &self.bind(gc).get(agent).exports;
         // 2. Let symbolKeys be OrdinaryOwnPropertyKeys(O).
         // 3. Return the list-concatenation of exports and symbolKeys.
-        let mut own_property_keys = Vec::with_capacity(exports_count + 1);
-        exports.for_each(|export_key| own_property_keys.push(export_key));
+        let mut own_property_keys = Vec::with_capacity(exports.len() + 1);
+        own_property_keys.extend(
+            exports
+                .iter()
+                .filter_map(|name| to_property_key_simple(agent, *name, gc)),
+        );
         own_property_keys.push(WellKnownSymbols::ToStringTag.into());
         TryResult::Continue(own_property_keys)
     }

@@ -1328,12 +1328,18 @@ impl CyclicModuleMethods for SourceTextModule<'_> {
                 }
             };
             let mut create_default_export = false;
+            let mut default_function = None;
             code.lexically_scoped_declarations(&mut |d| {
                 match d {
                     LexicallyScopedDeclaration::Variable(v) => {
                         v.id.bound_names(&mut |dn| cb(dn, &d));
                     }
                     LexicallyScopedDeclaration::Function(f) => {
+                        if f.id.is_none() {
+                            // The BoundNames of an unnamed default function
+                            // is « "*default*" ».
+                            default_function = Some(f);
+                        }
                         f.bound_names(&mut |dn| cb(dn, &d));
                     }
                     LexicallyScopedDeclaration::Class(c) => {
@@ -1360,6 +1366,10 @@ impl CyclicModuleMethods for SourceTextModule<'_> {
             });
             if create_default_export {
                 env.create_immutable_binding(agent, BUILTIN_STRING_MEMORY._default_);
+            }
+            if let Some(function) = default_function {
+                let fo = instantiate_function_object(agent, function, env.into(), private_env, gc);
+                env.initialize_binding(agent, BUILTIN_STRING_MEMORY._default_, fo.into());
             }
         }
         // 25. Remove moduleContext from the execution context stack.
@@ -1657,6 +1667,42 @@ fn async_module_start(
     //}
 }
 
+/// ### [16.2.1.4 Static Semantics: ModuleRequests](https://tc39.es/ecma262/#sec-static-semantics-modulerequests)
+///
+/// Get the specifier and the `with` clause of the module that a module item
+/// requests, if it requests one.
+fn requested_module<'a>(
+    item: &'a ast::Statement<'_>,
+) -> Option<(&'a str, Option<&'a ast::WithClause<'a>>)> {
+    let (source, with_clause) = match item.as_module_declaration()? {
+        ast::ModuleDeclaration::ImportDeclaration(item) => {
+            #[cfg(feature = "typescript")]
+            if item.import_kind.is_type() {
+                return None;
+            }
+            (&item.source, &item.with_clause)
+        }
+        ast::ModuleDeclaration::ExportNamedDeclaration(item) => {
+            // Type-only exports are erased by TypeScript.
+            #[cfg(feature = "typescript")]
+            if item.export_kind.is_type() {
+                return None;
+            }
+            (item.source.as_ref()?, &item.with_clause)
+        }
+        ast::ModuleDeclaration::ExportAllDeclaration(item) => {
+            // Type-only exports are erased by TypeScript.
+            #[cfg(feature = "typescript")]
+            if item.export_kind.is_type() {
+                return None;
+            }
+            (&item.source, &item.with_clause)
+        }
+        _ => return None,
+    };
+    Some((source.value.as_str(), with_clause.as_deref()))
+}
+
 /// ### [16.2.1.7.1 ParseModule ( sourceText, realm, hostDefined )](https://tc39.es/ecma262/#sec-parsemodule)
 ///
 /// This function parses the `source_text` as an ECMAScript module and returns
@@ -1702,24 +1748,34 @@ pub fn parse_module<'a>(
 
     // 3. Let requestedModules be the ModuleRequests of body.
     let mut requested_modules = vec![];
+    let mut module_request_of = |agent: &mut Agent, item: &ast::Statement| {
+        let (source, with_clause) = requested_module(item)?;
+        Some(ModuleRequest::append(
+            agent,
+            &mut requested_modules,
+            source,
+            with_clause,
+            gc,
+        ))
+    };
+    // NOTE: The request of each item, as import entries are collected before
+    // export entries but the requests are in source text order.
+    let requests = body
+        .iter()
+        .map(|item| module_request_of(agent, item))
+        .collect::<Box<[Option<ModuleRequest>]>>();
     // 4. Let importEntries be the ImportEntries of body.
     let mut import_entries: Vec<ImportEntryRecord> = vec![];
     // 5. Let importedBoundNames be ImportedLocalNames(importEntries).
     let mut imported_bound_names = AHashSet::new();
-    for ee in body.iter() {
+    for (ee, module_request) in body.iter().zip(requests.iter().copied()) {
         let Some(ee) = ee.as_module_declaration() else {
             continue;
         };
         match ee {
             ast::ModuleDeclaration::ImportDeclaration(ee) => {
-                #[cfg(feature = "typescript")]
-                if ee.import_kind.is_type() {
-                    continue;
-                }
-                let module_request =
-                    ModuleRequest::new(agent, &ee.source.value, ee.with_clause.as_deref(), gc);
-                requested_modules.push(module_request);
-                let Some(specifiers) = &ee.specifiers else {
+                let (Some(module_request), Some(specifiers)) = (module_request, &ee.specifiers)
+                else {
                     continue;
                 };
                 for specifier in specifiers {
@@ -1782,7 +1838,7 @@ pub fn parse_module<'a>(
     let mut star_export_entries = vec![];
     // 9. Let exportEntries be the ExportEntries of body.
     // 10. For each ExportEntry Record ee of exportEntries, do
-    for ee in body.iter() {
+    for (ee, module_request) in body.iter().zip(requests) {
         let Some(ee) = ee.as_module_declaration() else {
             continue;
         };
@@ -1905,13 +1961,10 @@ pub fn parse_module<'a>(
                 if ee.export_kind.is_type() {
                     continue;
                 }
-                if let Some(source) = &ee.source {
+                if let Some(module_request) = module_request {
                     // export { a, b as c } from "source";
                     //  ExportSpecifier : ModuleExportName
                     //  ExportSpecifier : ModuleExportName as ModuleExportName
-                    let module_request =
-                        ModuleRequest::new(agent, &source.value, ee.with_clause.as_deref(), gc);
-                    requested_modules.push(module_request);
                     debug_assert!(ee.declaration.is_none());
                     for entry in ee.specifiers.iter() {
                         // Type-only specifiers are erased by TypeScript.
@@ -2038,18 +2091,14 @@ pub fn parse_module<'a>(
                 }
             }
             ast::ModuleDeclaration::ExportAllDeclaration(ee) => {
-                // Type-only exports are erased by TypeScript.
-                #[cfg(feature = "typescript")]
-                if ee.export_kind.is_type() {
+                let Some(module_request) = module_request else {
+                    // Type-only exports are erased by TypeScript.
                     continue;
-                }
+                };
                 if let Some(exported) = &ee.exported {
                     // c. Else,
                     // i. Append ee to indirectExportEntries.
                     // export * as ns from "foo";
-                    let module_request =
-                        ModuleRequest::new(agent, &ee.source.value, ee.with_clause.as_deref(), gc);
-                    requested_modules.push(module_request);
                     indirect_export_entries.push(IndirectExportEntryRecord {
                         export_name: String::from_str(agent, exported.name().as_str(), gc),
                         module_request,
@@ -2059,9 +2108,6 @@ pub fn parse_module<'a>(
                     // b. Else if ee.[[ImportName]] is all-but-default, then
                     // i. Assert: ee.[[ExportName]] is null.
                     // ii. Append ee to starExportEntries.
-                    let module_request =
-                        ModuleRequest::new(agent, &ee.source.value, ee.with_clause.as_deref(), gc);
-                    requested_modules.push(module_request);
                     star_export_entries.push(module_request);
                 }
             }

@@ -87,10 +87,11 @@ bindable_handle!(ModuleRequest);
 arena_vec_access!(ModuleRequest, 'a, ModuleRequestRecord, module_request_records);
 
 impl<'r> ModuleRequest<'r> {
-    /// Create a new ModuleRequest from a specifier string and a `with`
-    /// clause.
-    pub(super) fn new(
+    /// Append a ModuleRequest for a specifier string and a `with` clause to
+    /// the requests, or find the one that is equal to it.
+    pub(super) fn append(
         agent: &mut Agent,
+        requests: &mut Vec<ModuleRequest<'r>>,
         specifier: &str,
         with_clause: Option<&ast::WithClause>,
         gc: NoGcScope<'r, '_>,
@@ -127,13 +128,22 @@ impl<'r> ModuleRequest<'r> {
                 .collect()
         });
         let hash = state.finish();
-        let index = agent.heap.module_request_records.len() as u32;
-        agent.heap.module_request_records.push(ModuleRequestRecord {
+        let record = ModuleRequestRecord {
             specifier,
             attributes,
             hash,
-        });
-        Self::from_index_u32(index)
+        };
+        if let Some(request) = requests
+            .iter()
+            .find(|request| module_requests_equal(request.get(agent), &record))
+        {
+            return *request;
+        }
+        let index = agent.heap.module_request_records.len() as u32;
+        agent.heap.module_request_records.push(record);
+        let request = Self::from_index_u32(index).bind(gc);
+        requests.push(request);
+        request
     }
 
     /// Create a new ModuleRequest from a specifier String and a list of

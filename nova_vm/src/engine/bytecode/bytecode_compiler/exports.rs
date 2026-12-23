@@ -45,15 +45,9 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
         match &self.declaration {
             //  ExportDeclaration : export default HoistableDeclaration
             // 1. Return ? Evaluation of HoistableDeclaration.
-            ast::ExportDefaultDeclarationKind::FunctionDeclaration(decl) => {
-                if decl.id.is_none() {
-                    ctx.add_instruction_with_constant(
-                        Instruction::StoreConstant,
-                        BUILTIN_STRING_MEMORY.default,
-                    );
-                    ctx.name_identifier = Some(NamedEvaluationParameter::Result);
-                }
-                decl.compile(ctx);
+            // NOTE: The function was created when the module was linked.
+            ast::ExportDefaultDeclarationKind::FunctionDeclaration(_) => {
+                return ControlFlow::Continue(());
             }
             // ExportDeclaration : export default ClassDeclaration
             ast::ExportDefaultDeclarationKind::ClassDeclaration(decl) => {
@@ -128,10 +122,8 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
             }
             // ExportDeclaration : export Declaration
             // 1. Return ? Evaluation of Declaration.
-            ast::Declaration::FunctionDeclaration(decl) => {
-                decl.compile(ctx);
-                ControlFlow::Continue(())
-            }
+            // NOTE: The function was created when the module was linked.
+            ast::Declaration::FunctionDeclaration(_) => ControlFlow::Continue(()),
             ast::Declaration::ClassDeclaration(decl) => {
                 if let Err(err) = decl.compile(ctx) {
                     ControlFlow::Break(err.into())

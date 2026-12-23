@@ -366,11 +366,8 @@ impl<'a> From<String<'a>> for PropertyKey<'a> {
             String::SmallString(x) => {
                 // NOTE: Makes property keys slightly more correct by converting
                 // small strings to integers when possible.
-                if let Ok(n) = x.to_string_lossy().parse::<i64>() {
-                    return PropertyKey::Integer(SmallInteger::try_from(n).unwrap());
-                }
-
-                PropertyKey::SmallString(x)
+                parse_string_to_integer_property_key(&x.to_string_lossy())
+                    .unwrap_or(PropertyKey::SmallString(x))
             }
         }
     }

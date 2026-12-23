@@ -1410,13 +1410,13 @@ pub(crate) fn parse_wtf8_to_integer_property_key(str: &Wtf8) -> Option<PropertyK
 pub(crate) fn parse_string_to_integer_property_key(str: &str) -> Option<PropertyKey<'static>> {
     // i64::from_string will accept eg. 0123 as 123 but JS property keys do
     // not agree. Hence, only "0" can start with "0", all other integer
-    // keys must start with one of "1".."9".
+    // keys must start with one of "1".."9", after a "-" if they have one.
     if str == "0" {
         Some(0.into())
-    } else if str == "-0" {
-        None
-    } else if !str.is_empty()
-        && (str.starts_with('-') || (b'1'..=b'9').contains(&str.as_bytes()[0]))
+    } else if str
+        .strip_prefix('-')
+        .unwrap_or(str)
+        .starts_with(|c: char| matches!(c, '1'..='9'))
         && let Ok(result) = str.parse::<i64>()
         && (SmallInteger::MIN..=SmallInteger::MAX).contains(&result)
     {

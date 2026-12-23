@@ -313,7 +313,7 @@ fn a_dependency_can_settle_after_its_importer_failed() {
             ("entry", "import 'slow'; import 'broken'; log('entry');"),
             (
                 "slow",
-                "log('slow-start'); await null; await null; log('slow-end');",
+                "log('slow-start'); for (let i = 0; i < 4; i++) await null; log('slow-end');",
             ),
             ("broken", "throw new Error('broken');"),
         ],
@@ -417,4 +417,131 @@ fn a_link_error_names_the_module_and_the_export() {
         let script = format!("import('{entry}').catch(error => log(error));");
         assert_eq!(run(&modules, &script), format!("SyntaxError: {expected}"));
     }
+}
+
+#[test]
+fn requested_modules_run_in_source_order_and_are_asked_for_once() {
+    let Run { log, requests, .. } = run_with(
+        &[
+            (
+                "entry",
+                "export * from 'a';
+                 import 'b';
+                 export { c } from 'c';
+                 import * as a from 'a';
+                 import 'd' with { type: 'x' };
+                 export {} from 'd';
+                 log('entry');",
+            ),
+            ("a", "log('a');"),
+            ("b", "log('b');"),
+            ("c", "log('c'); export const c = 1;"),
+            ("d", "log('d');"),
+        ],
+        "import('entry');",
+        |_| false,
+    );
+    assert_eq!(log, "a b c d entry");
+    assert_eq!(requests, ["entry", "a", "b", "c", "d;type=x", "d"]);
+}
+
+#[test]
+fn an_unnamed_default_function_exists_before_its_module_runs() {
+    let log = run(
+        &[
+            (
+                "plain",
+                "log(f.name + f());
+                 import f from 'plain';
+                 import * as self from 'plain';
+                 export default function () { return 1; }
+                 log(f === self.default);",
+            ),
+            (
+                "generator",
+                "log(f.name + f().next().value);
+                 import f from 'generator';
+                 export default function* () { yield 2; }",
+            ),
+            (
+                "class",
+                "try { f; } catch (error) { log(error.name); }
+                 import f from 'class';
+                 export default class {}
+                 log(f.name);",
+            ),
+        ],
+        "import('plain').then(() => import('generator')).then(() => import('class'));",
+    );
+    assert_eq!(log, "default1 true default2 ReferenceError default");
+}
+
+#[test]
+fn export_names_can_look_like_numbers() {
+    let log = run(
+        &[(
+            "a",
+            "let a = 'a', b = 'b';
+             export { a as '0', b as '01', a as '10', b as '2', a as '-1', b as '-01' };",
+        )],
+        "import('a').then(ns => {
+             log(Object.keys(ns));
+             log([ns[0], ns['01'], ns[10], ns[2], ns[-1], ns['-01'], ns[1]]);
+             log([0 in ns, 1 in ns, '01' in ns, Reflect.has(ns, -1)]);
+             log([Reflect.deleteProperty(ns, 0), Reflect.deleteProperty(ns, 1)]);
+             log(Object.getOwnPropertyDescriptor(ns, '2').value);
+         });",
+    );
+    assert_eq!(
+        log,
+        "-01,-1,0,01,10,2 a,b,a,b,a,b, true,false,true,true false,true b"
+    );
+}
+
+#[test]
+fn export_names_are_sorted_by_code_unit() {
+    let log = run(
+        &[(
+            "a",
+            "const a = 1; export { a as '\u{ff5e}', a as '\u{10000}', a as 'z' };",
+        )],
+        "import('a').then(ns => log(Object.keys(ns).map(key => key.codePointAt(0).toString(16))));",
+    );
+    assert_eq!(log, "7a,10000,ff5e");
+}
+
+#[test]
+fn an_import_settles_one_job_after_its_module_ran() {
+    let log = run(
+        &[("good", "log('good');"), ("bad", "throw new Error('bad');")],
+        "const count = async () => { for (let i = 1; i < 5; i++) { await null; log(i); } };
+         import('good').then(() => log('imported'));
+         count().then(() => {
+             import('bad').catch(error => log(error.message));
+             return count();
+         });",
+    );
+    assert_eq!(log, "good 1 2 imported 3 4 1 2 bad 3 4");
+}
+
+#[test]
+fn an_exported_then_is_called() {
+    let log = run(
+        &[
+            (
+                "thenable",
+                "export function then(resolve) { resolve('from then'); }",
+            ),
+            ("value", "export const then = 1;"),
+            (
+                "throws",
+                "export const then = (resolve, reject) => { throw 'thrown'; };",
+            ),
+        ],
+        "const show = value => log(typeof value === 'string' ? value : value.then);
+         import('thenable').then(show)
+             .then(() => import('value')).then(show)
+             .then(() => import('throws')).catch(show);",
+    );
+    assert_eq!(log, "from then 1 thrown");
 }
