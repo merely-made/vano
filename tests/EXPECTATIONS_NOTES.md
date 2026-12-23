@@ -7,19 +7,18 @@ known deviations are recorded here.
   match "S", "s" or U+017F. Introduced by f16a746b (RegExp matching moved from
   the `regex` crate to `regress` 0.11.1); a bug in `regress`, not in this
   repository.
-- `language/statements/class/elements/privatefieldset-evaluation-order-1.js`
-  (FAIL): destructuring assignment to `this.x` evaluates the right-hand side
-  before resolving `this`, so a `super()` call inside a getter initializes `this`
-  too early. The test used to pass by accident, because derived-class field
-  initializers ran before `super()` and threw the expected ReferenceError (#948).
-  Exposed by the derived-class field fix cherry-picked from trynova/nova#992.
-- `built-ins/Object/defineProperty/15.2.3.6-4-116.js` is skipped. Its property check
-  sets an array's length to 2**32-1 and back, and shrinking walks every index.
+- `language/{expressions,statements}/class/decorator/`, `language/statements/using/`,
+  `language/statements/await-using/` and the `using` heads of `for-of` (FAIL):
+  decorators, `using` and `await using` are refused with a SyntaxError until they
+  can be evaluated. 26 of these files passed while decorators were ignored and
+  `using` was compiled as `const`.
 
 ## Annex B and intl402
 
 `skip.json` skips `annexB` and `intl402`, so `metrics.json` counts neither as
 run. `metrics-skipped.json` records a one-off run of each with the `annex-b`
-features on (vano 9e158aac, test262 e0d8f66a, 2026-10-18): annexB 576 of 1,086
-pass, intl402 25 of 1,592 (there is no Intl). It is not CI-gated and the CI
-gate is unchanged.
+features on (test262 e4a5a93b, 2026-12-23): annexB 993 of 1,086 pass, intl402
+31 of 3,421 (there is no Intl). It is not CI-gated and the CI gate is unchanged.
+What is left of annexB: `RegExp.prototype.compile`, the static properties of
+`RegExp` that remember the last match, HTML-like comments, calls as assignment
+targets, and `document.all`.
