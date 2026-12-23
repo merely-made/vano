@@ -35,12 +35,19 @@ fn parse_utc_strings_and_preserve_iso_dates() {
                     throw new Error('Did not round-trip ' + utc);
             }
 
+            const day = 86400000;
+            for (const [informal, value] of [
+                ['Bad, 01 Jan 1970 00:00:00 GMT', 0],
+                ['Thu, 30 Feb 1970 00:00:00 GMT', 60 * day],
+                ['Thu, 01 Jan 1970 24:00:00 GMT', day],
+                ['Thu, 01 Jan 1970 00:00:00 UTC', 0],
+            ]) {
+                if (Date.parse(informal) !== value || new Date(informal).valueOf() !== value)
+                    throw new Error('Did not parse ' + informal);
+            }
+
             for (const invalid of [
-                'Bad, 01 Jan 1970 00:00:00 GMT',
                 'Thu, 01 Jax 1970 00:00:00 GMT',
-                'Thu, 30 Feb 1970 00:00:00 GMT',
-                'Thu, 01 Jan 1970 24:00:00 GMT',
-                'Thu, 01 Jan 1970 00:00:00 UTC',
                 'Thu, 01 Jan 1970 00:00:00 GMT trailing',
                 'Thu, 01 Jan 999999 00:00:00 GMT',
             ]) {

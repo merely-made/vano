@@ -236,6 +236,7 @@ getPrototypeOf
 #[cfg(feature = "date")]getUTCMinutes
 #[cfg(feature = "date")]getUTCMonth
 #[cfg(feature = "date")]getUTCSeconds
+#[cfg(feature = "annex-b-date")]getYear
 #[cfg(feature = "regexp")]global
 globalThis
 #[cfg(feature = "regexp")]groups
@@ -425,6 +426,7 @@ setPrototypeOf
 #[cfg(feature = "date")]setUTCMinutes
 #[cfg(feature = "date")]setUTCMonth
 #[cfg(feature = "date")]setUTCSeconds
+#[cfg(feature = "annex-b-date")]setYear
 #[cfg(feature = "shared-array-buffer")]SharedArrayBuffer
 shift
 #[cfg(feature = "math")]sign
@@ -494,6 +496,7 @@ toArray
 #[cfg(feature = "date")]toDateString
 toExponential
 toFixed
+#[cfg(feature = "annex-b-date")]toGMTString
 #[cfg(feature = "date")]toISOString
 #[cfg(any(feature = "json", feature = "date"))]toJSON
 #[cfg(feature = "date")]toLocaleDateString

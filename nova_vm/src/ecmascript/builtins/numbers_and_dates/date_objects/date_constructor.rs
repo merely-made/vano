@@ -13,9 +13,11 @@ use crate::{
     heap::{ArenaAccessMut, IntrinsicConstructorIndexes},
 };
 
-use super::date_prototype::{
-    MONTH_NAMES, MS_PER_MINUTE, WEEKDAY_NAMES, date_from_time, make_date, make_day, make_full_year,
-    make_time, to_date_string, utc,
+use super::{
+    date_prototype::{
+        MS_PER_MINUTE, make_date, make_day, make_full_year, make_time, to_date_string, utc,
+    },
+    informal_date::parse_informal_date,
 };
 
 pub(crate) struct DateConstructor;
@@ -358,75 +360,22 @@ mod parse_date {
 
     /// Parse a date string according to the steps specified in [`Date.parse`][spec].
     ///
-    /// We parse two formats:
-    /// - The [`Date Time String Format`][spec-format] specified in the spec: `YYYY-MM-DDTHH:mm:ss.sssZ`
-    /// - The `toUTCString` format: `Thu, 01 Jan 1970 00:00:00 GMT`
+    /// A text that isn't in the [`Date Time String Format`][spec-format],
+    /// `YYYY-MM-DDTHH:mm:ss.sssZ`, can be in one of the other forms that
+    /// [`parse_informal_date`] knows, such as the ones of `toString` and
+    /// `toUTCString`.
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-date.parse
     /// [spec-format]: https://tc39.es/ecma262/#sec-date-time-string-format
     pub(crate) fn parse(agent: &Agent, date: &str) -> f64 {
-        // Date Time String Format: 'YYYY-MM-DDTHH:mm:ss.sssZ'
-        if let Some(dt) = DateParser::new(agent, date).parse() {
-            return dt as f64;
+        if let Some(date) = DateParser::new(agent, date).parse() {
+            return date as f64;
         }
-
-        // `toString` format: `Thu Jan 01 1970 00:00:00 GMT+0000`
-        // TODO:
-        // if let Ok(t) = OffsetDateTime::parse(&date, &format_description!("[weekday repr:short] [month repr:short] [day] [year] [hour]:[minute]:[second] GMT[offset_hour sign:mandatory][offset_minute][end]")) {
-        //     return Some(t.unix_timestamp() * 1000 + i64::from(t.millisecond()));
-        // }
-
-        parse_utc_string(date).unwrap_or(f64::NAN)
-    }
-
-    fn parse_utc_string(date: &str) -> Option<f64> {
-        let mut fields = date.split(' ');
-        let weekday = fields.next()?.strip_suffix(',')?;
-        let day = two_digits(fields.next()?)?;
-        let month_name = fields.next()?;
-        let month = MONTH_NAMES.iter().position(|&name| name == month_name)?;
-        let year = fields.next()?;
-        let year_digits = year.strip_prefix('-').unwrap_or(year);
-        if !WEEKDAY_NAMES.contains(&weekday)
-            || !(1..=31).contains(&day)
-            || !(4..=6).contains(&year_digits.len())
-            || !year_digits.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            return None;
+        // The year 0 can't be written with a minus sign.
+        if date.starts_with("-000000") {
+            return f64::NAN;
         }
-        let year = year.parse::<i32>().ok()?;
-
-        let mut clock = fields.next()?.split(':');
-        let hour = two_digits(clock.next()?)?;
-        let minute = two_digits(clock.next()?)?;
-        let second = two_digits(clock.next()?)?;
-        if hour > 23
-            || minute > 59
-            || second > 59
-            || clock.next().is_some()
-            || fields.next() != Some("GMT")
-            || fields.next().is_some()
-        {
-            return None;
-        }
-
-        let date = make_date(
-            make_day(year.into(), month as f64, day.into()),
-            make_time(hour.into(), minute.into(), second.into(), 0.0),
-        );
-        let date = DateValue::time_clip(date).get_f64()?;
-        // MakeDay normalizes overflow, but the formatter never emits it.
-        (date_from_time(date) == day).then_some(date)
-    }
-
-    fn two_digits(text: &str) -> Option<u8> {
-        let &[first, second] = text.as_bytes() else {
-            return None;
-        };
-        if !first.is_ascii_digit() || !second.is_ascii_digit() {
-            return None;
-        }
-        Some((first - b'0') * 10 + (second - b'0'))
+        parse_informal_date(agent, date).unwrap_or(f64::NAN)
     }
 
     /// Parses a date string according to the [`Date Time String Format`][spec].
@@ -534,12 +483,17 @@ mod parse_date {
             }
         }
 
-        fn finish(&mut self) -> Option<i64> {
+        /// The date without its time zone, or `None` if there's text left.
+        fn date(&mut self) -> Option<f64> {
             if self.input.peek().is_some() {
                 return None;
             }
+            // Only midnight can be written as 24:00, the end of the day.
+            if self.hour == 24 && (self.minute, self.second, self.millisecond) != (0, 0, 0) {
+                return None;
+            }
 
-            let date = make_date(
+            Some(make_date(
                 make_day(self.year.into(), (self.month - 1).into(), self.day.into()),
                 make_time(
                     self.hour.into(),
@@ -547,27 +501,17 @@ mod parse_date {
                     self.second.into(),
                     self.millisecond.into(),
                 ),
-            );
+            ))
+        }
 
-            let date = date + (self.offset as f64) * MS_PER_MINUTE;
+        fn finish(&mut self) -> Option<i64> {
+            let date = self.date()? + (self.offset as f64) * MS_PER_MINUTE;
 
             DateValue::time_clip(date).get_i64()
         }
 
         fn finish_local(&mut self) -> Option<i64> {
-            if self.input.peek().is_some() {
-                return None;
-            }
-
-            let date = make_date(
-                make_day(self.year.into(), (self.month - 1).into(), self.day.into()),
-                make_time(
-                    self.hour.into(),
-                    self.minute.into(),
-                    self.second.into(),
-                    self.millisecond.into(),
-                ),
-            );
+            let date = self.date()?;
 
             DateValue::time_clip(utc(self.agent, date)).get_i64()
         }
@@ -575,7 +519,7 @@ mod parse_date {
         fn parse(&mut self) -> Option<i64> {
             self.parse_year()?;
             match self.input.peek() {
-                Some(b'T') => return self.parse_time(),
+                Some(b'T' | b't') => return self.parse_time(),
                 None => return self.finish(),
                 _ => {}
             }
@@ -585,7 +529,7 @@ mod parse_date {
                 return None;
             }
             match self.input.peek() {
-                Some(b'T') => return self.parse_time(),
+                Some(b'T' | b't') => return self.parse_time(),
                 None => return self.finish(),
                 _ => {}
             }
@@ -595,7 +539,7 @@ mod parse_date {
                 return None;
             }
             match self.input.peek() {
-                Some(b'T') => self.parse_time(),
+                Some(b'T' | b't') => self.parse_time(),
                 _ => self.finish(),
             }
         }
@@ -617,7 +561,8 @@ mod parse_date {
         }
 
         fn parse_time(&mut self) -> Option<i64> {
-            self.next_expect(b'T')?;
+            // Consume the letter T.
+            self.input.next();
             self.hour = self.parse_n_ascii_digits::<2>()? as u32;
             if self.hour > 24 {
                 return None;
@@ -647,7 +592,7 @@ mod parse_date {
                     return self.finish();
                 }
             };
-            self.millisecond = self.parse_n_ascii_digits::<3>()? as u32;
+            self.millisecond = self.parse_fraction()?;
             if self.input.peek().is_some() {
                 self.parse_timezone()?;
                 self.finish()
@@ -656,9 +601,21 @@ mod parse_date {
             }
         }
 
+        /// Parses a fraction of a second. The standard's format has three
+        /// digits, but dates are also written with fewer or more of them.
+        fn parse_fraction(&mut self) -> Option<u32> {
+            let mut millisecond = u32::from(self.next_ascii_digit()? - b'0') * 100;
+            let mut unit = 10;
+            while let Some(digit) = self.input.next_if(|digit| digit.is_ascii_digit()) {
+                millisecond += u32::from(digit - b'0') * unit;
+                unit /= 10;
+            }
+            Some(millisecond)
+        }
+
         fn parse_timezone(&mut self) -> Option<()> {
             match self.input.next() {
-                Some(b'Z') => return Some(()),
+                Some(b'Z' | b'z') => return Some(()),
                 Some(sign @ (b'+' | b'-')) => {
                     let neg = *sign == b'-';
                     let offset_hour = self.parse_n_ascii_digits::<2>()? as i64;
@@ -669,7 +626,8 @@ mod parse_date {
                     if self.input.peek().is_none() {
                         return Some(());
                     }
-                    self.next_expect(b':')?;
+                    // The colon can be left out.
+                    self.input.next_if_eq(&&b':');
                     let offset_minute = self.parse_n_ascii_digits::<2>()? as i64;
                     if offset_minute > 59 {
                         return None;

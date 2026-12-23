@@ -188,3 +188,9 @@ fn number_text_tests() {
 fn reg_exp_text_tests() {
     run_test_file("regExpText.test.js");
 }
+
+#[test]
+#[cfg(feature = "date")]
+fn date_tests() {
+    run_test_file("dates.test.js");
+}

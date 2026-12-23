@@ -4,6 +4,7 @@
 
 mod date_constructor;
 mod date_prototype;
+mod informal_date;
 
 pub(crate) use date_constructor::*;
 pub(crate) use date_prototype::*;

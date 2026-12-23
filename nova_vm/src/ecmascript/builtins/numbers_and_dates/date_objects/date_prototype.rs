@@ -14,7 +14,7 @@ use crate::{
     heap::{IntrinsicFunctionIndexes, WellKnownSymbols},
 };
 
-pub(super) const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 pub(super) const MONTH_NAMES: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -275,6 +275,22 @@ impl Builtin for DatePrototypeToUTCString {
 }
 impl BuiltinIntrinsic for DatePrototypeToUTCString {
     const INDEX: IntrinsicFunctionIndexes = IntrinsicFunctionIndexes::DatePrototypeToUTCString;
+}
+#[cfg(feature = "annex-b-date")]
+struct DatePrototypeGetYear;
+#[cfg(feature = "annex-b-date")]
+impl Builtin for DatePrototypeGetYear {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.getYear;
+    const LENGTH: u8 = 0;
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(DatePrototype::get_year);
+}
+#[cfg(feature = "annex-b-date")]
+struct DatePrototypeSetYear;
+#[cfg(feature = "annex-b-date")]
+impl Builtin for DatePrototypeSetYear {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.setYear;
+    const LENGTH: u8 = 1;
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(DatePrototype::set_year);
 }
 struct DatePrototypeValueOf;
 impl Builtin for DatePrototypeValueOf {
@@ -1019,7 +1035,11 @@ impl DatePrototype {
         // 7. Return a String representation of tv in the Date Time String Format
         // on the UTC time scale, including all format elements and the UTC offset representation "Z".
         // (The format is "YYYY-MM-DDTHH:mm:ss.sssZ")
-        let year = year_from_time(tv);
+        let year = match year_from_time(tv) {
+            year @ 0..=9999 => format!("{year:04}"),
+            // Other years are written with a sign and six digits.
+            year => format!("{year:+07}"),
+        };
         let month = month_from_time(tv) + 1;
         let day = date_from_time(tv);
         let hour = hour_from_time(tv);
@@ -1027,7 +1047,7 @@ impl DatePrototype {
         let second = sec_from_time(tv);
         let ms = ms_from_time(tv);
         let date_string =
-            format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z");
+            format!("{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z");
         Ok(Value::from_string(agent, date_string, gc.into_nogc()))
     }
 
@@ -1086,11 +1106,27 @@ impl DatePrototype {
     /// ECMA-402 support must not use those parameter positions for anything else.
     fn to_locale_date_string<'gc>(
         agent: &mut Agent,
-        _this_value: Value,
+        this_value: Value,
         _: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        Err(agent.todo("Date.prototype.toLocaleDateString", gc.into_nogc()))
+        // Perform ? RequireInternalSlot(dateObject, [[DateValue]]).
+        let date_object = require_internal_slot_date(agent, this_value, gc.nogc())
+            .unbind()?
+            .bind(gc.nogc());
+        let Some(tv) = date_object.date_value(agent).get_f64() else {
+            return Ok(Value::from_static_str(
+                agent,
+                "Invalid Date",
+                gc.into_nogc(),
+            ));
+        };
+        let t = local_time(agent, tv);
+        Ok(Value::from_string(
+            agent,
+            locale_date_string(t),
+            gc.into_nogc(),
+        ))
     }
 
     /// ### [21.4.4.39 Date.prototype.toLocaleString ( \[ reserved1 \[ , reserved2 \] \] )](https://tc39.es/ecma262/#sec-date.prototype.tolocalestring)
@@ -1110,11 +1146,27 @@ impl DatePrototype {
     /// ECMA-402 support must not use those parameter positions for anything else.
     fn to_locale_string<'gc>(
         agent: &mut Agent,
-        _this_value: Value,
+        this_value: Value,
         _: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        Err(agent.todo("Date.prototype.toLocaleString", gc.into_nogc()))
+        // Perform ? RequireInternalSlot(dateObject, [[DateValue]]).
+        let date_object = require_internal_slot_date(agent, this_value, gc.nogc())
+            .unbind()?
+            .bind(gc.nogc());
+        let Some(tv) = date_object.date_value(agent).get_f64() else {
+            return Ok(Value::from_static_str(
+                agent,
+                "Invalid Date",
+                gc.into_nogc(),
+            ));
+        };
+        let t = local_time(agent, tv);
+        Ok(Value::from_string(
+            agent,
+            format!("{}, {}", locale_date_string(t), locale_time_string(t)),
+            gc.into_nogc(),
+        ))
     }
 
     /// ### [21.4.4.40 Date.prototype.toLocaleTimeString ( \[ reserved1 \[ , reserved2 \] \] )](https://tc39.es/ecma262/#sec-date.prototype.tolocaletimestring)
@@ -1135,11 +1187,27 @@ impl DatePrototype {
     /// ECMA-402 support must not use those parameter positions for anything else.
     fn to_locale_time_string<'gc>(
         agent: &mut Agent,
-        _this_value: Value,
+        this_value: Value,
         _: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        Err(agent.todo("Date.prototype.toLocaleTimeString", gc.into_nogc()))
+        // Perform ? RequireInternalSlot(dateObject, [[DateValue]]).
+        let date_object = require_internal_slot_date(agent, this_value, gc.nogc())
+            .unbind()?
+            .bind(gc.nogc());
+        let Some(tv) = date_object.date_value(agent).get_f64() else {
+            return Ok(Value::from_static_str(
+                agent,
+                "Invalid Date",
+                gc.into_nogc(),
+            ));
+        };
+        let t = local_time(agent, tv);
+        Ok(Value::from_string(
+            agent,
+            locale_time_string(t),
+            gc.into_nogc(),
+        ))
     }
 
     /// ### [21.4.4.41 Date.prototype.toString ( )](https://tc39.es/ecma262/#sec-date.prototype.tostring)
@@ -1331,14 +1399,84 @@ impl DatePrototype {
             .into())
     }
 
+    /// ### [B.2.3.1 Date.prototype.getYear ( )](https://tc39.es/ecma262/#sec-date.prototype.getyear)
+    ///
+    /// > NOTE: The getFullYear method is preferred for nearly all purposes,
+    /// > because it avoids the "year 2000 problem."
+    #[cfg(feature = "annex-b-date")]
+    fn get_year<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        _: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        // 1. Let dateObject be the this value.
+        // 2. Perform ? RequireInternalSlot(dateObject, [[DateValue]]).
+        let date_object = require_internal_slot_date(agent, this_value, gc.nogc())
+            .unbind()?
+            .bind(gc.nogc());
+        // 3. Let t be dateObject.[[DateValue]].
+        // 4. If t is NaN, return NaN.
+        let Some(t) = date_object.date_value(agent).get_f64() else {
+            return Ok(Value::nan());
+        };
+        // 5. Return YearFromTime(LocalTime(t)) - 1900𝔽.
+        Ok((year_from_time(local_time(agent, t)) - 1900).into())
+    }
+
+    /// ### [B.2.3.2 Date.prototype.setYear ( year )](https://tc39.es/ecma262/#sec-date.prototype.setyear)
+    ///
+    /// > NOTE: The setFullYear method is preferred for nearly all purposes,
+    /// > because it avoids the "year 2000 problem."
+    #[cfg(feature = "annex-b-date")]
+    fn set_year<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        arguments: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let year = arguments.get(0).bind(gc.nogc());
+        // 1. Let dateObject be the this value.
+        // 2. Perform ? RequireInternalSlot(dateObject, [[DateValue]]).
+        let date_object = require_internal_slot_date(agent, this_value, gc.nogc())
+            .unbind()?
+            .scope(agent, gc.nogc());
+        // 3. Let t be dateObject.[[DateValue]].
+        let t = date_object.get(agent).date_value(agent);
+        // 4. Let y be ? ToNumber(year).
+        let y = to_number(agent, year.unbind(), gc.reborrow())
+            .unbind()?
+            .to_real(agent);
+        // 5. If t is NaN, set t to +0𝔽; otherwise, set t to LocalTime(t).
+        let t = t.get_f64().map_or(0.0, |t| local_time(agent, t));
+        // 6. Let yyyy be MakeFullYear(y).
+        let yyyy = make_full_year(y);
+        // 7. Let d be MakeDay(yyyy, MonthFromTime(t), DateFromTime(t)).
+        let d = make_day(yyyy, month_from_time(t) as f64, date_from_time(t) as f64);
+        // 8. Let date be MakeDate(d, TimeWithinDay(t)).
+        let date = make_date(d, time_within_day(t));
+        // 9. Let u be TimeClip(UTC(date)).
+        let u = DateValue::time_clip(utc(agent, date));
+        // 10. Set dateObject.[[DateValue]] to u.
+        date_object.get(agent).set_date_value(agent, u);
+        // 11. Return u.
+        Ok(u.into())
+    }
+
     pub(crate) fn create_intrinsic(agent: &mut Agent, realm: Realm<'static>) {
         let intrinsics = agent.get_realm_record_by_id(realm).intrinsics();
         let object_prototype = intrinsics.object_prototype();
         let this = intrinsics.date_prototype();
         let date_constructor = intrinsics.date();
+        #[cfg(feature = "annex-b-date")]
+        let to_utc_string = intrinsics.date_prototype_to_utcstring();
 
-        OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
-            .with_property_capacity(45)
+        let builder = OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
+            .with_property_capacity(if cfg!(feature = "annex-b-date") {
+                48
+            } else {
+                45
+            })
             .with_prototype(object_prototype)
             .with_constructor_property(date_constructor)
             .with_builtin_function_property::<DatePrototypeGetDate>()
@@ -1384,8 +1522,24 @@ impl DatePrototype {
             .with_builtin_function_property::<DatePrototypeToTimeString>()
             .with_builtin_intrinsic_function_property::<DatePrototypeToUTCString>()
             .with_builtin_function_property::<DatePrototypeValueOf>()
-            .with_builtin_function_property::<DatePrototypeToPrimitive>()
-            .build();
+            .with_builtin_function_property::<DatePrototypeToPrimitive>();
+
+        #[cfg(feature = "annex-b-date")]
+        let builder = builder
+            .with_builtin_function_property::<DatePrototypeGetYear>()
+            .with_builtin_function_property::<DatePrototypeSetYear>()
+            // The initial value of the "toGMTString" property is
+            // %Date.prototype.toUTCString%.
+            .with_property(|builder| {
+                builder
+                    .with_key(BUILTIN_STRING_MEMORY.toGMTString.to_property_key())
+                    .with_value(to_utc_string.into())
+                    .with_enumerable(false)
+                    .with_configurable(true)
+                    .build()
+            });
+
+        builder.build();
     }
 }
 
@@ -1421,6 +1575,8 @@ pub(super) const MS_PER_MINUTE: f64 = MS_PER_SECOND * SECONDS_PER_MINUTE;
 const MS_PER_HOUR: f64 = MS_PER_MINUTE * MINUTES_PER_HOUR;
 /// msPerDay = 86400000𝔽 = msPerHour × 𝔽(HoursPerDay)
 const MS_PER_DAY: f64 = MS_PER_HOUR * HOURS_PER_DAY;
+/// The end of the range of time values, and the negative of its start.
+const MAX_TIME_VALUE: f64 = 8.64e15;
 
 /// ### [21.4.1.3 Day ( t )](https://tc39.es/ecma262/#sec-day)
 ///
@@ -1599,7 +1755,7 @@ fn month_from_time(t: f64) -> u8 {
 /// The abstract operation DateFromTime takes argument t (a finite time value)
 /// and returns an integral Number in the inclusive interval from 1𝔽 to 31𝔽.
 /// It returns the day of the month in which t falls.
-pub(super) fn date_from_time(t: f64) -> u8 {
+fn date_from_time(t: f64) -> u8 {
     // 1. Let inLeapYear be InLeapYear(t).
     let in_leap_year = in_leap_year(t);
 
@@ -1952,7 +2108,9 @@ fn local_or_utc_time<const UTC: bool>(agent: &mut Agent, t: f64) -> f64 {
 /// > to tlocal.
 pub(super) fn utc(agent: &Agent, t: f64) -> f64 {
     // 1. If t is not finite, return NaN.
-    if !t.is_finite() {
+    // OPTIMISATION: No time zone is a day away from UTC, so TimeClip would
+    // reject anything further than that from the range of time values.
+    if !t.is_finite() || t.abs() > MAX_TIME_VALUE + MS_PER_DAY {
         return f64::NAN;
     }
     // 2. Let systemTimeZoneIdentifier be SystemTimeZoneIdentifier().
@@ -2256,6 +2414,37 @@ fn date_string(tv: f64) -> std::string::String {
     // 7. Return the string-concatenation of weekday, the code unit 0x0020 (SPACE), month,
     // the code unit 0x0020 (SPACE), day, the code unit 0x0020 (SPACE), yearSign, and paddedYear.
     format!("{weekday} {month} {day} {year_sign}{padded_year}")
+}
+
+/// The date in the form that is used in the United States, such as
+/// "12/25/1995".
+///
+/// The standard leaves the form to the implementation. Years before the year 1
+/// are written as years before the common era, without a mark, as browsers do.
+fn locale_date_string(tv: f64) -> std::string::String {
+    let month = month_from_time(tv) + 1;
+    let day = date_from_time(tv);
+    let year = match year_from_time(tv) {
+        year @ 1.. => year,
+        year => 1 - year,
+    };
+    format!("{month}/{day}/{year}")
+}
+
+/// The time in the form that is used in the United States, such as
+/// "1:30:00 PM".
+///
+/// The standard leaves the form to the implementation.
+fn locale_time_string(tv: f64) -> std::string::String {
+    let hour = hour_from_time(tv);
+    let minute = min_from_time(tv);
+    let second = sec_from_time(tv);
+    let half_day = if hour < 12 { "AM" } else { "PM" };
+    let hour = match hour % 12 {
+        0 => 12,
+        hour => hour,
+    };
+    format!("{hour}:{minute:02}:{second:02} {half_day}")
 }
 
 /// ### [21.4.4.41.3 TimeZoneString ( tv )](https://tc39.es/ecma262/#sec-timezoneestring)
