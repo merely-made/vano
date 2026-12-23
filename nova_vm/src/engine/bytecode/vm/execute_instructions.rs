@@ -8,9 +8,9 @@ use oxc_span::Span;
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, BigInt, BuiltinConstructorArgs,
-        ConstructorStatus, Environment, ExceptionType, Function, FunctionAstRef, ImportPhase,
-        InternalMethods, InternalSlots, JsResult, Number, Numeric, Object,
-        OrdinaryFunctionCreateParams, OrdinaryObject, Primitive, PrivateMethod, Promise,
+        ConstructorStatus, ECMAScriptCodeEvaluationState, Environment, ExceptionType, Function,
+        FunctionAstRef, ImportPhase, InternalMethods, InternalSlots, JsResult, Number, Numeric,
+        Object, OrdinaryFunctionCreateParams, OrdinaryObject, Primitive, PrivateMethod, Promise,
         PropertyDescriptor, PropertyKey, PropertyKeySet, PropertyLookupCache, ProtoIntrinsics,
         Reference, ScriptOrModule, SetFunctionNamePrefix, SetResult, String, TryError,
         TryGetValueContinue, TryHasResult, TryResult, Value, array_create, call, call_function,
@@ -2328,20 +2328,24 @@ pub(super) fn execute_exit_declarative_environment(agent: &mut Agent, gc: NoGcSc
     agent.set_current_lexical_environment(old_env);
 }
 
-pub(super) fn execute_exit_variable_environment(agent: &mut Agent, gc: NoGcScope) {
-    let old_env = agent
-        .current_variable_environment(gc)
-        .get_outer_env(agent)
-        .unwrap();
-    agent.set_current_variable_environment(old_env);
+pub(super) fn execute_enter_class(agent: &mut Agent, vm: &mut Vm, gc: NoGcScope) {
+    let code = agent.current_code_evaluation_state();
+    vm.exception_handler_stack
+        .push(ExceptionHandler::ClassEnd { code });
+    let class_env = new_declarative_environment(agent, Some(code.lexical_environment), gc);
+    agent.set_current_code_evaluation_state(ECMAScriptCodeEvaluationState {
+        lexical_environment: Environment::Declarative(class_env.unbind()),
+        // Note: All parts of a class are strict mode code.
+        is_strict_mode: true,
+        ..code
+    });
 }
 
-pub(super) fn execute_exit_private_environment(agent: &mut Agent, gc: NoGcScope) {
-    let old_env = agent
-        .current_private_environment(gc)
-        .unwrap()
-        .get_outer_env(agent);
-    agent.set_current_private_environment(old_env);
+pub(super) fn execute_exit_class(agent: &mut Agent, vm: &mut Vm) {
+    let Some(ExceptionHandler::ClassEnd { code }) = vm.exception_handler_stack.pop() else {
+        unreachable!()
+    };
+    agent.set_current_code_evaluation_state(code);
 }
 
 #[inline(always)]
@@ -2385,18 +2389,13 @@ pub(super) fn execute_throw_error<'gc>(
     Err(agent.throw_exception_with_message(exception_type, message, gc))
 }
 
-pub(super) fn execute_push_exception_jump_target(
-    agent: &Agent,
-    vm: &mut Vm,
-    instr: Instr,
-    gc: NoGcScope,
-) {
+pub(super) fn execute_push_exception_jump_target(agent: &Agent, vm: &mut Vm, instr: Instr) {
     vm.exception_handler_stack
         .push(ExceptionHandler::CatchBlock {
             // Note: jump slots are passed to us in 32 bits, this
             // conversion is lossless.
             ip: instr.get_jump_slot() as u32,
-            lexical_environment: agent.current_lexical_environment(gc).unbind(),
+            code: agent.current_code_evaluation_state(),
         });
 }
 

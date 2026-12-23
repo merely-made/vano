@@ -359,12 +359,14 @@ pub(crate) enum Instruction {
     /// Reset the running execution context's LexicalEnvironment to its current
     /// value's `[[OuterEnv]]`.
     ExitDeclarativeEnvironment,
-    /// Reset the running execution context's VariableEnvironment to its
-    /// current value's `[[OuterEnv]]`.
-    ExitVariableEnvironment,
-    /// Reset the running execution context's PrivateEnvironment to its current
-    /// value's `[[OuterPrivateEnvironment]]`.
-    ExitPrivateEnvironment,
+    /// Begin evaluating a class: perform NewDeclarativeEnvironment with the
+    /// running execution context's LexicalEnvironment, set it as the running
+    /// execution context's LexicalEnvironment, and evaluate the code that
+    /// follows as strict mode code.
+    EnterClass,
+    /// Reset the running execution context's environments and strictness to
+    /// what they were at the matching EnterClass.
+    ExitClass,
     /// Begin binding values using destructuring
     BeginSimpleObjectBindingPattern,
     /// Begin binding values using a sync iterator for known repetitions
@@ -1296,8 +1298,8 @@ impl TryFrom<u8> for Instruction {
             Instruction::EnterClassStaticElementEnvironment.as_u8();
         const ENTERPRIVATEENVIRONMENT: u8 = Instruction::EnterPrivateEnvironment.as_u8();
         const EXITDECLARATIVEENVIRONMENT: u8 = Instruction::ExitDeclarativeEnvironment.as_u8();
-        const EXITVARIABLEENVIRONMENT: u8 = Instruction::ExitVariableEnvironment.as_u8();
-        const EXITPRIVATEENVIRONMENT: u8 = Instruction::ExitPrivateEnvironment.as_u8();
+        const ENTERCLASS: u8 = Instruction::EnterClass.as_u8();
+        const EXITCLASS: u8 = Instruction::ExitClass.as_u8();
         const BEGINSIMPLEOBJECTBINDINGPATTERN: u8 =
             Instruction::BeginSimpleObjectBindingPattern.as_u8();
         const BEGINSIMPLEARRAYBINDINGPATTERN: u8 =
@@ -1462,8 +1464,8 @@ impl TryFrom<u8> for Instruction {
             }
             ENTERPRIVATEENVIRONMENT => Ok(Instruction::EnterPrivateEnvironment),
             EXITDECLARATIVEENVIRONMENT => Ok(Instruction::ExitDeclarativeEnvironment),
-            EXITVARIABLEENVIRONMENT => Ok(Instruction::ExitVariableEnvironment),
-            EXITPRIVATEENVIRONMENT => Ok(Instruction::ExitPrivateEnvironment),
+            ENTERCLASS => Ok(Instruction::EnterClass),
+            EXITCLASS => Ok(Instruction::ExitClass),
             BEGINSIMPLEOBJECTBINDINGPATTERN => Ok(Instruction::BeginSimpleObjectBindingPattern),
             BEGINSIMPLEARRAYBINDINGPATTERN => Ok(Instruction::BeginSimpleArrayBindingPattern),
             BINDINGPATTERNBIND => Ok(Instruction::BindingPatternBind),

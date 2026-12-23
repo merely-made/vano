@@ -33,12 +33,12 @@ use crate::ecmascript::{FinalizationRegistryCleanupJob, clear_kept_objects};
 use crate::ecmascript::{WaitAsyncJob, WaitAsyncTimeoutJob};
 use crate::{
     ecmascript::{
-        AbstractModuleMethods, Environment, Error, ErrorHeapData, ErrorStack, ExecutionContext,
-        Function, GraphLoadingStateRecord, HostDefined, InternalSlots, ModuleRequest, Object,
-        OrdinaryObject, PrivateEnvironment, PrivateName, Promise, PromiseReactionJob,
-        PromiseResolveThenableJob, PropertyKey, PropertyLookupCache, Realm, RealmRecord, Reference,
-        Referrer, ScriptOrModule, SourceCode, SourceTextModule, String, Symbol, Value,
-        ValueRootRepr, get_identifier_reference, initialize_default_realm,
+        AbstractModuleMethods, ECMAScriptCodeEvaluationState, Environment, Error, ErrorHeapData,
+        ErrorStack, ExecutionContext, Function, GraphLoadingStateRecord, HostDefined,
+        InternalSlots, ModuleRequest, Object, OrdinaryObject, PrivateEnvironment, PrivateName,
+        Promise, PromiseReactionJob, PromiseResolveThenableJob, PropertyKey, PropertyLookupCache,
+        Realm, RealmRecord, Reference, Referrer, ScriptOrModule, SourceCode, SourceTextModule,
+        String, Symbol, Value, ValueRootRepr, get_identifier_reference, initialize_default_realm,
         initialize_host_defined_realm, parse_script, script_evaluation, to_string,
         try_get_identifier_reference,
     },
@@ -1540,6 +1540,30 @@ impl Agent {
             panic_corrupted_agent()
         };
         e
+    }
+
+    /// Returns the state that the running execution context evaluates its code
+    /// in.
+    pub(crate) fn current_code_evaluation_state(&self) -> ECMAScriptCodeEvaluationState {
+        let Some(state) = self.running_execution_context().ecmascript_code else {
+            panic_corrupted_agent()
+        };
+        state
+    }
+
+    /// Sets the state that the running execution context evaluates its code in.
+    pub(crate) fn set_current_code_evaluation_state(
+        &mut self,
+        state: ECMAScriptCodeEvaluationState,
+    ) {
+        let Some(code) = self
+            .execution_context_stack
+            .last_mut()
+            .and_then(|s| s.ecmascript_code.as_mut())
+        else {
+            panic_corrupted_agent()
+        };
+        *code = state;
     }
 
     /// Sets the running execution context's LexicalEnvironment.

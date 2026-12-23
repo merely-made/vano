@@ -46,10 +46,8 @@ pub(super) enum ControlFlowStackEntry<'a> {
     },
     /// A lexical scope was entered.
     LexicalScope,
-    /// A variable scope was entered.
-    VariableScope,
-    /// A private environment was scoped.
-    PrivateScope,
+    /// A class was entered.
+    ClassScope,
     /// A variable was pushed onto the stack.
     StackValue,
     /// A result variable was pushed onto the stack.
@@ -228,8 +226,7 @@ impl<'a> ControlFlowStackEntry<'a> {
                 label.is_some_and(|label| l.name == label.name)
             }
             ControlFlowStackEntry::LexicalScope
-            | ControlFlowStackEntry::VariableScope
-            | ControlFlowStackEntry::PrivateScope
+            | ControlFlowStackEntry::ClassScope
             | ControlFlowStackEntry::StackValue
             | ControlFlowStackEntry::StackResultValue
             | ControlFlowStackEntry::CatchBlock
@@ -264,8 +261,7 @@ impl<'a> ControlFlowStackEntry<'a> {
                 label.is_some_and(|label| l.name == label.name)
             }
             ControlFlowStackEntry::LexicalScope
-            | ControlFlowStackEntry::VariableScope
-            | ControlFlowStackEntry::PrivateScope
+            | ControlFlowStackEntry::ClassScope
             | ControlFlowStackEntry::StackValue
             | ControlFlowStackEntry::StackResultValue
             | ControlFlowStackEntry::FinallyBlock
@@ -307,8 +303,6 @@ impl<'a> ControlFlowStackEntry<'a> {
             // Exiting these cannot be observed by users.
             ControlFlowStackEntry::LabelledStatement { .. }
             | ControlFlowStackEntry::LexicalScope
-            | ControlFlowStackEntry::VariableScope
-            | ControlFlowStackEntry::PrivateScope
             | ControlFlowStackEntry::Loop { .. }
             | ControlFlowStackEntry::Switch { .. } => false,
             // If-statements, finally-blocks results, user-controlled
@@ -322,12 +316,12 @@ impl<'a> ControlFlowStackEntry<'a> {
             | ControlFlowStackEntry::Iterator { .. }
             | ControlFlowStackEntry::AsyncIterator { .. }
             | ControlFlowStackEntry::TryFinallyBlock { .. } => true,
-            // Catch blocks and the iterator stack don't require finalisation
-            // on their own, but they do affect iterator closing and finally
-            // block work.
-            ControlFlowStackEntry::CatchBlock | ControlFlowStackEntry::IteratorStackEntry => {
-                will_perform_other_finalisers
-            }
+            // Catch blocks, classes and the iterator stack don't require
+            // finalisation on their own, but they do affect iterator closing
+            // and finally block work.
+            ControlFlowStackEntry::CatchBlock
+            | ControlFlowStackEntry::ClassScope
+            | ControlFlowStackEntry::IteratorStackEntry => will_perform_other_finalisers,
         }
     }
 
@@ -351,11 +345,8 @@ impl<'a> ControlFlowStackEntry<'a> {
             ControlFlowStackEntry::LexicalScope => {
                 executable.add_instruction(Instruction::ExitDeclarativeEnvironment);
             }
-            ControlFlowStackEntry::VariableScope => {
-                executable.add_instruction(Instruction::ExitVariableEnvironment);
-            }
-            ControlFlowStackEntry::PrivateScope => {
-                executable.add_instruction(Instruction::ExitPrivateEnvironment);
+            ControlFlowStackEntry::ClassScope => {
+                executable.add_instruction(Instruction::ExitClass);
             }
             ControlFlowStackEntry::StackValue => {
                 compile_stack_variable_exit(executable);

@@ -32,7 +32,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
         // 2. Let classEnv be NewDeclarativeEnvironment(env).
         // Note: The specification doesn't enter the declaration here, but
         // no user code is run between here and first enter.
-        let class_env = ctx.enter_lexical_scope();
+        let class_scope = ctx.enter_class_scope();
 
         let needs_binding = class_has_self_references(self, ctx);
 
@@ -113,7 +113,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
                 // e. Let superclass be ? GetValue(? superclassRef).
                 let superclass = super_class.compile(ctx).and_then(|sc| sc.get_value(ctx));
                 if let Err(err) = superclass {
-                    class_env.exit(ctx);
+                    class_scope.exit(ctx);
                     return Err(err);
                 }
                 // f. If superclass is null, then
@@ -263,7 +263,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
         let mut static_private_method_count = 0;
         // OPTIMISATION: do not create a private environment if it is going to be empty.
         // 6. If ClassBody is present, then
-        let private_env = if !private_bound_identifiers.is_empty() {
+        if !private_bound_identifiers.is_empty() {
             assert!(u32::try_from(private_bound_identifiers.len()).is_ok());
             // 4. Let outerPrivateEnvironment be the running execution context's PrivateEnvironment.
             // 5. Let classPrivateEnvironment be NewPrivateEnvironment(outerPrivateEnvironment).
@@ -325,10 +325,12 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
                     }
                 }
             }
-            Some(ctx.enter_private_scope(private_name_lookup_map.len()))
-        } else {
-            None
-        };
+            // Note: Exiting the class scope also exits this environment.
+            ctx.add_instruction_with_immediate(
+                Instruction::EnterPrivateEnvironment,
+                private_name_lookup_map.len(),
+            );
+        }
 
         // Before calling CreateDefaultConstructor we need to smuggle the
         // className to the top of the stack.
@@ -484,10 +486,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
                     if let Err(err) = define_method(method_definition, ctx) {
                         stack_constructor.pop(ctx);
                         stack_proto.pop(ctx);
-                        if let Some(private_env) = private_env {
-                            private_env.exit(ctx);
-                        }
-                        class_env.exit(ctx);
+                        class_scope.exit(ctx);
                         return Err(err);
                     }
                     continue;
@@ -525,10 +524,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
                             Err(err) => {
                                 stack_constructor.pop(ctx);
                                 stack_proto.pop(ctx);
-                                if let Some(private_env) = private_env {
-                                    private_env.exit(ctx);
-                                }
-                                class_env.exit(ctx);
+                                class_scope.exit(ctx);
                                 return Err(err);
                             }
                         }
@@ -702,11 +698,10 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
         // Note: this has already been performed by the
         // ClassInitializePrivateElements instruction earlier.
         // 31. For each element elementRecord of staticElements, do
-        let static_env = if !static_elements.is_empty() {
-            Some(ctx.enter_class_static_block())
-        } else {
-            None
-        };
+        if !static_elements.is_empty() {
+            // Note: Exiting the class scope also exits this environment.
+            ctx.add_instruction(Instruction::EnterClassStaticElementEnvironment);
+        }
         for element_record in static_elements {
             let result = match element_record {
                 // a. If elementRecord is a ClassFieldDefinition Record, then
@@ -735,33 +730,20 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
             };
             // c. If result is an abrupt completion, then
             if let Err(result) = result {
+                stack_constructor.pop(ctx);
                 // i. Set the running execution context's PrivateEnvironment to
                 //    outerPrivateEnvironment.
-                if let Some(static_env) = static_env {
-                    static_env.exit(ctx);
-                }
-                stack_constructor.pop(ctx);
-                if let Some(private_env) = private_env {
-                    private_env.exit(ctx);
-                }
-                class_env.exit(ctx);
+                class_scope.exit(ctx);
                 // ii. Return ? result.
                 return Err(result);
             }
-        }
-        if let Some(static_env) = static_env {
-            static_env.exit(ctx);
         }
         // result: constructor
         stack_constructor.store(ctx);
 
         // 32. Set the running execution context's PrivateEnvironment to outerPrivateEnvironment.
-        if let Some(private_env) = private_env {
-            private_env.exit(ctx);
-        }
-
         // Note: We finally leave classEnv here. See step 26.
-        class_env.exit(ctx);
+        class_scope.exit(ctx);
         // 33. Return F.
 
         // 15.7.15 Runtime Semantics: BindingClassDeclarationEvaluation

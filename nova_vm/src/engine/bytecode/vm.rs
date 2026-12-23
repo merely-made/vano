@@ -12,11 +12,11 @@ use wtf8::Wtf8Buf;
 
 use crate::{
     ecmascript::{
-        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, BigInt, Environment, ExceptionType, JsError,
-        JsResult, Number, Object, Primitive, Promise, Reference, ScopedArgumentsList, String,
-        Value, call_function, get_method, is_callable, ordinary_has_instance, to_boolean,
-        to_numeric, to_numeric_primitive, to_primitive, to_property_key, to_string_primitive,
-        try_get_object_method, try_result_into_option_js,
+        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, BigInt, ECMAScriptCodeEvaluationState,
+        ExceptionType, JsError, JsResult, Number, Object, Primitive, Promise, Reference,
+        ScopedArgumentsList, String, Value, call_function, get_method, is_callable,
+        ordinary_has_instance, to_boolean, to_numeric, to_numeric_primitive, to_primitive,
+        to_property_key, to_string_primitive, try_get_object_method, try_result_into_option_js,
     },
     engine::{
         Bindable, GcScope, NoGcScope, Scopable, Scoped, bindable_handle,
@@ -65,13 +65,19 @@ enum ContinuationKind {
 
 /// VM exception handler.
 #[derive(Debug, Clone)]
-enum ExceptionHandler<'a> {
+enum ExceptionHandler {
     /// Indicates a jump to catch block.
     CatchBlock {
         /// Instruction pointer.
         ip: u32,
-        /// The lexical environment which contains this exception jump target.
-        lexical_environment: Environment<'a>,
+        /// The state of the code which contains this exception jump target.
+        code: ECMAScriptCodeEvaluationState,
+    },
+    /// The end of a class. This does not handle errors: it keeps the state of
+    /// the code around the class for the time when the class is left.
+    ClassEnd {
+        /// The state of the code which contains the class.
+        code: ECMAScriptCodeEvaluationState,
     },
     /// Indicates that any error should be ignored and the next instruction
     /// skipped. This is used in AsyncIteratorClose handling.
@@ -89,7 +95,7 @@ pub(crate) struct Vm {
     stack: Vec<Value<'static>>,
     reference_stack: Vec<Reference<'static>>,
     iterator_stack: Vec<VmIteratorRecord<'static>>,
-    exception_handler_stack: Vec<ExceptionHandler<'static>>,
+    exception_handler_stack: Vec<ExceptionHandler>,
     result: Option<Value<'static>>,
     reference: Option<Reference<'static>>,
 }
@@ -111,7 +117,7 @@ pub(crate) struct SuspendedVm {
     /// Note: Exception jump stack is non-empty only if the code awaits inside a
     /// try block or an await for-of loop. This means that often no heap data
     /// clone is required.
-    exception_jump_target_stack: Box<[ExceptionHandler<'static>]>,
+    exception_jump_target_stack: Box<[ExceptionHandler]>,
 }
 
 impl SuspendedVm {
@@ -444,31 +450,31 @@ impl Vm {
     #[cold]
     #[must_use]
     fn handle_error(&mut self, agent: &mut Agent, err: JsError) -> bool {
-        if let Some(handler) = self.exception_handler_stack.pop() {
+        while let Some(handler) = self.exception_handler_stack.pop() {
             match handler {
-                ExceptionHandler::CatchBlock {
-                    ip,
-                    lexical_environment,
-                } => {
+                ExceptionHandler::CatchBlock { ip, code } => {
                     if agent.options.print_internals {
                         eprintln!("Error: {:?}", err.value());
                         eprintln!("Jumping to catch block in {ip}\n");
                     }
                     self.ip = ip as usize;
-                    agent.set_current_lexical_environment(lexical_environment);
+                    agent.set_current_code_evaluation_state(code);
                     self.result = Some(err.value().unbind());
+                    return true;
                 }
                 ExceptionHandler::IgnoreErrorAndNextInstruction => {
                     if agent.options.print_internals {
                         eprintln!("Ignoring throw error and skipping to {}\n", self.ip + 1);
                     }
                     self.ip += 1;
+                    return true;
                 }
+                // Note: the error leaves the class. Whoever handles it also
+                // restores the state of the code.
+                ExceptionHandler::ClassEnd { .. } => {}
             }
-            true
-        } else {
-            false
         }
+        false
     }
 
     fn execute_instruction<'a>(
@@ -716,7 +722,7 @@ impl Vm {
             Instruction::ObjectSetPrototype => execute_object_set_prototype(agent, vm, gc)?,
             Instruction::PopExceptionJumpTarget => vm.execute_pop_exception_jump_target(),
             Instruction::PushExceptionJumpTarget => {
-                execute_push_exception_jump_target(agent, vm, instr, gc.into_nogc())
+                execute_push_exception_jump_target(agent, vm, instr)
             }
             Instruction::TruncateStack => vm.stack.truncate(instr.get_first_arg() as usize),
             Instruction::ResolveBindingWithCache => {
@@ -748,12 +754,8 @@ impl Vm {
             Instruction::ExitDeclarativeEnvironment => {
                 execute_exit_declarative_environment(agent, gc.into_nogc())
             }
-            Instruction::ExitVariableEnvironment => {
-                execute_exit_variable_environment(agent, gc.into_nogc())
-            }
-            Instruction::ExitPrivateEnvironment => {
-                execute_exit_private_environment(agent, gc.into_nogc())
-            }
+            Instruction::EnterClass => execute_enter_class(agent, vm, gc.into_nogc()),
+            Instruction::ExitClass => execute_exit_class(agent, vm),
             Instruction::BeginSimpleObjectBindingPattern => {
                 execute_begin_simple_object_binding_pattern(agent, vm, executable, instr, gc)?
             }
@@ -1458,14 +1460,11 @@ fn with_vm_gc<'a, 'b, R: 'a>(
     result
 }
 
-impl HeapMarkAndSweep for ExceptionHandler<'static> {
+impl HeapMarkAndSweep for ExceptionHandler {
     fn mark_values(&self, queues: &mut WorkQueues) {
         match self {
-            ExceptionHandler::CatchBlock {
-                ip: _,
-                lexical_environment,
-            } => {
-                lexical_environment.mark_values(queues);
+            ExceptionHandler::CatchBlock { ip: _, code } | ExceptionHandler::ClassEnd { code } => {
+                code.mark_values(queues);
             }
             ExceptionHandler::IgnoreErrorAndNextInstruction => {}
         }
@@ -1473,11 +1472,8 @@ impl HeapMarkAndSweep for ExceptionHandler<'static> {
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         match self {
-            ExceptionHandler::CatchBlock {
-                ip: _,
-                lexical_environment,
-            } => {
-                lexical_environment.sweep_values(compactions);
+            ExceptionHandler::CatchBlock { ip: _, code } | ExceptionHandler::ClassEnd { code } => {
+                code.sweep_values(compactions);
             }
             ExceptionHandler::IgnoreErrorAndNextInstruction => {}
         }

@@ -381,54 +381,27 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
         );
     }
 
-    /// Enter a private environment scope.
-    pub(super) fn enter_private_scope(&mut self, private_name_count: usize) -> PrivateScope {
-        self.add_instruction_with_immediate(
-            Instruction::EnterPrivateEnvironment,
-            private_name_count,
-        );
+    /// Enter a class: its own lexical scope, in which all code is strict mode
+    /// code.
+    pub(super) fn enter_class_scope(&mut self) -> ClassScope {
+        self.add_instruction(Instruction::EnterClass);
         self.control_flow_stack
-            .push(ControlFlowStackEntry::PrivateScope);
-        PrivateScope
+            .push(ControlFlowStackEntry::ClassScope);
+        ClassScope
     }
 
-    /// Enter a private environment scope.
-    fn exit_private_scope(&mut self, scope: PrivateScope) {
+    /// Exit a class, together with its private environment and its static
+    /// elements' environment.
+    fn exit_class_scope(&mut self, scope: ClassScope) {
         core::mem::forget(scope);
         let entry = self.control_flow_stack.pop();
-        debug_assert!(matches!(entry, Some(ControlFlowStackEntry::PrivateScope)));
+        debug_assert!(matches!(entry, Some(ControlFlowStackEntry::ClassScope)));
         if self.is_unreachable() {
             // OPTIMISATION: We don't need to add exit handling if this line is
             // unreachable.
             return;
         }
-        self.add_instruction(Instruction::ExitPrivateEnvironment);
-    }
-
-    /// Enter a class static initialiser.
-    pub(super) fn enter_class_static_block(&mut self) -> ClassStaticBlock {
-        self.add_instruction(Instruction::EnterClassStaticElementEnvironment);
-        self.control_flow_stack
-            .push(ControlFlowStackEntry::LexicalScope);
-        self.control_flow_stack
-            .push(ControlFlowStackEntry::VariableScope);
-        ClassStaticBlock
-    }
-
-    /// Exit a lexical scope.
-    fn exit_class_static_block(&mut self, scope: ClassStaticBlock) {
-        core::mem::forget(scope);
-        let entry = self.control_flow_stack.pop();
-        debug_assert!(matches!(entry, Some(ControlFlowStackEntry::VariableScope)));
-        let entry = self.control_flow_stack.pop();
-        debug_assert!(matches!(entry, Some(ControlFlowStackEntry::LexicalScope)));
-        if self.is_unreachable() {
-            // OPTIMISATION: We don't need to add exit handling if this line is
-            // unreachable.
-            return;
-        }
-        self.add_instruction(Instruction::ExitVariableEnvironment);
-        self.add_instruction(Instruction::ExitDeclarativeEnvironment);
+        self.add_instruction(Instruction::ExitClass);
     }
 
     /// Enter a try-catch block.
@@ -1310,20 +1283,21 @@ impl Drop for LexicalScope {
     }
 }
 
+/// A class was entered. It must be exited under all possible execution paths.
 #[must_use]
-pub(crate) struct ClassStaticBlock;
+pub(crate) struct ClassScope;
 #[cfg(debug_assertions)]
-impl Undroppable for ClassStaticBlock {}
+impl Undroppable for ClassScope {}
 
-impl ClassStaticBlock {
+impl ClassScope {
     #[inline(always)]
     pub(crate) fn exit(self, ctx: &mut CompileContext) {
-        ctx.exit_class_static_block(self);
+        ctx.exit_class_scope(self);
     }
 }
 
 #[cfg(debug_assertions)]
-impl Drop for ClassStaticBlock {
+impl Drop for ClassScope {
     fn drop(&mut self) {
         Self::on_drop();
     }
@@ -1472,23 +1446,6 @@ impl BlockEnvPrep {
     }
 }
 
-pub(crate) struct PrivateScope;
-#[cfg(debug_assertions)]
-impl Undroppable for PrivateScope {}
-
-impl PrivateScope {
-    #[inline(always)]
-    pub(crate) fn exit(self, ctx: &mut CompileContext) {
-        ctx.exit_private_scope(self);
-    }
-}
-
-#[cfg(debug_assertions)]
-impl Drop for PrivateScope {
-    fn drop(&mut self) {
-        Self::on_drop();
-    }
-}
 pub(crate) struct TryCatchBlock(JumpIndex);
 #[cfg(debug_assertions)]
 impl Undroppable for TryCatchBlock {}

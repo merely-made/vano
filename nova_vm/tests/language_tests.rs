@@ -62,3 +62,8 @@ fn uncallable_callee_tests() {
 fn labelled_statement_tests() {
     run_test_file("labelledStatement.test.js");
 }
+
+#[test]
+fn class_code_tests() {
+    run_test_file("classCode.test.js");
+}
