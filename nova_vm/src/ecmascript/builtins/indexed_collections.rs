@@ -3,9 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 mod array_objects;
+mod sorting;
 #[cfg(feature = "array-buffer")]
 mod typed_array_objects;
 
 pub use array_objects::*;
+pub(crate) use sorting::*;
 #[cfg(feature = "array-buffer")]
 pub(crate) use typed_array_objects::*;

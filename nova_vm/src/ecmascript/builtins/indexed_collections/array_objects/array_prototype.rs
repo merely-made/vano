@@ -10,11 +10,11 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, ArrayIterator, BUILTIN_STRING_MEMORY, Behaviour, Builtin,
         BuiltinIntrinsic, CollectionIteratorKind, ExceptionType, Function, InternalMethods,
-        JsError, JsResult, Number, Object, PropertyKey, Realm, SmallInteger, String, Value,
-        array_create, array_species_create, builders::OrdinaryObjectBuilder, call_function,
-        create_data_property_or_throw, delete_property_or_throw, get, has_property, invoke,
-        is_array, is_callable, is_strictly_equal, length_of_array_like, same_value_zero, set,
-        to_boolean, to_integer_or_infinity, to_number, to_object, to_string,
+        JsResult, MAX_RESERVED_ITEMS, Number, Object, PropertyKey, Realm, SmallInteger, String,
+        Value, array_create, array_species_create, builders::OrdinaryObjectBuilder, call_function,
+        compare_with_comparator, create_data_property_or_throw, delete_property_or_throw, get,
+        has_property, invoke, is_array, is_callable, is_strictly_equal, length_of_array_like,
+        merge_sort, same_value_zero, set, to_boolean, to_integer_or_infinity, to_object, to_string,
         try_create_data_property_or_throw, try_length_of_array_like, try_result_into_js,
         try_to_integer_or_infinity, try_to_string, unwrap_try,
     },
@@ -4574,7 +4574,7 @@ fn sort_indexed_properties<'gc, 'scope, const SKIP_HOLES: bool>(
 ) -> JsResult<'gc, Vec<Value<'gc>>> {
     let obj = obj.scope(agent, gc.nogc());
     // 1. Let items be a new empty List.
-    let mut items = Vec::with_capacity(len);
+    let mut items = Vec::with_capacity(len.min(MAX_RESERVED_ITEMS));
     // 2. Let k be 0.
     let mut k = 0;
     // 3. Repeat, while k < len,
@@ -4607,24 +4607,39 @@ fn sort_indexed_properties<'gc, 'scope, const SKIP_HOLES: bool>(
     // SortCompare. If any such call returns an abrupt completion, stop before
     // performing any further calls to SortCompare and return that Completion
     // Record.
-    let mut error: Option<JsError> = None;
-    items.sort_by(|a, b| {
-        if error.is_some() {
-            // This is dangerous but we don't have much of a choice.
-            return Ordering::Equal;
-        }
-        let result = compare_array_elements(agent, a, b, comparator.clone(), gc.reborrow());
-        match result {
-            Ok(result) => result,
-            Err(err) => {
-                error = Some(err.unbind());
-                Ordering::Equal
-            }
-        }
-    });
-    if let Some(error) = error {
-        return Err(error);
+    let can_convert_early = comparator.is_none()
+        && items.iter().all(|item| {
+            !matches!(item.get(agent), Value::Symbol(_)) && item.get(agent).is_primitive()
+        });
+    if can_convert_early {
+        // The conversions to String that every comparison performs can't be
+        // observed, so one for each item is enough.
+        let gc = gc.into_nogc();
+        let mut items = items
+            .into_iter()
+            .map(|item| {
+                let item = item.get(agent).bind(gc);
+                let text = if item.is_undefined() {
+                    None
+                } else {
+                    Some(unwrap_try(try_to_string(agent, item, gc)))
+                };
+                (text, item)
+            })
+            .collect::<Vec<_>>();
+        items.sort_by(|(x, _), (y, _)| match (x, y) {
+            (Some(x), Some(y)) => x.compare_(agent, *y),
+            // Undefined goes to the end.
+            _ => x.is_none().cmp(&y.is_none()),
+        });
+        // 5. Return items.
+        return Ok(items.into_iter().map(|(_, item)| item).collect());
     }
+    merge_sort(&mut items, |x, y| {
+        compare_array_elements(agent, x, y, comparator.as_ref(), gc.reborrow())
+            .map(Ordering::is_lt)
+            .unbind()
+    })?;
     let gc = gc.into_nogc();
     // 5. Return items.
     Ok(items.into_iter().map(|v| v.get(agent).bind(gc)).collect())
@@ -4639,85 +4654,36 @@ fn compare_array_elements<'a>(
     agent: &mut Agent,
     scoped_x: &Scoped<Value>,
     scoped_y: &Scoped<Value>,
-    comparator: Option<Scoped<Function>>,
+    comparator: Option<&Scoped<Function>>,
     mut gc: GcScope<'a, '_>,
 ) -> JsResult<'a, Ordering> {
     let x = scoped_x.get(agent).bind(gc.nogc());
     let y = scoped_y.get(agent).bind(gc.nogc());
     // 1. If x and y are both undefined, return +0𝔽.
-    if x.is_undefined() && y.is_undefined() {
-        Ok(Ordering::Equal)
-    } else if x.is_undefined() {
-        // 2. If x is undefined, return 1𝔽.
-        Ok(Ordering::Greater)
-    } else if y.is_undefined() {
-        // 3. If y is undefined, return -1𝔽.
-        Ok(Ordering::Less)
-    } else
+    // 2. If x is undefined, return 1𝔽.
+    // 3. If y is undefined, return -1𝔽.
+    if x.is_undefined() || y.is_undefined() {
+        return Ok(x.is_undefined().cmp(&y.is_undefined()));
+    }
     // 4. If comparator is not undefined, then
     if let Some(comparator) = comparator {
         // a. Let v be ? ToNumber(? Call(comparator, undefined, « x, y »)).
-        let v = call_function(
-            agent,
-            comparator.get(agent),
-            Value::Undefined,
-            Some(ArgumentsList::from_mut_slice(&mut [x.unbind(), y.unbind()])),
-            gc.reborrow(),
-        )
-        .unbind()?
-        .bind(gc.nogc());
-        let v = to_number(agent, v.unbind(), gc.reborrow())
-            .unbind()?
-            .bind(gc.nogc());
         // b. If v is NaN, return +0𝔽.
         // c. Return v.
-        if v.is_nan_(agent) {
-            Ok(Ordering::Equal)
-        } else if v.is_sign_positive_(agent) {
-            Ok(Ordering::Greater)
-        } else if v.is_sign_negative_(agent) {
-            Ok(Ordering::Less)
-        } else {
-            Ok(Ordering::Equal)
-        }
-    } else if let (Value::Integer(x), Value::Integer(y)) = (x, y) {
-        // Fast path: Avoid string conversions for numbers
-        Ok(x.into_i64().cmp(&y.into_i64()))
-    } else if let (Ok(x), Ok(y)) = (Number::try_from(x), Number::try_from(y)) {
-        // Fast path: Avoid string conversions for numbers.
-        // Note: This is probably not correct for NaN's.
-        Ok(x.into_f64_(agent).total_cmp(&y.into_f64_(agent)))
-    } else {
-        // 5. Let xString be ? ToString(x).
-        let (x, y) = if let Some(x) = try_result_into_js(try_to_string(agent, x, gc.nogc()))
-            .unbind()?
-            .bind(gc.nogc())
-        {
-            (x, y)
-        } else {
-            let x = to_string(agent, x.unbind(), gc.reborrow())
-                .unbind()?
-                .bind(gc.nogc());
-            (x, scoped_y.get(agent).bind(gc.nogc()))
-        };
-        // 6. Let yString be ? ToString(y).
-        let (x, y) = if let Some(y) = try_result_into_js(try_to_string(agent, y, gc.nogc()))
-            .unbind()?
-            .bind(gc.nogc())
-        {
-            (x, y)
-        } else {
-            let x = x.scope(agent, gc.nogc());
-            let y = to_string(agent, y.unbind(), gc.reborrow())
-                .unbind()?
-                .bind(gc.nogc());
-            (x.get(agent).bind(gc.nogc()), y)
-        };
-        // 7. Let xSmaller be ! IsLessThan(xString, yString, true).
-        // 8. If xSmaller is true, return -1𝔽.
-        // 9. Let ySmaller be ! IsLessThan(yString, xString, true).
-        // 10. If ySmaller is true, return 1𝔽.
-        // 11. Return +0𝔽.
-        Ok(x.compare_(agent, y))
+        return compare_with_comparator(agent, comparator, x.unbind(), y.unbind(), gc);
     }
+    // 5. Let xString be ? ToString(x).
+    let x_string = to_string(agent, x.unbind(), gc.reborrow())
+        .unbind()?
+        .scope(agent, gc.nogc());
+    // 6. Let yString be ? ToString(y).
+    let y_string = to_string(agent, scoped_y.get(agent), gc.reborrow()).unbind()?;
+    // SAFETY: not shared.
+    let x_string = unsafe { x_string.take(agent) };
+    // 7. Let xSmaller be ! IsLessThan(xString, yString, true).
+    // 8. If xSmaller is true, return -1𝔽.
+    // 9. Let ySmaller be ! IsLessThan(yString, xString, true).
+    // 10. If ySmaller is true, return 1𝔽.
+    // 11. Return +0𝔽.
+    Ok(x_string.compare_(agent, y_string))
 }

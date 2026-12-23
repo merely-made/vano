@@ -142,3 +142,8 @@ fn class_field_scope_tests() {
 fn eval_in_class_tests() {
     run_test_file("evalInClass.test.js");
 }
+
+#[test]
+fn array_sort_tests() {
+    run_test_file("arraySort.test.js");
+}
