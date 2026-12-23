@@ -640,11 +640,15 @@ impl StringPrototype {
             }
             (strings, nogc)
         } else {
+            let scoped_args = args
+                .iter()
+                .map(|arg| arg.scope(agent, gc.nogc()))
+                .collect::<Vec<_>>();
             let mut string_roots = Vec::with_capacity(args.len() + 1);
             string_roots.push(s.scope(agent, gc.nogc()));
-            for next in args.iter() {
+            for next in scoped_args {
                 string_roots.push(
-                    to_string(agent, *next, gc.reborrow())
+                    to_string(agent, next.get(agent), gc.reborrow())
                         .unbind()?
                         .scope(agent, gc.nogc()),
                 );

@@ -2153,6 +2153,10 @@ impl ArrayPrototype {
         items: ArgumentsList,
         mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
+        let items = items
+            .iter()
+            .map(|item| item.scope(agent, gc.nogc()))
+            .collect::<Vec<_>>();
         // 1. Let O be ? ToObject(this value).
         let o = to_object(agent, this_value, gc.nogc())
             .unbind()?
@@ -2182,7 +2186,7 @@ impl ArrayPrototype {
                 agent,
                 o.get(agent),
                 PropertyKey::Integer(len.try_into().unwrap()),
-                *e,
+                e.get(agent),
                 true,
                 gc.reborrow(),
             )

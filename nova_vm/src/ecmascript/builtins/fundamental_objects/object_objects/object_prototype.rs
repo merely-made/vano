@@ -12,7 +12,7 @@ use crate::{
         handle_try_get_result, has_own_property, invoke, is_array, is_prototype_of_loop, to_object,
         to_property_key, try_get,
     },
-    engine::{Bindable, GcScope},
+    engine::{Bindable, GcScope, Scopable},
     heap::{ArenaAccess, IntrinsicFunctionIndexes, WellKnownSymbols},
 };
 
@@ -82,10 +82,11 @@ impl ObjectPrototype {
         arguments: ArgumentsList,
         mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
+        let this_value = this_value.scope(agent, gc.nogc());
         let p = to_property_key(agent, arguments.get(0), gc.reborrow())
             .unbind()?
             .bind(gc.nogc());
-        let o = to_object(agent, this_value, gc.nogc())
+        let o = to_object(agent, this_value.get(agent), gc.nogc())
             .unbind()?
             .bind(gc.nogc());
         has_own_property(agent, o.unbind(), p.unbind(), gc).map(|result| result.into())
@@ -114,10 +115,11 @@ impl ObjectPrototype {
         arguments: ArgumentsList,
         mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
+        let this_value = this_value.scope(agent, gc.nogc());
         let p = to_property_key(agent, arguments.get(0), gc.reborrow())
             .unbind()?
             .bind(gc.nogc());
-        let o = to_object(agent, this_value, gc.nogc())
+        let o = to_object(agent, this_value.get(agent), gc.nogc())
             .unbind()?
             .bind(gc.nogc());
         let desc = o

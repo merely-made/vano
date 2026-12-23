@@ -936,9 +936,13 @@ impl MathObject {
         let mut only_zero = true;
         let mut contains_infinity = false;
         let mut contains_nan = false;
-        for &arg in arguments.iter() {
+        let arguments = arguments
+            .iter()
+            .map(|arg| arg.scope(agent, gc.nogc()))
+            .collect::<Vec<_>>();
+        for arg in arguments {
             // a. Let n be ? ToNumber(arg).
-            let n = to_number(agent, arg, gc.reborrow())
+            let n = to_number(agent, arg.get(agent), gc.reborrow())
                 .unbind()?
                 .into_f64_(agent);
 

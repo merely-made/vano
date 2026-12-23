@@ -728,8 +728,10 @@ pub(crate) fn set_integrity_level<'a, T: Level>(
     o: Object,
     mut gc: GcScope<'a, '_>,
 ) -> JsResult<'a, bool> {
+    let o = o.scope(agent, gc.nogc());
     // 1. Let status be ? O.[[PreventExtensions]]().
     let status = o
+        .get(agent)
         .internal_prevent_extensions(agent, gc.reborrow())
         .unbind()?;
     // 2. If status is false, return false.
@@ -738,6 +740,7 @@ pub(crate) fn set_integrity_level<'a, T: Level>(
     }
     // 3. Let keys be ? O.[[OwnPropertyKeys]]().
     let keys = o
+        .get(agent)
         .internal_own_property_keys(agent, gc.reborrow())
         .unbind()?
         .bind(gc.nogc());
@@ -751,7 +754,7 @@ pub(crate) fn set_integrity_level<'a, T: Level>(
             // i. Perform ? DefinePropertyOrThrow(O, k, PropertyDescriptor { [[Configurable]]: false }).
             if try_result_into_js(try_define_property_or_throw(
                 agent,
-                o,
+                o.get(agent),
                 *k,
                 PropertyDescriptor {
                     configurable: Some(false),
@@ -779,7 +782,7 @@ pub(crate) fn set_integrity_level<'a, T: Level>(
             // i. Perform ? DefinePropertyOrThrow(O, k, PropertyDescriptor { [[Configurable]]: false }).
             define_property_or_throw(
                 agent,
-                o,
+                o.get(agent),
                 k.get(agent),
                 PropertyDescriptor {
                     configurable: Some(false),
@@ -798,7 +801,7 @@ pub(crate) fn set_integrity_level<'a, T: Level>(
         for &k in keys.iter() {
             // i. Let currentDesc be ? O.[[GetOwnProperty]](k).
             let current_desc = if let TryResult::Continue(result) =
-                o.try_get_own_property(agent, k, None, gc.nogc())
+                o.get(agent).try_get_own_property(agent, k, None, gc.nogc())
             {
                 result
             } else {
@@ -826,7 +829,7 @@ pub(crate) fn set_integrity_level<'a, T: Level>(
                 // 3. Perform ? DefinePropertyOrThrow(O, k, desc).
                 if try_result_into_js(try_define_property_or_throw(
                     agent,
-                    o,
+                    o.get(agent),
                     k,
                     desc,
                     None,
@@ -851,6 +854,7 @@ pub(crate) fn set_integrity_level<'a, T: Level>(
         for k in keys {
             // i. Let currentDesc be ? O.[[GetOwnProperty]](k).
             let current_desc = o
+                .get(agent)
                 .internal_get_own_property(agent, k.get(agent), gc.reborrow())
                 .unbind()?
                 .bind(gc.nogc());
@@ -873,7 +877,8 @@ pub(crate) fn set_integrity_level<'a, T: Level>(
                     }
                 };
                 // 3. Perform ? DefinePropertyOrThrow(O, k, desc).
-                define_property_or_throw(agent, o, k.get(agent), desc, gc.reborrow()).unbind()?;
+                define_property_or_throw(agent, o.get(agent), k.get(agent), desc, gc.reborrow())
+                    .unbind()?;
             }
         }
     }
@@ -895,12 +900,17 @@ pub(crate) fn test_integrity_level<'a, T: Level>(
     // 1. Let extensible be ? IsExtensible(O).
     // 2. If extensible is true, return false.
     // 3. NOTE: If the object is extensible, none of its properties are examined.
-    if o.internal_is_extensible(agent, gc.reborrow()).unbind()? {
+    let o = o.scope(agent, gc.nogc());
+    if o.get(agent)
+        .internal_is_extensible(agent, gc.reborrow())
+        .unbind()?
+    {
         return Ok(false);
     }
 
     // 4. Let keys be ? O.[[OwnPropertyKeys]]().
     let keys = o
+        .get(agent)
         .internal_own_property_keys(agent, gc.reborrow())
         .unbind()?
         .bind(gc.nogc());
@@ -911,7 +921,9 @@ pub(crate) fn test_integrity_level<'a, T: Level>(
     // 5. For each element k of keys, do
     for &k in keys.iter() {
         // a. Let currentDesc be ? O.[[GetOwnProperty]](k).
-        let TryResult::Continue(result) = o.try_get_own_property(agent, k, None, gc.nogc()) else {
+        let TryResult::Continue(result) =
+            o.get(agent).try_get_own_property(agent, k, None, gc.nogc())
+        else {
             broke = true;
             break;
         };
@@ -946,6 +958,7 @@ pub(crate) fn test_integrity_level<'a, T: Level>(
         // a. Let currentDesc be ? O.[[GetOwnProperty]](k).
         // b. If currentDesc is not undefined, then
         if let Some(current_desc) = o
+            .get(agent)
             .internal_get_own_property(agent, k.get(agent), gc.reborrow())
             .unbind()?
             .bind(gc.nogc())

@@ -280,14 +280,17 @@ pub(crate) fn set_view_value<'gc, T: Viewable>(
         .bind(gc.nogc());
 
     // 3. Let getIndex be ? ToIndex(requestIndex).
+    let mut value = value.bind(gc.nogc());
     let get_index = if let Some(res) =
         try_result_into_js(try_to_index(agent, request_index, gc.nogc())).unbind()?
     {
         res as usize
     } else {
         let scoped_view = view.scope(agent, gc.nogc());
+        let scoped_value = value.scope(agent, gc.nogc());
         let res = to_index(agent, request_index, gc.reborrow()).unbind()? as usize;
         view = scoped_view.get(agent).bind(gc.nogc());
+        value = scoped_value.get(agent).bind(gc.nogc());
         res
     };
 
@@ -297,7 +300,7 @@ pub(crate) fn set_view_value<'gc, T: Viewable>(
             v.into()
         } else {
             let scoped_view = view.scope(agent, gc.nogc());
-            let v = to_big_int(agent, value, gc.reborrow())
+            let v = to_big_int(agent, value.unbind(), gc.reborrow())
                 .unbind()?
                 .bind(gc.nogc());
             view = scoped_view.get(agent).bind(gc.nogc());
@@ -309,7 +312,7 @@ pub(crate) fn set_view_value<'gc, T: Viewable>(
             v.into()
         } else {
             let scoped_view = view.scope(agent, gc.nogc());
-            let v = to_number(agent, value, gc.reborrow())
+            let v = to_number(agent, value.unbind(), gc.reborrow())
                 .unbind()?
                 .bind(gc.nogc());
             view = scoped_view.get(agent).bind(gc.nogc());

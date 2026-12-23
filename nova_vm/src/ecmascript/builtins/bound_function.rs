@@ -74,6 +74,9 @@ pub(crate) fn bound_function_create<'a>(
     mut gc: GcScope<'a, '_>,
 ) -> JsResult<'a, BoundFunction<'a>> {
     let mut target_function = target_function.bind(gc.nogc());
+    let mut bound_this = bound_this.bind(gc.nogc());
+    let rooted_args;
+    let mut bound_args = bound_args;
     // 1. Let proto be ? targetFunction.[[GetPrototypeOf]]().
     let proto = if let TryResult::Continue(proto) =
         target_function.try_get_prototype_of(agent, gc.nogc())
@@ -81,12 +84,23 @@ pub(crate) fn bound_function_create<'a>(
         proto
     } else {
         let scoped_target_function = target_function.scope(agent, gc.nogc());
+        let scoped_bound_this = bound_this.scope(agent, gc.nogc());
+        let scoped_bound_args = bound_args
+            .iter()
+            .map(|arg| arg.scope(agent, gc.nogc()))
+            .collect::<Vec<_>>();
         let proto = target_function
             .unbind()
             .internal_get_prototype_of(agent, gc.reborrow())
             .unbind()?
             .bind(gc.nogc());
         target_function = scoped_target_function.get(agent).bind(gc.nogc());
+        bound_this = scoped_bound_this.get(agent).bind(gc.nogc());
+        rooted_args = scoped_bound_args
+            .into_iter()
+            .map(|arg| arg.get(agent))
+            .collect::<Vec<_>>();
+        bound_args = &rooted_args;
         proto
     };
     // 2. Let internalSlotsList be the list-concatenation of « [[Prototype]],
