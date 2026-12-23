@@ -339,7 +339,7 @@ impl Job {
     ///
     /// The execution of a Job never returns any result but it may throw an
     /// error value.
-    pub fn run<'a>(self, agent: &mut Agent, gc: GcScope<'a, '_>) -> JsResult<'a, ()> {
+    pub fn run<'a>(self, agent: &mut Agent, mut gc: GcScope<'a, '_>) -> JsResult<'a, ()> {
         let mut id = 0;
         ndt::job_evaluation_start!(|| {
             id = core::ptr::from_ref(&self).addr() as u64;
@@ -358,22 +358,34 @@ impl Job {
             pushed_context = true;
         }
 
-        let result = match self.inner {
-            InnerJob::PromiseResolveThenable(job) => job.run(agent, gc),
-            InnerJob::PromiseReaction(job) => job.run(agent, gc),
-            #[cfg(feature = "atomics")]
-            InnerJob::WaitAsync(job) => job.run(agent, gc.into_nogc()),
-            #[cfg(feature = "atomics")]
-            InnerJob::WaitAsyncTimeout(job) => {
-                job.run();
-                Ok(())
-            }
-            #[cfg(feature = "weak-refs")]
-            InnerJob::FinalizationRegistry(job) => {
-                job.run(agent, gc);
-                Ok(())
+        let stack_refs_len = agent.stack_refs.borrow().len();
+        let stack_ref_collections_len = agent.stack_ref_collections.borrow().len();
+        let result = {
+            let gc = gc.subscope();
+            match self.inner {
+                InnerJob::PromiseResolveThenable(job) => job.run(agent, gc),
+                InnerJob::PromiseReaction(job) => job.run(agent, gc),
+                #[cfg(feature = "atomics")]
+                InnerJob::WaitAsync(job) => job.run(agent, gc.into_nogc()),
+                #[cfg(feature = "atomics")]
+                InnerJob::WaitAsyncTimeout(job) => {
+                    job.run();
+                    Ok(())
+                }
+                #[cfg(feature = "weak-refs")]
+                InnerJob::FinalizationRegistry(job) => {
+                    job.run(agent, gc);
+                    Ok(())
+                }
             }
         };
+        // Release what the job rooted in its own scope. A host can run any
+        // number of jobs before its scope ends.
+        agent.stack_refs.borrow_mut().truncate(stack_refs_len);
+        agent
+            .stack_ref_collections
+            .borrow_mut()
+            .truncate(stack_ref_collections_len);
 
         if pushed_context {
             agent.execution_context_stack.pop();
