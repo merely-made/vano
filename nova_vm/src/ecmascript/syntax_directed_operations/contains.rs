@@ -56,12 +56,11 @@ impl Contains for FunctionAstRef<'_> {
             FunctionAstRef::AsyncGenerator(f) |
             // SAFETY: FunctionAstRef cannot point to a TypeScript function
             // declaration.
-            FunctionAstRef::ClassConstructor(f) => (f.params.as_ref(), unsafe { f.body.as_deref().unwrap_unchecked() }),
+            FunctionAstRef::ClassConstructor(f) => (&*f.params, unsafe { f.body.as_deref().unwrap_unchecked() }),
             FunctionAstRef::Arrow(f) |
-            FunctionAstRef::AsyncArrow(f) => (f.params.as_ref(), &*f.body),
+            FunctionAstRef::AsyncArrow(f) => (&*f.params, &*f.body),
         };
-        params.items.iter().any(|p| p.contains(symbol))
-            || body.statements.iter().any(|st| st.contains(symbol))
+        params.contains(symbol) || body.statements.iter().any(|st| st.contains(symbol))
     }
 }
 
@@ -99,17 +98,28 @@ impl Contains for ast::ArrowFunctionExpression<'_> {
             ContainsSymbol::Arguments
                 | ContainsSymbol::NewTarget
                 | ContainsSymbol::SuperCall
+                | ContainsSymbol::SuperProperty
                 | ContainsSymbol::This
         ) {
             // return false.
             return false;
         }
         // 2. If ArrowParameters Contains symbol is true, return true.
-        if self.params.items.iter().any(|p| p.contains(symbol)) {
+        if self.params.contains(symbol) {
             return true;
         }
         // 3. Return ConciseBody Contains symbol.
         self.body.statements.iter().any(|st| st.contains(symbol))
+    }
+}
+
+impl Contains for ast::FormalParameters<'_> {
+    fn contains(&self, symbol: ContainsSymbol) -> bool {
+        self.items.iter().any(|p| p.contains(symbol))
+            || self
+                .rest
+                .as_ref()
+                .is_some_and(|e| e.rest.argument.contains(symbol))
     }
 }
 
@@ -133,10 +143,12 @@ impl Contains for ast::BindingPattern<'_> {
                     .any(|p| p.key.contains(symbol) || p.value.contains(symbol))
                     || e.rest.as_ref().is_some_and(|e| e.argument.contains(symbol))
             }
-            ast::BindingPattern::ArrayPattern(e) => e
-                .elements
-                .iter()
-                .any(|e| e.as_ref().is_some_and(|e| e.contains(symbol))),
+            ast::BindingPattern::ArrayPattern(e) => {
+                e.elements
+                    .iter()
+                    .any(|e| e.as_ref().is_some_and(|e| e.contains(symbol)))
+                    || e.rest.as_ref().is_some_and(|e| e.argument.contains(symbol))
+            }
             ast::BindingPattern::AssignmentPattern(e) => {
                 e.left.contains(symbol) || e.right.contains(symbol)
             }
@@ -258,7 +270,7 @@ impl Contains for ast::AssignmentTarget<'_> {
 impl Contains for ast::SimpleAssignmentTarget<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
         match self {
-            ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(_) => false,
+            ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(i) => i.contains(symbol),
             ast::SimpleAssignmentTarget::TSAsExpression(e) => e.expression.contains(symbol),
             ast::SimpleAssignmentTarget::TSSatisfiesExpression(e) => e.expression.contains(symbol),
             ast::SimpleAssignmentTarget::TSNonNullExpression(e) => e.expression.contains(symbol),
@@ -320,18 +332,27 @@ impl Contains for ast::ObjectAssignmentTarget<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
         self.properties.iter().any(|e| match e {
             ast::AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(e) => {
-                e.init.as_ref().is_some_and(|e| e.contains(symbol))
+                e.binding.contains(symbol) || e.init.as_ref().is_some_and(|e| e.contains(symbol))
             }
             ast::AssignmentTargetProperty::AssignmentTargetPropertyProperty(e) => {
                 e.contains(symbol)
             }
-        })
+        }) || self
+            .rest
+            .as_ref()
+            .is_some_and(|e| e.target.contains(symbol))
     }
 }
 
 impl Contains for ast::AssignmentTargetPropertyProperty<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
-        self.binding.contains(symbol)
+        self.name.contains(symbol) || self.binding.contains(symbol)
+    }
+}
+
+impl Contains for ast::IdentifierReference<'_> {
+    fn contains(&self, symbol: ContainsSymbol) -> bool {
+        symbol == ContainsSymbol::Arguments && self.name == Ident::new_const("arguments")
     }
 }
 
@@ -480,15 +501,10 @@ impl Contains for ast::Expression<'_> {
             | ast::Expression::RegExpLiteral(_)
             | ast::Expression::StringLiteral(_) => false,
             ast::Expression::TemplateLiteral(e) => e.contains(symbol),
-            ast::Expression::Identifier(i) => {
-                symbol == ContainsSymbol::Arguments && i.name == Ident::new_const("arguments")
-            }
+            ast::Expression::Identifier(i) => i.contains(symbol),
             ast::Expression::MetaProperty(e) => e.contains(symbol),
             ast::Expression::Super(e) => e.contains(symbol),
             ast::Expression::ArrayExpression(e) => e.contains(symbol),
-            ast::Expression::ArrowFunctionExpression(f) if symbol == ContainsSymbol::Arguments => {
-                f.contains(symbol)
-            }
             ast::Expression::ArrowFunctionExpression(e) => e.contains(symbol),
             ast::Expression::AssignmentExpression(e) => e.contains(symbol),
             ast::Expression::AwaitExpression(e) => e.contains(symbol),
@@ -555,6 +571,10 @@ impl Contains for ast::ForStatementLeft<'_> {
 
 impl Contains for ast::ForOfStatement<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
+        // for await ( ... of ... )
+        if self.r#await && symbol == ContainsSymbol::Await {
+            return true;
+        }
         self.right.contains(symbol) || self.left.contains(symbol) || self.body.contains(symbol)
     }
 }

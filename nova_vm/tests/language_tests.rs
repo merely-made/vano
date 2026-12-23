@@ -39,6 +39,11 @@ fn destructuring_default_tests() {
 }
 
 #[test]
+fn arguments_reference_tests() {
+    run_test_file("argumentsReference.test.js");
+}
+
+#[test]
 fn block_function_declaration_tests() {
     run_test_file("blockFunctionDeclaration.test.js");
 }

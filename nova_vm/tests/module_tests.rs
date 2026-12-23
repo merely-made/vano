@@ -853,6 +853,44 @@ fn module_source_objects_have_an_abstract_class() {
 }
 
 #[test]
+fn a_module_can_wait_in_a_for_await_or_a_pattern_only() {
+    let log = run(
+        &[
+            (
+                "loop",
+                "for await (const x of [Promise.resolve(1), 2]) log(x); log('loop');",
+            ),
+            (
+                "nested",
+                "{ if (true) for await (const x of [3]) log(x); } log('nested');",
+            ),
+            (
+                "key",
+                "let x; ({ [await 'a']: x } = { a: 4 }); log(x); log('key');",
+            ),
+            (
+                "rest",
+                "const x = {}; ({ ...x[await 'a'] } = { b: 5 }); log(x.a.b); log('rest');",
+            ),
+            (
+                "element",
+                "const [...{ length = 0, x = await 6 }] = []; log(x); log('element');",
+            ),
+        ],
+        "(async () => {
+             for (const name of ['loop', 'nested', 'key', 'rest', 'element']) {
+                 await import(name);
+                 log('loaded');
+             }
+         })().catch(error => log(error));",
+    );
+    assert_eq!(
+        log,
+        "1 2 loop loaded 3 nested loaded 4 key loaded 5 rest loaded 6 element loaded"
+    );
+}
+
+#[test]
 fn the_value_of_the_last_statement_of_a_module_is_not_used() {
     assert_eq!(
         run(
