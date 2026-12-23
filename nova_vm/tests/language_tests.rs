@@ -250,3 +250,8 @@ fn date_tests() {
 fn large_program_tests() {
     run_test_file("largePrograms.test.js");
 }
+
+#[test]
+fn memory_limit_tests() {
+    run_test_file("memoryLimits.test.js");
+}

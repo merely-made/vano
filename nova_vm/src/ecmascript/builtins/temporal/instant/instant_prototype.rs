@@ -588,9 +588,13 @@ impl TemporalInstantPrototype {
             .unbind()?
             .bind(gc.nogc());
         // 3. Set timeZone to ? ToTemporalTimeZoneIdentifier(timeZone).
-        let _time_zone = Some(TimeZone::utc());
         // 4. Return ! CreateTemporalZonedDateTime(instant.[[EpochNanoseconds]], timeZone, "iso8601").
-        unimplemented!()
+        // TODO: Temporal.ZonedDateTime is not implemented.
+        Err(agent.throw_exception_with_static_message(
+            ExceptionType::TypeError,
+            "Temporal.ZonedDateTime is not supported",
+            gc.into_nogc(),
+        ))
     }
 
     pub(crate) fn create_intrinsic(agent: &mut Agent, realm: Realm<'static>, _: NoGcScope) {

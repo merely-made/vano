@@ -623,7 +623,7 @@ impl StringPrototype {
                     .into_iter()
                     .map(|arg| arg.get(agent).bind(nogc))
                     .collect::<Vec<_>>();
-                return Ok(String::concat(agent, &string_args, nogc).into());
+                return Ok(String::try_concat(agent, &string_args, nogc)?.into());
             }
         };
         // 3. Let R be S.
@@ -665,7 +665,7 @@ impl StringPrototype {
         //     a. Let nextString be ? ToString(next).
         //     b. Set R to the string-concatenation of R and nextString.
         // 5. Return R.
-        Ok(String::concat(agent, &strings, nogc).into())
+        Ok(String::try_concat(agent, &strings, nogc)?.into())
     }
 
     /// ### [22.1.3.7 String.prototype.endsWith ( searchString \[ , endPosition \] )](https://tc39.es/ecma262/#sec-string.prototype.endswith)

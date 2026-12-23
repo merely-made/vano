@@ -16,9 +16,9 @@ use std::collections::{TryReserveError, hash_map::Entry};
 use crate::{
     ecmascript::{
         Agent, BUILTIN_STRING_MEMORY, Caches, Function, InternalMethods, InternalSlots, JsResult,
-        Object, OrdinaryObject, PropertyDescriptor, PropertyKey, ProtoIntrinsics, TryError,
-        TryGetResult, TryHasResult, TryResult, Value, call_function, create_array_from_list,
-        js_result_into_try, object_handle, ordinary_define_own_property, same_value, unwrap_try,
+        Object, OrdinaryObject, PropertyDescriptor, PropertyKey, ProtoIntrinsics, TryGetResult,
+        TryHasResult, TryResult, Value, call_function, create_array_from_list, js_result_into_try,
+        object_handle, ordinary_define_own_property, same_value, try_result_into_js, unwrap_try,
     },
     engine::{Bindable, GcScope, NoGcScope},
     heap::{
@@ -454,8 +454,8 @@ impl<'a> InternalMethods<'a> for Array<'a> {
                     elements: elems,
                     object_index: backing_object,
                 } = self.get_mut(arrays);
-                if elems.reserve(elements, index + 1).is_err() {
-                    return TryError::GcError.into();
+                if let Err(err) = elems.reserve(elements, index + 1) {
+                    return agent.throw_allocation_exception(err, gc).into();
                 }
                 let mut value = property_descriptor.value;
                 let element_descriptor =
@@ -534,13 +534,16 @@ impl<'a> InternalMethods<'a> for Array<'a> {
         if property_key == PropertyKey::from(BUILTIN_STRING_MEMORY.length) {
             array_set_length(agent, self, property_descriptor.unbind(), gc)
         } else {
-            Ok(unwrap_try(self.try_define_own_property(
+            let result = self.try_define_own_property(
                 agent,
                 property_key.unbind(),
                 property_descriptor.unbind(),
                 None,
                 gc.into_nogc(),
-            )))
+            );
+            // Note: this never needs garbage collection, but it can run out
+            // of memory.
+            try_result_into_js(result).map(|succeeded| succeeded.unwrap())
         }
     }
 

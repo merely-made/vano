@@ -7,10 +7,11 @@ use wtf8::{CodePoint, Wtf8Buf};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin,
-        BuiltinIntrinsicConstructor, ExceptionType, Function, JsResult, Number, Object,
-        PrimitiveObject, PrimitiveObjectData, PropertyKey, ProtoIntrinsics, Realm, SmallString,
-        String, Value, builders::BuiltinFunctionBuilder, get, get_prototype_from_constructor,
-        length_of_array_like, ordinary_object_create_with_intrinsics, to_number, to_object,
+        BuiltinIntrinsicConstructor, ExceptionType, Function, JsResult, MAX_STRING_BYTES, Number,
+        Object, PrimitiveObject, PrimitiveObjectData, PropertyKey, ProtoIntrinsics, Realm,
+        SmallString, String, Value, builders::BuiltinFunctionBuilder, get,
+        get_prototype_from_constructor, length_of_array_like,
+        ordinary_object_create_with_intrinsics, throw_invalid_string_length, to_number, to_object,
         to_string, to_uint16_number,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
@@ -342,7 +343,7 @@ impl StringConstructor {
                 }
 
                 // 6. Let R be the empty String.
-                let mut r = Wtf8Buf::with_capacity(literal_count as usize);
+                let mut r = Wtf8Buf::new();
 
                 // 7. Let nextIndex be 0.
                 // 8. Repeat,
@@ -364,6 +365,9 @@ impl StringConstructor {
 
                     // c. Set R to the string-concatenation of R and nextLiteral.
                     r.push_wtf8(next_literal.as_wtf8_(agent));
+                    if r.len() > MAX_STRING_BYTES {
+                        return Err(throw_invalid_string_length(agent, gc.into_nogc()));
+                    }
 
                     // d. If nextIndex + 1 = literalCount, return R.
                     // Note: this branch is now below the loop.

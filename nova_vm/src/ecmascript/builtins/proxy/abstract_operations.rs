@@ -29,6 +29,9 @@ pub(crate) fn validate_non_revoked_proxy<'a>(
     proxy: Proxy,
     gc: NoGcScope<'a, '_>,
 ) -> JsResult<'a, NonRevokedProxy<'a>> {
+    // Every internal method of a proxy starts here, and it may call the same
+    // internal method of another proxy without any function call in between.
+    agent.check_call_depth(gc)?;
     let ProxyHeapData::NonRevoked {
         proxy_handler: handler,
         proxy_target: target,

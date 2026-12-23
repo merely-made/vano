@@ -10,14 +10,14 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, ArrayIterator, BUILTIN_STRING_MEMORY, Behaviour, Builtin,
         BuiltinIntrinsic, CollectionIteratorKind, ExceptionType, Function, InternalMethods,
-        InternalSlots, JsResult, MAX_RESERVED_ITEMS, Number, Object, PropertyKey, Realm,
-        SmallInteger, String, Value, array_create, array_species_create,
+        InternalSlots, JsResult, MAX_RESERVED_ITEMS, MAX_STRING_BYTES, Number, Object, PropertyKey,
+        Realm, SmallInteger, String, Value, array_create, array_species_create,
         builders::OrdinaryObjectBuilder, call_function, compare_with_comparator,
         create_data_property_or_throw, delete_property_or_throw, get, has_property, invoke,
         is_array, is_callable, is_strictly_equal, length_of_array_like, merge_sort,
-        same_value_zero, set, to_boolean, to_integer_or_infinity, to_object, to_string,
-        try_create_data_property_or_throw, try_length_of_array_like, try_result_into_js,
-        try_to_integer_or_infinity, try_to_string, unwrap_try,
+        same_value_zero, set, throw_invalid_string_length, to_boolean, to_integer_or_infinity,
+        to_object, to_string, try_create_data_property_or_throw, try_length_of_array_like,
+        try_result_into_js, try_to_integer_or_infinity, try_to_string, unwrap_try,
     },
     engine::{Bindable, GcScope, Rootable, Scopable, ScopableCollection, Scoped},
     heap::{ArenaAccessSoAMut, Heap, HeapIndexHandle, IntrinsicFunctionIndexes, WellKnownSymbols},
@@ -1720,8 +1720,13 @@ impl ArrayPrototype {
             // Note: Separator is likely a small string so this is a very cheap.
             unsafe { separator.replace_self(agent, sep.unbind()) }
         };
+        // Note: the separators alone may be longer than any string.
+        let separator_length = separator.get(agent).as_wtf8_(agent).len();
+        if separator_length.saturating_mul(len - 1) > MAX_STRING_BYTES {
+            return Err(throw_invalid_string_length(agent, gc.into_nogc()));
+        }
         // 5. Let R be the empty String.
-        let mut r = Wtf8Buf::with_capacity(len * 10);
+        let mut r = Wtf8Buf::with_capacity(len.min(MAX_RESERVED_ITEMS) * 10);
         // 6. Let k be 0.
         // 7. Repeat, while k < len,
         // b. Let element be ? Get(O, ! ToString(𝔽(k))).
@@ -1759,6 +1764,9 @@ impl ArrayPrototype {
                     .bind(gc.nogc());
                 // ii. Set R to the string-concatenation of R and S.
                 r.push_wtf8(s.as_wtf8_(agent));
+            }
+            if r.len() > MAX_STRING_BYTES {
+                return Err(throw_invalid_string_length(agent, gc.into_nogc()));
             }
             // d. Set k to k + 1.
         }
@@ -4406,6 +4414,7 @@ fn flatten_into_array<'a>(
 ) -> JsResult<'a, usize> {
     // 1. Assert: If mapperFunction is present, then IsCallable(mapperFunction) is true, thisArg is present, and depth is 1.
     assert!(mapper_function.is_none() || this_arg.is_some() && depth == Some(1));
+    agent.check_call_depth(gc.nogc()).unbind()?;
     // 2. Let targetIndex be start.
     let mut target_index = start;
     // 3. Let sourceIndex be +0𝔽.

@@ -1076,6 +1076,10 @@ pub(crate) fn try_length_of_array_like<'a>(
     try_to_length(agent, property, gc)
 }
 
+/// The most arguments that a list of arguments can have. A list with a longer
+/// claimed length would take up all memory before it reaches a function.
+const MAX_ARGUMENTS: i64 = 1 << 24;
+
 /// ### [7.3.19 CreateListFromArrayLike ( obj [ , elementTypes ] )](https://tc39.es/ecma262/#sec-createlistfromarraylike)
 ///
 /// The abstract operation CreateListFromArrayLike takes argument obj (an ECMAScript language value)
@@ -1105,6 +1109,13 @@ pub(crate) fn create_list_from_array_like<'gc>(
             let object = Object::try_from(obj).unwrap().scope(agent, gc.nogc());
             // 3. Let len be ? LengthOfArrayLike(obj).
             let len = length_of_array_like(agent, object.get(agent), gc.reborrow()).unbind()?;
+            if len > MAX_ARGUMENTS {
+                return Err(agent.throw_exception_with_static_message(
+                    ExceptionType::RangeError,
+                    "Too many arguments in function call",
+                    gc.into_nogc(),
+                ));
+            }
             let len = usize::try_from(len).unwrap();
             // 4. Let list be a new empty list.
             let mut list = Vec::<Value>::with_capacity(len).scope(agent, gc.nogc());
@@ -1990,32 +2001,32 @@ pub(crate) fn get_function_realm<'a, 'gc>(
 ) -> JsResult<'gc, Realm<'gc>> {
     // 1. If obj has a [[Realm]] internal slot, then
     // a. Return obj.[[Realm]].
-    let obj = obj.into().bind(gc);
-    match obj {
-        Object::BuiltinFunction(f) => Ok(f.realm(agent)),
-        Object::BuiltinConstructorFunction(f) => Ok(f.get(agent).realm),
-        Object::BuiltinPromiseResolvingFunction(f) => Ok(f.realm(agent)),
-        Object::BuiltinPromiseFinallyFunction(f) => Ok(f.realm(agent)),
-        Object::ECMAScriptFunction(f) => Ok(f.realm(agent)),
-        Object::BoundFunction(f) => {
-            // 2. If obj is a bound function exotic object, then
-            // a. Let boundTargetFunction be obj.[[BoundTargetFunction]].
-            // b. Return ? GetFunctionRealm(boundTargetFunction).
-            get_function_realm(agent, f.bound_target_function(agent), gc)
-        }
-        // 3. If obj is a Proxy exotic object, then
-        Object::Proxy(obj) => {
-            // a. Perform ? ValidateNonRevokedProxy(obj).
-            let obj = validate_non_revoked_proxy(agent, obj, gc)?;
-            // b. Let proxyTarget be obj.[[ProxyTarget]].
-            let proxy_target = obj.target;
-            // c. Return ? GetFunctionRealm(proxyTarget).
-            get_function_realm(agent, proxy_target, gc)
-        }
-        // 4. Return the current Realm Record.
-        // NOTE: Step 4 will only be reached if obj is a non-standard function
-        // exotic object that does not have a [[Realm]] internal slot.
-        _ => Ok(agent.current_realm_id_internal()),
+    let mut obj = obj.into().bind(gc);
+    loop {
+        obj = match obj {
+            Object::BuiltinFunction(f) => return Ok(f.realm(agent)),
+            Object::BuiltinConstructorFunction(f) => return Ok(f.get(agent).realm),
+            Object::BuiltinPromiseResolvingFunction(f) => return Ok(f.realm(agent)),
+            Object::BuiltinPromiseFinallyFunction(f) => return Ok(f.realm(agent)),
+            Object::ECMAScriptFunction(f) => return Ok(f.realm(agent)),
+            Object::BoundFunction(f) => {
+                // 2. If obj is a bound function exotic object, then
+                // a. Let boundTargetFunction be obj.[[BoundTargetFunction]].
+                // b. Return ? GetFunctionRealm(boundTargetFunction).
+                f.bound_target_function(agent).bind(gc).into()
+            }
+            // 3. If obj is a Proxy exotic object, then
+            Object::Proxy(obj) => {
+                // a. Perform ? ValidateNonRevokedProxy(obj).
+                // b. Let proxyTarget be obj.[[ProxyTarget]].
+                // c. Return ? GetFunctionRealm(proxyTarget).
+                validate_non_revoked_proxy(agent, obj, gc)?.target
+            }
+            // 4. Return the current Realm Record.
+            // NOTE: Step 4 will only be reached if obj is a non-standard function
+            // exotic object that does not have a [[Realm]] internal slot.
+            _ => return Ok(agent.current_realm_id_internal()),
+        };
     }
 }
 
@@ -2034,32 +2045,32 @@ pub(crate) fn try_get_function_realm<'a, 'gc>(
 ) -> Option<Realm<'gc>> {
     // 1. If obj has a [[Realm]] internal slot, then
     // a. Return obj.[[Realm]].
-    let obj = obj.into().bind(gc);
-    match obj {
-        Object::BuiltinFunction(f) => Some(f.realm(agent)),
-        Object::BuiltinConstructorFunction(f) => Some(f.get(agent).realm),
-        Object::BuiltinPromiseResolvingFunction(f) => Some(f.realm(agent)),
-        Object::BuiltinPromiseFinallyFunction(f) => Some(f.realm(agent)),
-        Object::ECMAScriptFunction(f) => Some(f.realm(agent)),
-        Object::BoundFunction(f) => {
-            // 2. If obj is a bound function exotic object, then
-            // a. Let boundTargetFunction be obj.[[BoundTargetFunction]].
-            // b. Return ? GetFunctionRealm(boundTargetFunction).
-            try_get_function_realm(agent, f.bound_target_function(agent), gc)
-        }
-        // 3. If obj is a Proxy exotic object, then
-        Object::Proxy(obj) => {
-            // a. Perform ? ValidateNonRevokedProxy(obj).
-            let obj = try_validate_non_revoked_proxy(agent, obj, gc)?;
-            // b. Let proxyTarget be obj.[[ProxyTarget]].
-            let proxy_target = obj.target;
-            // c. Return ? GetFunctionRealm(proxyTarget).
-            try_get_function_realm(agent, proxy_target, gc)
-        }
-        // 4. Return the current Realm Record.
-        // NOTE: Step 4 will only be reached if obj is a non-standard function
-        // exotic object that does not have a [[Realm]] internal slot.
-        _ => Some(agent.current_realm_id_internal()),
+    let mut obj = obj.into().bind(gc);
+    loop {
+        obj = match obj {
+            Object::BuiltinFunction(f) => return Some(f.realm(agent)),
+            Object::BuiltinConstructorFunction(f) => return Some(f.get(agent).realm),
+            Object::BuiltinPromiseResolvingFunction(f) => return Some(f.realm(agent)),
+            Object::BuiltinPromiseFinallyFunction(f) => return Some(f.realm(agent)),
+            Object::ECMAScriptFunction(f) => return Some(f.realm(agent)),
+            Object::BoundFunction(f) => {
+                // 2. If obj is a bound function exotic object, then
+                // a. Let boundTargetFunction be obj.[[BoundTargetFunction]].
+                // b. Return ? GetFunctionRealm(boundTargetFunction).
+                f.bound_target_function(agent).bind(gc).into()
+            }
+            // 3. If obj is a Proxy exotic object, then
+            Object::Proxy(obj) => {
+                // a. Perform ? ValidateNonRevokedProxy(obj).
+                // b. Let proxyTarget be obj.[[ProxyTarget]].
+                // c. Return ? GetFunctionRealm(proxyTarget).
+                try_validate_non_revoked_proxy(agent, obj, gc)?.target
+            }
+            // 4. Return the current Realm Record.
+            // NOTE: Step 4 will only be reached if obj is a non-standard function
+            // exotic object that does not have a [[Realm]] internal slot.
+            _ => return Some(agent.current_realm_id_internal()),
+        };
     }
 }
 

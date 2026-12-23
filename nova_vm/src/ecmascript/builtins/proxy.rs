@@ -1777,7 +1777,6 @@ impl<'a> InternalMethods<'a> for Proxy<'a> {
         } = validate_non_revoked_proxy(agent, self, nogc)
             .unbind()?
             .bind(nogc);
-        agent.check_call_depth(nogc).unbind()?;
         // 5. Let trap be ? GetMethod(handler, "apply").
         let apply = BUILTIN_STRING_MEMORY.apply.into();
         let trap = if let Some(trap) = try_result_into_js(try_get_result_into_value(try_get(

@@ -13,10 +13,11 @@ use wtf8::Wtf8Buf;
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, BigInt, ECMAScriptCodeEvaluationState,
-        ExceptionType, JsError, JsResult, Number, Object, Primitive, Promise, Reference,
-        ScopedArgumentsList, String, Value, call_function, get_method, is_callable,
-        ordinary_has_instance, to_boolean, to_numeric, to_numeric_primitive, to_primitive,
-        to_property_key, to_string_primitive, try_get_object_method, try_result_into_option_js,
+        ExceptionType, JsError, JsResult, MAX_STRING_BYTES, Number, Object, Primitive, Promise,
+        Reference, ScopedArgumentsList, String, Value, call_function, get_method, is_callable,
+        ordinary_has_instance, throw_invalid_string_length, to_boolean, to_numeric,
+        to_numeric_primitive, to_primitive, to_property_key, to_string_primitive,
+        try_get_object_method, try_result_into_option_js,
     },
     engine::{
         Bindable, GcScope, NoGcScope, Scopable, Scoped, bindable_handle,
@@ -1025,12 +1026,15 @@ fn concat_string_from_slice<'gc>(
     slice: &[String],
     string_length: usize,
     gc: NoGcScope<'gc, '_>,
-) -> String<'gc> {
+) -> JsResult<'gc, String<'gc>> {
+    if string_length > MAX_STRING_BYTES {
+        return Err(throw_invalid_string_length(agent, gc));
+    }
     let mut result_string = Wtf8Buf::with_capacity(string_length);
     for string in slice.iter() {
         result_string.push_wtf8(string.as_wtf8_(agent));
     }
-    String::from_wtf8_buf(agent, result_string, gc)
+    Ok(String::from_wtf8_buf(agent, result_string, gc))
 }
 
 /// ### [13.15.3 ApplyStringOrNumericBinaryOperator ( lval, opText, rval )](https://tc39.es/ecma262/#sec-applystringornumericbinaryoperator)
@@ -1137,21 +1141,21 @@ fn apply_string_or_numeric_addition<'gc>(
     match (String::try_from(lprim), String::try_from(rprim)) {
         (Ok(lstr), Ok(rstr)) => {
             // iii. Return the string-concatenation of lstr and rstr.
-            return Ok(String::concat(agent, [lstr, rstr], gc).into());
+            return Ok(String::try_concat(agent, [lstr, rstr], gc)?.into());
         }
         (Ok(lstr), Err(_)) => {
             let lstr = lstr.scope(agent, gc);
             // ii. Let rstr be ? ToString(rprim).
             let rstr = to_string_primitive(agent, rprim, gc)?;
             // iii. Return the string-concatenation of lstr and rstr.
-            return Ok(String::concat(agent, [lstr.get(agent).bind(gc), rstr], gc).into());
+            return Ok(String::try_concat(agent, [lstr.get(agent).bind(gc), rstr], gc)?.into());
         }
         (Err(_), Ok(rstr)) => {
             let rstr = rstr.scope(agent, gc);
             // i. Let lstr be ? ToString(lprim).
             let lstr = to_string_primitive(agent, lprim, gc)?;
             // iii. Return the string-concatenation of lstr and rstr.
-            return Ok(String::concat(agent, [lstr, rstr.get(agent).bind(gc)], gc).into());
+            return Ok(String::try_concat(agent, [lstr, rstr.get(agent).bind(gc)], gc)?.into());
         }
         (Err(_), Err(_)) => {}
     }

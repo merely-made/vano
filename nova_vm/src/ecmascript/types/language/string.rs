@@ -18,8 +18,9 @@ use std::borrow::Cow;
 
 use crate::{
     ecmascript::{
-        Agent, Primitive, PropertyDescriptor, PropertyKey, SMALL_STRING_DISCRIMINANT,
-        STRING_DISCRIMINANT, SmallInteger, Value, primitive_handle, primitive_value,
+        Agent, JsResult, MAX_STRING_BYTES, Primitive, PropertyDescriptor, PropertyKey,
+        SMALL_STRING_DISCRIMINANT, STRING_DISCRIMINANT, SmallInteger, Value, primitive_handle,
+        primitive_value, throw_invalid_string_length,
     },
     engine::{Bindable, HeapRootData, HeapRootRef, NoGcScope, Rootable, Scoped, bindable_handle},
     heap::{
@@ -309,6 +310,20 @@ impl<'a> String<'a> {
             result.push_wtf8(string.as_wtf8(agent));
         }
         agent.heap.create(result).bind(gc)
+    }
+
+    /// Concatenates strings that script has made, and throws a RangeError if
+    /// the result is longer than a string can be.
+    pub(crate) fn try_concat<'gc>(
+        agent: &mut Agent,
+        strings: impl AsRef<[Self]>,
+        gc: NoGcScope<'gc, '_>,
+    ) -> JsResult<'gc, String<'gc>> {
+        let length: usize = strings.as_ref().iter().map(|s| s.len_(agent)).sum();
+        if length > MAX_STRING_BYTES {
+            return Err(throw_invalid_string_length(agent, gc));
+        }
+        Ok(Self::concat(agent, strings, gc))
     }
 
     /// Byte length of the string.

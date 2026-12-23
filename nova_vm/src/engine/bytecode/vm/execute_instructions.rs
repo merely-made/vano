@@ -356,7 +356,7 @@ pub(super) fn execute_apply_addition_binary_operator<'gc>(
     let result = if let (Ok(lnum), Ok(rnum)) = (Number::try_from(lval), Number::try_from(rval)) {
         Number::add(agent, lnum, rnum).into()
     } else if let (Ok(lstr), Ok(rstr)) = (String::try_from(lval), String::try_from(rval)) {
-        String::concat(agent, [lstr, rstr], gc.into_nogc()).into()
+        String::try_concat(agent, [lstr, rstr], gc.into_nogc())?.into()
     } else if let (Ok(lnum), Ok(rnum)) = (BigInt::try_from(lval), BigInt::try_from(rval)) {
         BigInt::add(agent, lnum, rnum).into()
     } else {
@@ -2528,7 +2528,7 @@ pub(super) fn execute_string_concat<'gc>(
         // SAFETY: String is a sub-enum of Value and we've written
         // a String into each of the args.
         let args = unsafe { std::mem::transmute::<&[Value<'_>], &[String<'_>]>(args) };
-        concat_string_from_slice(agent, args, length, gc)
+        concat_string_from_slice(agent, args, length, gc).unbind()?
     } else {
         let mut args = vm
             .stack
@@ -2564,7 +2564,7 @@ pub(super) fn execute_string_concat<'gc>(
             .into_iter()
             .map(|v| String::try_from(v.get(agent)).unwrap().bind(gc))
             .collect::<Vec<_>>();
-        concat_string_from_slice(agent, &args, length, gc)
+        concat_string_from_slice(agent, &args, length, gc).unbind()?
     };
     vm.stack.truncate(first_arg_index);
     vm.result = Some(string.unbind().into());
