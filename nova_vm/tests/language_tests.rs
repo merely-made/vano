@@ -47,3 +47,8 @@ fn block_function_declaration_tests() {
 fn class_private_accessor_tests() {
     run_test_file("classPrivateAccessor.test.js");
 }
+
+#[test]
+fn uncallable_callee_tests() {
+    run_test_file("uncallableCallee.test.js");
+}

@@ -17,17 +17,18 @@ use crate::{
         copy_data_properties, copy_data_properties_into_object, create_builtin_constructor,
         create_data_property_or_throw, create_unmapped_arguments_object, define_property_or_throw,
         evaluate_import_call, get_this_environment, get_this_value, get_value, has_property,
-        initialize_ecmascript_function_class_field_initializers, is_constructor, is_less_than,
-        is_loosely_equal, is_private_reference, is_property_reference, is_strictly_equal,
-        is_super_reference, is_unresolvable_reference, iterator_complete, iterator_value,
-        make_constructor, make_method, new_class_static_element_environment,
+        initialize_ecmascript_function_class_field_initializers, is_callable, is_constructor,
+        is_less_than, is_loosely_equal, is_private_reference, is_property_reference,
+        is_strictly_equal, is_super_reference, is_unresolvable_reference, iterator_complete,
+        iterator_value, make_constructor, make_method, new_class_static_element_environment,
         new_declarative_environment, new_private_environment, ordinary_function_create,
         ordinary_object_create_with_intrinsics, perform_eval, private_element_find, put_value,
         resolve_binding, resolve_private_identifier, resolve_this_binding, set, set_function_name,
-        throw_no_proxy_private_names, throw_read_undefined_or_null_error, to_boolean, to_number,
-        to_number_primitive, to_numeric, to_numeric_primitive, to_object, to_property_key,
-        to_property_key_complex, to_property_key_primitive, to_property_key_simple, to_string,
-        to_string_primitive, try_copy_data_properties_into_object, try_create_data_property,
+        throw_callee_not_callable, throw_no_proxy_private_names,
+        throw_read_undefined_or_null_error, to_boolean, to_number, to_number_primitive, to_numeric,
+        to_numeric_primitive, to_object, to_property_key, to_property_key_complex,
+        to_property_key_primitive, to_property_key_simple, to_string, to_string_primitive,
+        try_copy_data_properties_into_object, try_create_data_property,
         try_define_property_or_throw, try_get_value, try_has_property,
         try_initialize_referenced_binding, try_put_value, try_resolve_binding, try_result_into_js,
         try_result_into_option_js, unwrap_try,
@@ -1615,11 +1616,11 @@ pub(super) fn execute_evaluate_call<'gc>(
 ) -> JsResult<'gc, ()> {
     let reference = vm.reference.take();
     // 1. If ref is a Reference Record, then
-    let this_value = if let Some(reference) = reference {
+    let this_value = if let Some(reference) = &reference {
         // a. If IsPropertyReference(ref) is true, then
-        if is_property_reference(&reference) {
+        if is_property_reference(reference) {
             // i. Let thisValue be GetThisValue(ref).
-            get_this_value(&reference).bind(gc.nogc())
+            get_this_value(reference).bind(gc.nogc())
         } else {
             // b. Else,
             // i. Let refEnv be ref.[[Base]].
@@ -1639,6 +1640,12 @@ pub(super) fn execute_evaluate_call<'gc>(
     let mut args = vm.get_call_args(instr, gc.nogc()).unbind();
     let func = vm.stack.pop().unwrap().unbind();
     let this_value = this_value.unbind();
+    if let Some(reference) = &reference
+        && !matches!(func, Value::Proxy(_))
+        && is_callable(func, gc.nogc()).is_none()
+    {
+        return Err(throw_callee_not_callable(agent, reference, gc.into_nogc()));
+    }
     let result = with_vm_gc(
         agent,
         vm,

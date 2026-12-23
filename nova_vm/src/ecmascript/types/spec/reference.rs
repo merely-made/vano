@@ -638,6 +638,50 @@ pub(crate) fn throw_read_undefined_or_null_error<'a>(
     agent.throw_exception(ExceptionType::TypeError, error_message, gc)
 }
 
+#[cold]
+#[inline(never)]
+pub(crate) fn throw_callee_not_callable<'a>(
+    agent: &mut Agent,
+    callee: &Reference,
+    gc: NoGcScope<'a, '_>,
+) -> JsError<'a> {
+    if is_private_reference(callee) {
+        return agent.throw_exception_with_static_message(
+            ExceptionType::TypeError,
+            "A private member is not a function",
+            gc,
+        );
+    }
+    let name = match callee {
+        Reference::Unresolvable(name) | Reference::UnresolvableStrict(name) => {
+            name.to_string_lossy_(agent).into_owned()
+        }
+        Reference::Variable(v) | Reference::VariableStrict(v) => {
+            v.referenced_name.to_string_lossy_(agent).into_owned()
+        }
+        Reference::PropertyExpression(_)
+        | Reference::PropertyExpressionStrict(_)
+        | Reference::SuperExpression(_)
+        | Reference::SuperExpressionStrict(_) => callee
+            .referenced_name_value()
+            .try_string_repr(agent, gc)
+            .to_string_lossy_(agent)
+            .into_owned(),
+        Reference::Property(_)
+        | Reference::PropertyStrict(_)
+        | Reference::Super(_)
+        | Reference::SuperStrict(_) => callee
+            .referenced_name_property_key()
+            .as_display(agent)
+            .to_string(),
+    };
+    agent.throw_exception(
+        ExceptionType::TypeError,
+        format!("'{name}' is not a function"),
+        gc,
+    )
+}
+
 fn try_handle_primitive_get_value<'a>(
     agent: &mut Agent,
     referenced_name: PropertyKey<'a>,
