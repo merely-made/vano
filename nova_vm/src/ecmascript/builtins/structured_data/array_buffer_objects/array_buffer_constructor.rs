@@ -4,10 +4,11 @@
 
 use crate::{
     ecmascript::{
-        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
-        BuiltinIntrinsicConstructor, ExceptionType, Function, JsResult, Object, PropertyKey, Realm,
-        String, Value, allocate_array_buffer, builders::BuiltinFunctionBuilder,
-        get_array_buffer_max_byte_length_option, to_index, validate_index,
+        Agent, AnyDataView, AnyTypedArray, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour,
+        Builtin, BuiltinGetter, BuiltinIntrinsicConstructor, ExceptionType, Function, JsResult,
+        Object, PropertyKey, Realm, String, Value, allocate_array_buffer,
+        builders::BuiltinFunctionBuilder, get_array_buffer_max_byte_length_option, to_index,
+        validate_index,
     },
     engine::{Bindable, GcScope, Scopable},
     heap::{IntrinsicConstructorIndexes, WellKnownSymbols},
@@ -124,22 +125,7 @@ impl ArrayBufferConstructor {
         // 1. If arg is not an Object, return false.
         // 2. If arg has a [[ViewedArrayBuffer]] internal slot, return true.
         // 3. Return false.
-        Ok(matches!(
-            arg,
-            Value::DataView(_)
-                | Value::Uint8Array(_)
-                | Value::Uint8ClampedArray(_)
-                | Value::Int8Array(_)
-                | Value::Uint16Array(_)
-                | Value::Int16Array(_)
-                | Value::Uint32Array(_)
-                | Value::Int32Array(_)
-                | Value::BigUint64Array(_)
-                | Value::BigInt64Array(_)
-                | Value::Float32Array(_)
-                | Value::Float64Array(_)
-        )
-        .into())
+        Ok((AnyTypedArray::try_from(arg).is_ok() || AnyDataView::try_from(arg).is_ok()).into())
     }
 
     /// ### [25.1.5.3 get ArrayBuffer \[ %Symbol.species% \]](https://tc39.es/ecma262/#sec-get-arraybuffer-%symbol.species%)

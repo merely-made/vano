@@ -7261,7 +7261,6 @@
   "staging/sm/extensions/getOwnPropertyNames-__proto__.js": "FAIL",
   "staging/sm/extensions/mutable-proto-special-form.js": "FAIL",
   "staging/sm/extensions/regress-469625-01.js": "FAIL",
-  "staging/sm/extensions/shareddataview.js": "FAIL",
   "staging/sm/extensions/string-literal-getter-setter-decompilation.js": "FAIL",
   "staging/sm/fields/await-identifier-script.js": "FAIL",
   "staging/sm/fields/bug1587574.js": "FAIL",
