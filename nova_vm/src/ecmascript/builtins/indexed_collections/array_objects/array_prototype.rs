@@ -10,11 +10,12 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, ArrayIterator, BUILTIN_STRING_MEMORY, Behaviour, Builtin,
         BuiltinIntrinsic, CollectionIteratorKind, ExceptionType, Function, InternalMethods,
-        JsResult, MAX_RESERVED_ITEMS, Number, Object, PropertyKey, Realm, SmallInteger, String,
-        Value, array_create, array_species_create, builders::OrdinaryObjectBuilder, call_function,
-        compare_with_comparator, create_data_property_or_throw, delete_property_or_throw, get,
-        has_property, invoke, is_array, is_callable, is_strictly_equal, length_of_array_like,
-        merge_sort, same_value_zero, set, to_boolean, to_integer_or_infinity, to_object, to_string,
+        InternalSlots, JsResult, MAX_RESERVED_ITEMS, Number, Object, PropertyKey, Realm,
+        SmallInteger, String, Value, array_create, array_species_create,
+        builders::OrdinaryObjectBuilder, call_function, compare_with_comparator,
+        create_data_property_or_throw, delete_property_or_throw, get, has_property, invoke,
+        is_array, is_callable, is_strictly_equal, length_of_array_like, merge_sort,
+        same_value_zero, set, to_boolean, to_integer_or_infinity, to_object, to_string,
         try_create_data_property_or_throw, try_length_of_array_like, try_result_into_js,
         try_to_integer_or_infinity, try_to_string, unwrap_try,
     },
@@ -706,13 +707,8 @@ impl ArrayPrototype {
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         // 1. Let O be ? ToObject(this value).
-        let Ok(o) = Object::try_from(this_value) else {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::TypeError,
-                "Expected this to be an object",
-                gc.into_nogc(),
-            ));
-        };
+        let gc = gc.into_nogc();
+        let o = to_object(agent, this_value, gc)?;
         // 2. Return CreateArrayIterator(O, key+value).
         Ok(ArrayIterator::from_object(agent, o, CollectionIteratorKind::KeyAndValue).into())
     }
@@ -1778,13 +1774,8 @@ impl ArrayPrototype {
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         // 1. Let O be ? ToObject(this value).
-        let Ok(o) = Object::try_from(this_value) else {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::TypeError,
-                "Expected this to be an object",
-                gc.into_nogc(),
-            ));
-        };
+        let gc = gc.into_nogc();
+        let o = to_object(agent, this_value, gc)?;
         // 2. Return CreateArrayIterator(O, key).
         Ok(ArrayIterator::from_object(agent, o, CollectionIteratorKind::Key).into())
     }
@@ -3876,6 +3867,7 @@ impl ArrayPrototype {
                 && array.is_trivial(agent)
                 && array.is_dense(agent)
                 && array.length_writable(agent)
+                && array.internal_extensible(agent)
             {
                 // Fast path: Reserve enough room in the array and set array length.
                 if let Err(err) = array.reserve(agent, arg_count as u32) {
@@ -3992,13 +3984,8 @@ impl ArrayPrototype {
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         // 1. Let O be ? ToObject(this value).
-        let Ok(o) = Object::try_from(this_value) else {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::TypeError,
-                "Expected this to be an object",
-                gc.into_nogc(),
-            ));
-        };
+        let gc = gc.into_nogc();
+        let o = to_object(agent, this_value, gc)?;
         // 2. Return CreateArrayIterator(O, value).
         Ok(ArrayIterator::from_object(agent, o, CollectionIteratorKind::Value).into())
     }

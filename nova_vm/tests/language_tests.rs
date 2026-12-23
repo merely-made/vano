@@ -147,3 +147,13 @@ fn eval_in_class_tests() {
 fn array_sort_tests() {
     run_test_file("arraySort.test.js");
 }
+
+#[test]
+fn closed_object_tests() {
+    run_test_file("closedObjects.test.js");
+}
+
+#[test]
+fn array_method_tests() {
+    run_test_file("arrayMethods.test.js");
+}

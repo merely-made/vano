@@ -136,6 +136,7 @@ pub(super) fn get_template_object<'a>(
     }
     // 13. Perform ! SetIntegrityLevel(rawObj, frozen).
     unwrap_try(raw_obj.try_prevent_extensions(agent, gc));
+    raw_obj.set_length_readonly(agent);
     // 14. Perform ! DefinePropertyOrThrow(template,
     let defined = unwrap_try(template.try_define_own_property(
         agent,
@@ -153,6 +154,7 @@ pub(super) fn get_template_object<'a>(
     assert!(defined);
     // 15. Perform ! SetIntegrityLevel(template, frozen).
     unwrap_try(template.try_prevent_extensions(agent, gc));
+    template.set_length_readonly(agent);
     // 16. Append the Record { [[Site]]: templateLiteral, [[Array]]: template }
     //     to realm.[[TemplateMap]].
     // 17. Return template.

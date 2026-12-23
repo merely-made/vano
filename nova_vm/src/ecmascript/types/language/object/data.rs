@@ -63,7 +63,10 @@ impl<'a> ObjectRecord<'a> {
         self.shape
     }
 
-    pub(super) fn set_shape(&mut self, shape: ObjectShape) {
+    /// Note: the shape reference also says if the object is extensible. That
+    /// belongs to the object, so it does not change with the shape.
+    pub(super) fn set_shape(&mut self, mut shape: ObjectShape) {
+        shape.set_extensible(self.get_extensible());
         self.shape = shape.unbind();
     }
 

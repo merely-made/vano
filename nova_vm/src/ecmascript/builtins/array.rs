@@ -325,20 +325,6 @@ impl<'a> InternalSlots<'a> for Array<'a> {
         );
     }
 
-    fn internal_set_extensible(self, agent: &mut Agent, value: bool) {
-        let ArrayHeapDataMut {
-            elements: elems,
-            object_index: backing_object,
-        } = self.get_mut(agent);
-        elems.len_writable = value;
-        if let Some(object_index) = backing_object {
-            object_index.internal_set_extensible(agent, value)
-        } else if !value {
-            self.create_backing_object(agent)
-                .internal_set_extensible(agent, value);
-        }
-    }
-
     fn internal_set_prototype(self, agent: &mut Agent, prototype: Option<Object>) {
         if let Some(object_index) = self.get_backing_object(agent) {
             object_index.internal_set_prototype(agent, prototype)
@@ -451,6 +437,11 @@ impl<'a> InternalMethods<'a> for Array<'a> {
             if index >= length {
                 // g. If index ≥ length and lengthDesc.[[Writable]] is false, return false.
                 if !length_writable {
+                    return TryResult::Continue(false);
+                }
+                // OrdinaryDefineOwnProperty
+                // a. If extensible is false, return false.
+                if !self.internal_extensible(agent) {
                     return TryResult::Continue(false);
                 }
                 let Heap {
@@ -923,7 +914,7 @@ fn ordinary_define_own_property_for_array(
         // Hole
 
         // a. If extensible is false, return false.
-        if !elements.writable() {
+        if !array.internal_extensible(agent) {
             return false;
         }
 
