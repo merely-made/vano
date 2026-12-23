@@ -44,7 +44,7 @@ use crate::ecmascript::SharedArrayBufferRecord;
 #[cfg(feature = "array-buffer")]
 use crate::ecmascript::{ArrayBufferHeapData, DataViewRecord, TypedArrayRecord};
 use crate::ecmascript::{
-    ArrayHeapData, ArrayIteratorHeapData, AsyncGeneratorHeapData, ErrorHeapData,
+    ArrayHeapData, ArrayIteratorHeapData, AsyncGeneratorHeapData, ErrorHeapData, ErrorStack,
     FinalizationRegistryRecord, GeneratorHeapData, MapHeapData, MapIteratorHeapData, Module,
     PrimitiveObjectRecord, PromiseHeapData, StringIteratorHeapData,
 };
@@ -1593,11 +1593,21 @@ pub(crate) fn ordinary_object_create_with_intrinsics<'a>(
             .into(),
         ProtoIntrinsics::Error => agent
             .heap
-            .create(ErrorHeapData::new(ExceptionType::Error, None, None))
+            .create(ErrorHeapData::new(
+                ExceptionType::Error,
+                None,
+                None,
+                ErrorStack::capture(agent),
+            ))
             .into(),
         ProtoIntrinsics::EvalError => agent
             .heap
-            .create(ErrorHeapData::new(ExceptionType::EvalError, None, None))
+            .create(ErrorHeapData::new(
+                ExceptionType::EvalError,
+                None,
+                None,
+                ErrorStack::capture(agent),
+            ))
             .into(),
         #[cfg(feature = "date")]
         ProtoIntrinsics::Date => agent.heap.create(DateHeapData::new_invalid()).into(),
@@ -1621,7 +1631,12 @@ pub(crate) fn ordinary_object_create_with_intrinsics<'a>(
         .into(),
         ProtoIntrinsics::RangeError => agent
             .heap
-            .create(ErrorHeapData::new(ExceptionType::RangeError, None, None))
+            .create(ErrorHeapData::new(
+                ExceptionType::RangeError,
+                None,
+                None,
+                ErrorStack::capture(agent),
+            ))
             .into(),
         ProtoIntrinsics::ReferenceError => agent
             .heap
@@ -1629,6 +1644,7 @@ pub(crate) fn ordinary_object_create_with_intrinsics<'a>(
                 ExceptionType::ReferenceError,
                 None,
                 None,
+                ErrorStack::capture(agent),
             ))
             .into(),
         ProtoIntrinsics::String => agent
@@ -1649,7 +1665,12 @@ pub(crate) fn ordinary_object_create_with_intrinsics<'a>(
             .into(),
         ProtoIntrinsics::SyntaxError => agent
             .heap
-            .create(ErrorHeapData::new(ExceptionType::SyntaxError, None, None))
+            .create(ErrorHeapData::new(
+                ExceptionType::SyntaxError,
+                None,
+                None,
+                ErrorStack::capture(agent),
+            ))
             .into(),
         #[cfg(feature = "temporal")]
         ProtoIntrinsics::TemporalInstant => agent.heap.create(InstantRecord::default()).into(),
@@ -1659,11 +1680,21 @@ pub(crate) fn ordinary_object_create_with_intrinsics<'a>(
         ProtoIntrinsics::TemporalPlainTime => agent.heap.create(PlainTimeRecord::default()).into(),
         ProtoIntrinsics::TypeError => agent
             .heap
-            .create(ErrorHeapData::new(ExceptionType::TypeError, None, None))
+            .create(ErrorHeapData::new(
+                ExceptionType::TypeError,
+                None,
+                None,
+                ErrorStack::capture(agent),
+            ))
             .into(),
         ProtoIntrinsics::URIError => agent
             .heap
-            .create(ErrorHeapData::new(ExceptionType::UriError, None, None))
+            .create(ErrorHeapData::new(
+                ExceptionType::UriError,
+                None,
+                None,
+                ErrorStack::capture(agent),
+            ))
             .into(),
         ProtoIntrinsics::AggregateError => agent
             .heap
@@ -1671,6 +1702,7 @@ pub(crate) fn ordinary_object_create_with_intrinsics<'a>(
                 ExceptionType::AggregateError,
                 None,
                 None,
+                ErrorStack::capture(agent),
             ))
             .into(),
         ProtoIntrinsics::AsyncFunction => todo!(),

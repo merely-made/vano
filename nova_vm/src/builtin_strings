@@ -192,6 +192,7 @@ get description
 #[cfg(feature = "temporal")]get second
 get size
 #[cfg(feature = "regexp")]get source
+get stack
 #[cfg(feature = "regexp")]get sticky
 #[cfg(feature = "regexp")]get unicode
 #[cfg(feature = "regexp")]get unicodeSets
@@ -386,6 +387,7 @@ set
 #[cfg(feature = "set")]Set
 set [Symbol.toStringTag]
 #[cfg(feature = "set")]Set Iterator
+set stack
 #[cfg(feature = "array-buffer")]setBigInt64
 #[cfg(feature = "array-buffer")]setBigUint64
 #[cfg(feature = "date")]setDate
@@ -432,6 +434,7 @@ split
 #[cfg(feature = "math")]sqrt
 #[cfg(feature = "math")]SQRT1_2
 #[cfg(feature = "math")]SQRT2
+stack
 startsWith
 status
 #[cfg(feature = "regexp")]sticky

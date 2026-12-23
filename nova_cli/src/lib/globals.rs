@@ -325,6 +325,7 @@ pub fn initialize_global_object_with_internals(agent: &mut Agent, global: Object
                     // Always allow children to block.
                     no_block: false,
                     stack_limit_bytes: 0,
+                    stack_trace_limit: None,
                 },
                 child_hooks,
             );

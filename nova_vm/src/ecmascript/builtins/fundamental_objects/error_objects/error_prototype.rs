@@ -4,8 +4,9 @@
 
 use crate::{
     ecmascript::{
-        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, ExceptionType, JsResult,
-        Object, PropertyKey, Realm, String, Value, builders::OrdinaryObjectBuilder, get, to_string,
+        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
+        BuiltinSetter, ExceptionType, JsResult, Object, PropertyKey, Realm, String, Value,
+        builders::OrdinaryObjectBuilder, get, setter_that_ignores_prototype_properties, to_string,
     },
     engine::{Bindable, GcScope, Scopable},
 };
@@ -20,6 +21,28 @@ impl Builtin for ErrorPrototypeToString {
     const LENGTH: u8 = 0;
 
     const BEHAVIOUR: Behaviour = Behaviour::Regular(ErrorPrototype::to_string);
+}
+
+struct ErrorPrototypeStack;
+
+impl Builtin for ErrorPrototypeStack {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.stack;
+
+    const KEY: Option<PropertyKey<'static>> = Some(BUILTIN_STRING_MEMORY.stack.to_property_key());
+
+    const LENGTH: u8 = 0;
+
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(ErrorPrototype::get_stack);
+}
+
+impl BuiltinGetter for ErrorPrototypeStack {
+    const GETTER_NAME: String<'static> = BUILTIN_STRING_MEMORY.get_stack;
+}
+
+impl BuiltinSetter for ErrorPrototypeStack {
+    const SETTER_NAME: String<'static> = BUILTIN_STRING_MEMORY.set_stack;
+
+    const SETTER_BEHAVIOUR: Behaviour = Behaviour::Regular(ErrorPrototype::set_stack);
 }
 
 impl ErrorPrototype {
@@ -102,6 +125,73 @@ impl ErrorPrototype {
         }
     }
 
+    /// ### [get Error.prototype.stack](https://tc39.es/proposal-error-stack-accessor/#sec-get-error.prototype-stack)
+    fn get_stack<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        _: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let gc = gc.into_nogc();
+        // 1. Let E be the this value.
+        // 2. If E is not an Object, throw a TypeError exception.
+        let Ok(e) = Object::try_from(this_value.bind(gc)) else {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "'this' is not an object",
+                gc,
+            ));
+        };
+        // 3. If E does not have an [[ErrorData]] internal slot, return undefined.
+        let Object::Error(e) = e else {
+            return Ok(Value::Undefined);
+        };
+        // 4. Return an implementation-defined String that represents the stack
+        //    trace of E.
+        let stack = e.stack_string(agent);
+        Ok(String::from_string(agent, stack, gc).into())
+    }
+
+    /// ### [set Error.prototype.stack](https://tc39.es/proposal-error-stack-accessor/#sec-set-error.prototype-stack)
+    fn set_stack<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        arguments: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let v = arguments.get(0);
+        // 1. Let E be the this value.
+        // 2. If E is not an Object, throw a TypeError exception.
+        if !this_value.is_object() {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "'this' is not an object",
+                gc.into_nogc(),
+            ));
+        }
+        // 3. If v is not a String, throw a TypeError exception.
+        if !v.is_string() {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Error stack must be a string",
+                gc.into_nogc(),
+            ));
+        }
+        // 4. Perform ? SetterThatIgnoresPrototypeProperties(this value,
+        //    %Error.prototype%, "stack", v).
+        let error_prototype = agent.current_realm_record().intrinsics().error_prototype();
+        setter_that_ignores_prototype_properties(
+            agent,
+            this_value,
+            error_prototype.into(),
+            BUILTIN_STRING_MEMORY.stack.into(),
+            v,
+            gc,
+        )?;
+        // 5. Return undefined.
+        Ok(Value::Undefined)
+    }
+
     pub(crate) fn create_intrinsic(agent: &mut Agent, realm: Realm<'static>) {
         let intrinsics = agent.get_realm_record_by_id(realm).intrinsics();
         let object_prototype = intrinsics.object_prototype();
@@ -109,7 +199,7 @@ impl ErrorPrototype {
         let error_constructor = intrinsics.error();
 
         OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
-            .with_property_capacity(4)
+            .with_property_capacity(5)
             .with_prototype(object_prototype)
             .with_constructor_property(error_constructor)
             .with_property(|builder| {
@@ -127,6 +217,7 @@ impl ErrorPrototype {
                     .build()
             })
             .with_builtin_function_property::<ErrorPrototypeToString>()
+            .with_builtin_function_getter_setter_property::<ErrorPrototypeStack>()
             .build();
     }
 }

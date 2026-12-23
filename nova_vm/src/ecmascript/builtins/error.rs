@@ -3,8 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 mod data;
+mod stack;
 
 pub(crate) use data::*;
+pub(crate) use stack::*;
 
 use crate::{
     ecmascript::{
@@ -430,8 +432,9 @@ impl HeapSweepWeakReference for Error<'static> {
 
 impl<'a> CreateHeapData<ErrorHeapData<'a>, Error<'a>> for Heap {
     fn create(&mut self, data: ErrorHeapData<'a>) -> Error<'a> {
+        self.alloc_counter +=
+            core::mem::size_of::<ErrorHeapData<'static>>() + data.stack.allocated_size();
         self.errors.push(data.unbind());
-        self.alloc_counter += core::mem::size_of::<ErrorHeapData<'static>>();
         Error(BaseIndex::last(&self.errors))
     }
 }

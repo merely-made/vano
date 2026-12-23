@@ -7,13 +7,13 @@ use crate::engine::NoGcScope;
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin,
-        BuiltinIntrinsicConstructor, Error, ErrorHeapData, ExceptionType, Function,
+        BuiltinIntrinsicConstructor, Error, ErrorHeapData, ErrorStack, ExceptionType, Function,
         InternalMethods, JsResult, Object, PropertyDescriptor, PropertyKey, ProtoIntrinsics, Realm,
         String, Value, builders::BuiltinFunctionBuilder, get, has_property,
         ordinary_populate_from_constructor, to_string, unwrap_try,
     },
     engine::{Bindable, GcScope, Scopable},
-    heap::{CreateHeapData, IntrinsicConstructorIndexes},
+    heap::{ArenaAccessMut, CreateHeapData, IntrinsicConstructorIndexes},
 };
 
 pub(crate) struct ErrorConstructor;
@@ -74,7 +74,12 @@ impl ErrorConstructor {
         let o = agent
             .heap
             // b. Perform CreateNonEnumerableDataPropertyOrThrow(O, "message", msg).
-            .create(ErrorHeapData::new(error_kind, None, None))
+            .create(ErrorHeapData::new(
+                error_kind,
+                None,
+                None,
+                ErrorStack::capture_from_constructor(agent),
+            ))
             .bind(gc.nogc());
         let o = ordinary_populate_from_constructor(
             agent,
@@ -116,6 +121,7 @@ impl ErrorConstructor {
                 None,
                 gc.nogc(),
             ));
+            o.get_mut(agent).message = Some(msg.unbind());
         }
 
         // SAFETY: not shared.

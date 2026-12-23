@@ -33,13 +33,14 @@ use crate::ecmascript::{FinalizationRegistryCleanupJob, clear_kept_objects};
 use crate::ecmascript::{WaitAsyncJob, WaitAsyncTimeoutJob};
 use crate::{
     ecmascript::{
-        AbstractModuleMethods, Environment, Error, ErrorHeapData, ExecutionContext, Function,
-        GraphLoadingStateRecord, HostDefined, InternalSlots, ModuleRequest, Object, OrdinaryObject,
-        PrivateEnvironment, PrivateName, Promise, PromiseReactionJob, PromiseResolveThenableJob,
-        PropertyKey, PropertyLookupCache, Realm, RealmRecord, Reference, Referrer, ScriptOrModule,
-        SourceCode, SourceTextModule, String, Symbol, Value, ValueRootRepr,
-        get_identifier_reference, initialize_default_realm, initialize_host_defined_realm,
-        parse_script, script_evaluation, to_string, try_get_identifier_reference,
+        AbstractModuleMethods, Environment, Error, ErrorHeapData, ErrorStack, ExecutionContext,
+        Function, GraphLoadingStateRecord, HostDefined, InternalSlots, ModuleRequest, Object,
+        OrdinaryObject, PrivateEnvironment, PrivateName, Promise, PromiseReactionJob,
+        PromiseResolveThenableJob, PropertyKey, PropertyLookupCache, Realm, RealmRecord, Reference,
+        Referrer, ScriptOrModule, SourceCode, SourceTextModule, String, Symbol, Value,
+        ValueRootRepr, get_identifier_reference, initialize_default_realm,
+        initialize_host_defined_realm, parse_script, script_evaluation, to_string,
+        try_get_identifier_reference,
     },
     engine::{
         Bindable, GcScope, Global, HeapRootCollection, HeapRootData, HeapRootRef, NoGcScope,
@@ -76,6 +77,9 @@ pub struct AgentOptions {
     /// default; a host with a known stack (e.g. a large runner thread, or a wasm module
     /// whose shadow-stack size it linked) should set this to that size minus a margin.
     pub stack_limit_bytes: usize,
+    /// Most calls an Error object records for its `stack`, counted from the innermost.
+    /// `None` selects the built-in default of 10; `Some(0)` records no calls.
+    pub stack_trace_limit: Option<usize>,
 }
 
 /// Result of methods that may throw a JavaScript error.
@@ -1272,9 +1276,10 @@ impl Agent {
         gc: NoGcScope<'a, '_>,
     ) -> Value<'a> {
         let message = String::from_static_str(self, message, gc).unbind();
+        let stack = ErrorStack::capture(self);
         let error: Error = self
             .heap
-            .create(ErrorHeapData::new(kind, Some(message), None));
+            .create(ErrorHeapData::new(kind, Some(message), None, stack));
         error.create_backing_object(self);
         error.into()
     }
@@ -1311,9 +1316,10 @@ impl Agent {
         gc: NoGcScope<'a, '_>,
     ) -> JsError<'a> {
         let message = String::from_string(self, message, gc).unbind();
+        let stack = ErrorStack::capture(self);
         let error: Error = self
             .heap
-            .create(ErrorHeapData::new(kind, Some(message), None));
+            .create(ErrorHeapData::new(kind, Some(message), None, stack));
         error.create_backing_object(self);
         JsError(error.into())
     }
@@ -1326,9 +1332,13 @@ impl Agent {
         message: String,
         gc: NoGcScope<'a, '_>,
     ) -> JsError<'a> {
-        let error: Error = self
-            .heap
-            .create(ErrorHeapData::new(kind, Some(message.unbind()), None));
+        let stack = ErrorStack::capture(self);
+        let error: Error = self.heap.create(ErrorHeapData::new(
+            kind,
+            Some(message.unbind()),
+            None,
+            stack,
+        ));
         error.create_backing_object(self);
         JsError(error.bind(gc).into())
     }
@@ -1341,6 +1351,11 @@ impl Agent {
         gc: NoGcScope<'a, '_>,
     ) -> JsError<'a> {
         self.throw_exception(ExceptionType::RangeError, error.to_string(), gc)
+    }
+
+    /// The execution contexts on the execution context stack, outermost first.
+    pub(crate) fn execution_contexts(&self) -> impl DoubleEndedIterator<Item = &ExecutionContext> {
+        self.execution_context_stack.iter()
     }
 
     pub(crate) fn running_execution_context(&self) -> &ExecutionContext {

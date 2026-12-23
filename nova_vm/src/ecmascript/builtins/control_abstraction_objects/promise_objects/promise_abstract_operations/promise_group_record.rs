@@ -4,8 +4,8 @@
 
 use crate::{
     ecmascript::{
-        Agent, Array, BUILTIN_STRING_MEMORY, ErrorHeapData, ExceptionType, OrdinaryObject, Promise,
-        PromiseCapability, PromiseReactionType, PropertyDescriptor, Value,
+        Agent, Array, BUILTIN_STRING_MEMORY, ErrorHeapData, ErrorStack, ExceptionType,
+        OrdinaryObject, Promise, PromiseCapability, PromiseReactionType, PropertyDescriptor, Value,
         try_define_property_or_throw, unwrap_try,
     },
     engine::{Bindable, GcScope, NoGcScope, bindable_handle},
@@ -134,6 +134,7 @@ impl<'a> PromiseGroup<'a> {
                     ExceptionType::AggregateError,
                     None,
                     None,
+                    ErrorStack::capture(agent),
                 ))
                 .bind(gc);
 

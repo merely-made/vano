@@ -121,6 +121,7 @@ impl Instance {
                 print_internals: config.verbose,
                 no_block: !config.block,
                 stack_limit_bytes: 0,
+                stack_trace_limit: None,
             },
             // SAFETY: We keep the host hooks alive for at least as long as the agent
             unsafe { extend_lifetime(&*host_hooks) as &'static _ },
