@@ -34,7 +34,7 @@ use crate::ecmascript::{
 #[cfg(feature = "temporal")]
 use crate::ecmascript::{DurationRecord, InstantRecord, PlainTimeRecord};
 #[cfg(feature = "regexp")]
-use crate::ecmascript::{RegExpHeapData, RegExpStringIteratorRecord};
+use crate::ecmascript::{Matchers, RegExpHeapData, RegExpStringIteratorRecord};
 #[cfg(feature = "set")]
 use crate::ecmascript::{SetHeapData, SetIteratorHeapData};
 #[cfg(feature = "shared-array-buffer")]
@@ -118,6 +118,8 @@ pub(crate) struct Heap {
     pub(crate) promise_group_records: Vec<PromiseGroupRecord<'static>>,
     #[cfg(feature = "regexp")]
     pub(crate) regexps: Vec<RegExpHeapData<'static>>,
+    #[cfg(feature = "regexp")]
+    pub(crate) regexp_matchers: Matchers,
     #[cfg(feature = "regexp")]
     pub(crate) regexp_string_iterators: Vec<RegExpStringIteratorRecord<'static>>,
     #[cfg(feature = "set")]
@@ -250,6 +252,8 @@ impl Clone for Heap {
             promise_group_records: self.promise_group_records.clone(),
             #[cfg(feature = "regexp")]
             regexps: self.regexps.clone(),
+            #[cfg(feature = "regexp")]
+            regexp_matchers: self.regexp_matchers.clone(),
             #[cfg(feature = "regexp")]
             regexp_string_iterators: self.regexp_string_iterators.clone(),
             #[cfg(feature = "set")]
@@ -431,6 +435,8 @@ impl Heap {
             realms: Vec::with_capacity(1),
             #[cfg(feature = "regexp")]
             regexps: Vec::with_capacity(1024),
+            #[cfg(feature = "regexp")]
+            regexp_matchers: Matchers::new(),
             #[cfg(feature = "regexp")]
             regexp_string_iterators: Vec::with_capacity(0),
             scripts: Vec::with_capacity(1),

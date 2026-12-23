@@ -7,7 +7,6 @@ use std::ops::ControlFlow;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::RegExpFlags;
 use oxc_regular_expression::{LiteralParser, Options};
-use wtf8::{CodePoint, Wtf8Buf};
 
 use crate::{
     ecmascript::{
@@ -20,7 +19,7 @@ use crate::{
         unwrap_try_get_value,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped, bindable_handle},
-    heap::{ArenaAccess, ArenaAccessMut, CreateHeapData, DirectArenaAccessMut},
+    heap::{ArenaAccess, ArenaAccessMut, CreateHeapData},
 };
 
 /// ### [22.2.3.1 RegExpCreate ( P, F )](https://tc39.es/ecma262/#sec-regexpcreate)
@@ -61,7 +60,8 @@ pub(crate) fn reg_exp_create_literal<'a>(
     // 1. Let obj be ! RegExpAlloc(%RegExp%).
     // 2. Return ? RegExpInitialize(obj, P, F).
     let f = f.unwrap_or(RegExpFlags::empty());
-    let obj: RegExp = agent.heap.create(RegExpHeapData::new(agent, p, f));
+    let data = RegExpHeapData::new(agent, p, f);
+    let obj: RegExp = agent.heap.create(data);
     obj.create_backing_object(agent);
     obj.bind(gc)
 }
@@ -217,7 +217,7 @@ pub(crate) fn reg_exp_initialize<'a>(
     // 18. Let capturingGroupsCount be CountLeftCapturingParensWithin(parseResult).
     // 19. Let rer be the RegExp Record { [[IgnoreCase]]: i, [[Multiline]]: m, [[DotAll]]: s, [[Unicode]]: u, [[UnicodeSets]]: v, [[CapturingGroupsCount]]: capturingGroupsCount }.
     // 21. Set obj.[[RegExpMatcher]] to CompilePattern of parseResult with argument rer.
-    let reg_exp_matcher = RegExpHeapData::compile_pattern(&p.to_string_lossy_(agent), f);
+    let reg_exp_matcher = RegExpHeapData::matcher(agent, p, f);
     {
         let data = obj.get_mut(agent);
         // 16. Set obj.[[OriginalSource]] to P.
@@ -461,7 +461,6 @@ pub(crate) struct RegExpExecBase<'gc> {
     pub(crate) global: bool,
     pub(crate) sticky: bool,
     pub(crate) has_indices: bool,
-    pub(crate) full_unicode: bool,
 }
 
 bindable_handle!(RegExpExecBase);
@@ -533,9 +532,6 @@ pub(crate) fn reg_exp_builtin_exec_prepare<'a>(
     if let Err(err) = &r.get(agent).reg_exp_matcher {
         return Err(agent.throw_exception(ExceptionType::SyntaxError, err.to_string(), gc));
     };
-    // 9. If flags contains "u" or flags contains "v", let fullUnicode be true;
-    //    else let fullUnicode be false.
-    let full_unicode = (flags & (RegExpFlags::U | RegExpFlags::V)).bits() > 0;
     Ok(RegExpExecBase {
         r,
         s,
@@ -543,8 +539,46 @@ pub(crate) fn reg_exp_builtin_exec_prepare<'a>(
         global,
         sticky,
         has_indices,
-        full_unicode,
     })
+}
+
+fn reg_exp_match<'a>(
+    agent: &mut Agent,
+    base: &RegExpExecBase<'a>,
+    gc: NoGcScope<'a, '_>,
+) -> JsResult<'a, Option<regress::Match>> {
+    let RegExpExecBase {
+        r,
+        s,
+        last_index,
+        global,
+        sticky,
+        ..
+    } = *base;
+    // 1. Let length be the length of S.
+    let length = s.utf16_len_(agent);
+    // 13.a. If lastIndex > length, then
+    // ii. Return null.
+    // 13.c. Let r be matcher(input, lastIndex).
+    let found = r
+        .get(agent)
+        .reg_exp_matcher
+        .as_ref()
+        .ok()
+        .filter(|_| last_index <= length)
+        .and_then(|matcher| matcher.find(s.code_units_(agent, &mut [0; 7]), last_index, sticky));
+    // 16. If global is true or sticky is true, set lastIndex to e.
+    if global || sticky {
+        let last_index = found.as_ref().map_or(0, |found| found.end());
+        if !r.set_last_index(agent, last_index.into(), gc) {
+            return Err(throw_set_error(
+                agent,
+                BUILTIN_STRING_MEMORY.lastIndex.to_property_key(),
+                gc,
+            ));
+        }
+    }
+    Ok(found)
 }
 
 /// ### [22.2.7.2 RegExpBuiltinExec ( R, S )](https://tc39.es/ecma262/#sec-regexpbuiltinexec)
@@ -563,67 +597,14 @@ pub(crate) fn reg_exp_builtin_exec<'a>(
     let result =
         reg_exp_builtin_exec_prepare(agent, r.unbind(), s.unbind(), gc.reborrow()).unbind()?;
     let gc = gc.into_nogc();
-    let RegExpExecBase {
-        r,
-        s,
-        last_index,
-        global,
-        sticky,
-        has_indices,
-        full_unicode,
-    } = result.bind(gc);
-    // 1. Let length be the length of S, in UTF-16 code units.
-    let length = s.utf16_len_(agent);
-    // 13.a. If lastIndex > length, then
-    if last_index > length {
-        // i. If global is true or sticky is true, set lastIndex to 0.
-        if global || sticky {
-            r.get_direct_mut(&mut agent.heap.regexps).last_index = RegExpLastIndex::ZERO;
-        }
-        // ii. Return null.
-        return Ok(None);
-    }
-    // Feed regress the string as UTF-16 code units; it reports matches as
-    // code-unit ranges, so `.index`/lastIndex/captures need no WTF-8 byte
-    // conversion. (regress is the ECMAScript-spec backtracking engine; unlike
-    // the `regex` crate it supports lookahead/lookbehind/backreferences.)
-    let units: Vec<u16> = s
-        .as_wtf8_(&agent.heap.strings)
-        .to_ill_formed_utf16()
-        .collect();
-    // 8. Let matcher be R.[[RegExpMatcher]]. 13.c. Let r be matcher(input, lastIndex).
-    let m: Option<regress::Match> = {
-        let r_data = r.get_direct_mut(&mut agent.heap.regexps);
-        // SAFETY: reg_exp_builtin_exec_prepare checks the matcher is set.
-        let matcher = unsafe { r_data.reg_exp_matcher.as_ref().unwrap_unchecked() };
-        // fullUnicode pairs surrogates into code points; otherwise each code
-        // unit is a character (ucs2). Both report positions in code units.
-        if full_unicode {
-            matcher.find_from_utf16(&units, last_index).next()
-        } else {
-            matcher.find_from_ucs2(&units, last_index).next()
-        }
-    };
-    // 13.d. If r is failure, then reset (if g/y) and return null.
-    let Some(m) = m else {
-        if global || sticky {
-            r.get_direct_mut(&mut agent.heap.regexps).last_index = RegExpLastIndex::ZERO;
-        }
+    let base = result.bind(gc);
+    let Some(m) = reg_exp_match(agent, &base, gc)? else {
         return Ok(None);
     };
-    // regress has no native sticky flag, so emulate it: a sticky match must
-    // begin exactly at lastIndex.
-    if sticky && m.start() != last_index {
-        r.get_direct_mut(&mut agent.heap.regexps).last_index = RegExpLastIndex::ZERO;
-        return Ok(None);
-    }
+    let RegExpExecBase { s, has_indices, .. } = base;
     // match start/end are UTF-16 code-unit indices (GetStringIndex is implicit).
     let match_start = m.start();
     let e = m.end();
-    // 16. If global is true or sticky is true, set lastIndex to e.
-    if global || sticky {
-        r.get_direct_mut(&mut agent.heap.regexps).last_index = e.into();
-    }
     // 17. Let n be the number of capturing groups (excluding the whole match).
     let n = m.captures.len();
     // 19. Assert: n < 2**32 - 1.
@@ -665,7 +646,7 @@ pub(crate) fn reg_exp_builtin_exec<'a>(
     };
     // 28/29. A[0] is the matched substring (rebuilt from the code-unit range,
     // so a split surrogate survives as a lone surrogate).
-    let matched = code_units_substring(agent, &units, match_start..e, gc);
+    let matched = s.substring_(agent, match_start..e, gc);
     unwrap_try(try_create_data_property_or_throw(
         agent,
         a,
@@ -677,7 +658,7 @@ pub(crate) fn reg_exp_builtin_exec<'a>(
     // 34. For each 1 ≤ i ≤ n, A[i] is the ith capture (a substring or undefined).
     for i in 1..=n {
         let captured_value = match m.captures[i - 1].clone() {
-            Some(range) => code_units_substring(agent, &units, range, gc).into(),
+            Some(range) => s.substring_(agent, range, gc).into(),
             None => Value::Undefined,
         };
         unwrap_try(try_create_data_property_or_throw(
@@ -693,7 +674,7 @@ pub(crate) fn reg_exp_builtin_exec<'a>(
     if let Some(groups) = groups {
         for (name, range) in &named_groups {
             let value = match range.clone() {
-                Some(range) => code_units_substring(agent, &units, range, gc).into(),
+                Some(range) => s.substring_(agent, range, gc).into(),
                 None => Value::Undefined,
             };
             let key = String::from_str(agent, name, gc).to_property_key();
@@ -809,28 +790,6 @@ fn index_pair<'gc>(
     pair
 }
 
-/// Build a JS String from a UTF-16 code-unit range of `units`. Lone surrogates
-/// (e.g. from slicing through a pair) are preserved via WTF-8.
-fn code_units_substring<'gc>(
-    agent: &mut Agent,
-    units: &[u16],
-    range: core::ops::Range<usize>,
-    gc: NoGcScope<'gc, '_>,
-) -> String<'gc> {
-    let mut buf = Wtf8Buf::new();
-    for cp in char::decode_utf16(units[range].iter().copied()) {
-        match cp {
-            Ok(c) => buf.push_char(c),
-            // SAFETY: decode_utf16 only errors on an unpaired surrogate, which
-            // is a valid WTF-8 CodePoint.
-            Err(e) => {
-                buf.push(unsafe { CodePoint::from_u32_unchecked(e.unpaired_surrogate() as u32) })
-            }
-        }
-    }
-    String::from_wtf8_buf(agent, buf, gc)
-}
-
 pub(crate) fn reg_exp_builtin_test<'a>(
     agent: &mut Agent,
     r: RegExp,
@@ -839,65 +798,10 @@ pub(crate) fn reg_exp_builtin_test<'a>(
 ) -> JsResult<'a, bool> {
     let r = r.bind(gc.nogc());
     let s = s.bind(gc.nogc());
-    // if (r.get(agent).original_flags & (RegExpFlags::G | RegExpFlags::S)).bits() > 0 {
-    //     // We have to perform the actual matching because global and sticky
-    //     // RegExp's can observe its match results from lastIndex.
-    //     return reg_exp_builtin_exec(agent, r.unbind(), s.unbind(), gc).map(|a| a.is_some());
-    // }
-    let result =
+    let base =
         reg_exp_builtin_exec_prepare(agent, r.unbind(), s.unbind(), gc.reborrow()).unbind()?;
     let gc = gc.into_nogc();
-    let RegExpExecBase {
-        r,
-        s,
-        last_index,
-        sticky,
-        global,
-        full_unicode,
-        ..
-    } = result.bind(gc);
-
-    // 1. Let length be the length of S, in UTF-16 code units.
-    let length = s.utf16_len_(agent);
-    if last_index > length {
-        if global || sticky {
-            r.get_direct_mut(&mut agent.heap.regexps).last_index = RegExpLastIndex::ZERO;
-        }
-        return Ok(false);
-    }
-    // Run regress over the string's UTF-16 code units (see reg_exp_builtin_exec).
-    let units: Vec<u16> = s
-        .as_wtf8_(&agent.heap.strings)
-        .to_ill_formed_utf16()
-        .collect();
-    let m: Option<regress::Match> = {
-        let r_data = r.get_direct_mut(&mut agent.heap.regexps);
-        // SAFETY: reg_exp_builtin_exec_prepare checks the matcher is set.
-        let matcher = unsafe { r_data.reg_exp_matcher.as_ref().unwrap_unchecked() };
-        if full_unicode {
-            matcher.find_from_utf16(&units, last_index).next()
-        } else {
-            matcher.find_from_ucs2(&units, last_index).next()
-        }
-    };
-    let r_data = r.get_direct_mut(&mut agent.heap.regexps);
-    // Global and sticky observe the match position via lastIndex; non-global
-    // non-sticky always resets lastIndex to 0. (regress has no native sticky,
-    // so a sticky match off the start position is treated as no match.)
-    match m {
-        Some(m) if !(sticky && m.start() != last_index) => {
-            r_data.last_index = if global || sticky {
-                m.end().into()
-            } else {
-                RegExpLastIndex::ZERO
-            };
-            Ok(true)
-        }
-        _ => {
-            r_data.last_index = RegExpLastIndex::ZERO;
-            Ok(false)
-        }
-    }
+    Ok(reg_exp_match(agent, &base.bind(gc), gc)?.is_some())
 }
 
 /// ### [22.2.7.3 AdvanceStringIndex ( S, index, unicode )](https://tc39.es/ecma262/#sec-advancestringindex)

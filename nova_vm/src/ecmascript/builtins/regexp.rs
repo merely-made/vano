@@ -4,9 +4,11 @@
 
 mod abstract_operations;
 mod data;
+mod matcher;
 
 pub(crate) use abstract_operations::*;
 pub(crate) use data::*;
+pub(crate) use matcher::*;
 
 use crate::{
     ecmascript::{

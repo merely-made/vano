@@ -2,14 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::sync::Arc;
+
 use oxc_ast::ast::RegExpFlags;
-use regress::Regex;
 use wtf8::Wtf8Buf;
 
 use crate::{
-    ecmascript::{OrdinaryObject, PropertyDescriptor, String, Value, execution::Agent},
+    ecmascript::{Matcher, OrdinaryObject, PropertyDescriptor, String, Value, execution::Agent},
     engine::bindable_handle,
-    heap::{CompactionLists, HeapMarkAndSweep, WorkQueues},
+    heap::{CompactionLists, Heap, HeapMarkAndSweep, WorkQueues},
 };
 
 /// ## Optimistic storage for the RegExp "lastIndex" property
@@ -118,54 +119,30 @@ impl From<usize> for RegExpLastIndex {
 #[derive(Debug, Clone)]
 pub(crate) struct RegExpHeapData<'a> {
     pub(super) object_index: Option<OrdinaryObject<'a>>,
-    pub(super) reg_exp_matcher: Result<Regex, regress::Error>,
+    pub(super) reg_exp_matcher: Result<Arc<Matcher>, regress::Error>,
     pub(super) original_source: String<'a>,
     pub(super) original_flags: RegExpFlags,
     pub(super) last_index: RegExpLastIndex,
 }
 
 impl<'a> RegExpHeapData<'a> {
-    pub(crate) fn compile_pattern(
-        pattern: &str,
+    pub(super) fn matcher(
+        agent: &mut Agent,
+        source: String,
         flags: RegExpFlags,
-    ) -> Result<Regex, regress::Error> {
-        // Map JS flags to the subset regress parses from a flag string ("imsuv").
-        // g/y/d are JS-level (handled by exec), not compile-level.
-        let mut regress_flags = std::string::String::with_capacity(5);
-        if (flags & RegExpFlags::I).bits() > 0 {
-            regress_flags.push('i');
-        }
-        if (flags & RegExpFlags::M).bits() > 0 {
-            regress_flags.push('m');
-        }
-        if (flags & RegExpFlags::S).bits() > 0 {
-            regress_flags.push('s');
-        }
-        let full_unicode = (flags & (RegExpFlags::U | RegExpFlags::V)).bits() > 0;
-        if (flags & RegExpFlags::U).bits() > 0 {
-            regress_flags.push('u');
-        }
-        if (flags & RegExpFlags::V).bits() > 0 {
-            regress_flags.push('v');
-        }
-        // In Unicode mode (u/v) the pattern is interpreted as code points;
-        // otherwise as UTF-16 code units, so a non-BMP literal in the pattern
-        // matches the surrogate-pair code units of the ucs2 haystack that
-        // reg_exp_builtin_exec feeds in non-Unicode mode.
-        if full_unicode {
-            Regex::from_unicode(pattern.chars().map(u32::from), regress_flags.as_str())
-        } else {
-            let units: Vec<u16> = pattern.encode_utf16().collect();
-            Regex::from_unicode(units.iter().copied().map(u32::from), regress_flags.as_str())
-        }
+    ) -> Result<Arc<Matcher>, regress::Error> {
+        let Heap {
+            strings,
+            regexp_matchers,
+            ..
+        } = &mut agent.heap;
+        regexp_matchers.get(source.as_wtf8_(&*strings), flags)
     }
 
-    pub(crate) fn new(agent: &Agent, source: String<'a>, flags: RegExpFlags) -> Self {
-        let str = source.to_string_lossy_(agent);
-        let regex = Self::compile_pattern(&str, flags);
+    pub(crate) fn new(agent: &mut Agent, source: String<'a>, flags: RegExpFlags) -> Self {
         Self {
             object_index: None,
-            reg_exp_matcher: regex,
+            reg_exp_matcher: Self::matcher(agent, source, flags),
             original_source: source,
             original_flags: flags,
             last_index: RegExpLastIndex::ZERO,

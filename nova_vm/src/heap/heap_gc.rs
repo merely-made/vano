@@ -117,6 +117,8 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
             #[cfg(feature = "regexp")]
             regexps,
             #[cfg(feature = "regexp")]
+                regexp_matchers: _,
+            #[cfg(feature = "regexp")]
             regexp_string_iterators,
             scripts,
             #[cfg(feature = "set")]
@@ -1289,6 +1291,8 @@ fn sweep(
         #[cfg(feature = "regexp")]
         regexps,
         #[cfg(feature = "regexp")]
+        regexp_matchers,
+        #[cfg(feature = "regexp")]
         regexp_string_iterators,
         scripts,
         #[cfg(feature = "set")]
@@ -2107,6 +2111,8 @@ fn sweep(
             });
         }
     });
+    #[cfg(feature = "regexp")]
+    regexp_matchers.drop_unused();
     *gc_threshold = compactions.retained_bytes().max(Heap::MIN_GC_THRESHOLD);
 }
 
