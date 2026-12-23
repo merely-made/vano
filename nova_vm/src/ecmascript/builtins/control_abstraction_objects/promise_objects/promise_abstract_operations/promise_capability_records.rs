@@ -9,11 +9,14 @@ use std::ops::ControlFlow;
 use crate::ecmascript::InternalSlots;
 use crate::{
     ecmascript::{
-        Agent, BUILTIN_STRING_MEMORY, ExceptionType, JsResult, Object, Promise, PromiseHeapData,
-        PromiseRejectionTrackerOperation, PromiseState, TryError, TryGetResult, TryResult, Value,
-        get, is_callable, try_get,
+        Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, Behaviour, BuiltinFunctionArgs,
+        BuiltinPromiseResolvingFunction, ExceptionType, Function, JsResult, Object, Promise,
+        PromiseHeapData, PromiseRejectionTrackerOperation, PromiseResolvingFunctionType,
+        PromiseState, TryError, TryGetResult, TryResult, Value, active_builtin_capture,
+        call_function, construct, create_builtin_function_with_captures, get, is_callable,
+        is_constructor, try_get,
     },
-    engine::{Bindable, GcScope, NoGcScope, Scopable, bindable_handle},
+    engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped, bindable_handle},
     heap::{
         ArenaAccess, ArenaAccessMut, CompactionLists, CreateHeapData, HeapMarkAndSweep, WorkQueues,
     },
@@ -25,30 +28,34 @@ use super::promise_jobs::new_promise_resolve_thenable_job;
 /// of resolving or rejecting that promise.
 ///
 /// NOTE: In the spec, promise capability records contain an object that is
-/// usable as a promise, together with its resolve and reject functions. In our
-/// current implementation, we only ever support built-in promises, and not
-/// other promise-like objects (e.g. we don't support Promise subclasses), and
-/// for that we don't need to store resolve and reject functions, we can create
-/// them only when needed.
+/// usable as a promise, together with its resolve and reject functions. This
+/// is the capability of a promise that %Promise% itself made. It has no
+/// functions, because nobody can tell whether they exist until script gets to
+/// see them, and then [`PromiseCapability::create_resolving_functions`] makes
+/// them. The capability of a promise that any other constructor made is a
+/// `PromiseCapabilityRecord`.
 ///
-/// The `must_be_unresolved` boolean is used to map the `AlreadyResolved` state
-/// of a pair of resolve/reject functions with the promise state. If
-/// `must_be_unresolved` is false, the promise counts as already resolved if its
-/// state is Fulfilled or Rejected. If true, it also counts as already resolved
-/// if it's Pending but `is_resolved` is set to true.
+/// In the spec, the two functions share an `AlreadyResolved` record. A promise
+/// can get a second pair of functions with a record of its own: when the first
+/// pair resolves the promise with a thenable, the job that calls the
+/// thenable's "then" method makes the next pair. So the pairs of a promise are
+/// used up one after the other, and `times_resolved` says which of them this
+/// is: it has been used if the promise is settled, or if the promise has been
+/// resolved with a thenable more often than it had been when the pair was
+/// made.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PromiseCapability<'a> {
     pub(crate) promise: Promise<'a>,
-    pub(crate) must_be_unresolved: bool,
+    pub(crate) times_resolved: u32,
 }
 
 impl<'a> PromiseCapability<'a> {
     /// ### [27.2.1.5 NewPromiseCapability ( C )](https://tc39.es/ecma262/#sec-newpromisecapability)
     ///
-    /// Create a new PromiseCapability
+    /// Create a new PromiseCapability for the current realm's %Promise%.
     ///
-    /// NOTE: Our implementation doesn't take C as a parameter, since we don't
-    /// yet support promise subclassing.
+    /// NOTE: The operation for any constructor C is
+    /// `PromiseCapabilityRecord::new`.
     pub fn new(agent: &mut Agent, gc: NoGcScope<'a, '_>) -> Self {
         Self::from_promise(
             {
@@ -61,14 +68,31 @@ impl<'a> PromiseCapability<'a> {
         .bind(gc)
     }
 
-    /// Recreate a PromiseCapability from its associated [`Promise`] and the
-    /// `must_be_resolved` boolean value.
+    /// Recreate a PromiseCapability from its associated [`Promise`].
+    ///
+    /// If `must_be_unresolved` is true, the capability has no effect once the
+    /// promise has been resolved, even if it is still pending because it waits
+    /// for a thenable. If it is false, the capability works until the promise
+    /// is settled.
     ///
     /// [`Promise`]: crate::ecmascript::Promise
     pub fn from_promise(promise: Promise<'a>, must_be_unresolved: bool) -> Self {
         Self {
             promise,
-            must_be_unresolved,
+            times_resolved: if must_be_unresolved { 0 } else { u32::MAX },
+        }
+    }
+
+    /// The capability for the next pair of resolving functions of a promise
+    /// that has been resolved with a thenable.
+    pub(super) fn next_of_promise(agent: &Agent, promise: Promise<'a>) -> Self {
+        let times_resolved = match promise.get(agent).promise_state {
+            PromiseState::Pending { times_resolved, .. } => times_resolved,
+            _ => u32::MAX,
+        };
+        Self {
+            promise,
+            times_resolved,
         }
     }
 
@@ -79,18 +103,32 @@ impl<'a> PromiseCapability<'a> {
         self.promise
     }
 
+    /// ### [27.2.1.3 CreateResolvingFunctions ( promise )](https://tc39.es/ecma262/#sec-createresolvingfunctions)
+    pub(crate) fn create_resolving_functions(
+        &self,
+        agent: &mut Agent,
+        gc: NoGcScope<'a, '_>,
+    ) -> (
+        BuiltinPromiseResolvingFunction<'a>,
+        BuiltinPromiseResolvingFunction<'a>,
+    ) {
+        (
+            BuiltinPromiseResolvingFunction::new(
+                agent,
+                PromiseResolvingFunctionType::Resolve(self.clone()),
+                gc,
+            ),
+            BuiltinPromiseResolvingFunction::new(
+                agent,
+                PromiseResolvingFunctionType::Reject(self.clone()),
+                gc,
+            ),
+        )
+    }
+
     fn is_already_resolved(&self, agent: &Agent) -> bool {
-        // If `self.must_be_unresolved` is true, then `alreadyResolved`
-        // corresponds with the `is_resolved` flag in PromiseState::Pending.
-        // Otherwise, it corresponds to `promise_state` not being Pending.
         match self.promise.get(agent).promise_state {
-            PromiseState::Pending { is_resolved, .. } => {
-                if self.must_be_unresolved {
-                    is_resolved
-                } else {
-                    false
-                }
-            }
+            PromiseState::Pending { times_resolved, .. } => times_resolved > self.times_resolved,
             _ => true,
         }
     }
@@ -174,7 +212,7 @@ impl<'a> PromiseCapability<'a> {
         }
         let PromiseCapability {
             promise,
-            must_be_unresolved,
+            times_resolved,
         } = promise_capability;
         let promise = promise.bind(gc.nogc());
         // 6. Set alreadyResolved.[[Value]] to true.
@@ -220,7 +258,7 @@ impl<'a> PromiseCapability<'a> {
                 // a. Perform RejectPromise(promise, then.[[Value]]).
                 PromiseCapability {
                     promise: promise.get(agent),
-                    must_be_unresolved,
+                    times_resolved,
                 }
                 .internal_reject(agent, err.value().unbind(), gc.nogc());
                 // b. Return undefined.
@@ -234,7 +272,7 @@ impl<'a> PromiseCapability<'a> {
             // a. Perform FulfillPromise(promise, resolution).
             PromiseCapability {
                 promise: promise.get(agent),
-                must_be_unresolved,
+                times_resolved,
             }
             .internal_fulfill(agent, resolution.unbind().into(), gc.nogc());
             // b. Return undefined.
@@ -386,7 +424,7 @@ impl HeapMarkAndSweep for PromiseCapability<'static> {
     fn mark_values(&self, queues: &mut WorkQueues) {
         let Self {
             promise,
-            must_be_unresolved: _,
+            times_resolved: _,
         } = self;
         promise.mark_values(queues);
     }
@@ -394,9 +432,308 @@ impl HeapMarkAndSweep for PromiseCapability<'static> {
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         let Self {
             promise,
-            must_be_unresolved: _,
+            times_resolved: _,
         } = self;
         promise.sweep_values(compactions);
+    }
+}
+
+/// Whether a constructor is the current realm's %Promise%. Calling that with an
+/// executor function of ours runs no script and makes an ordinary promise.
+pub(crate) fn is_intrinsic_promise_constructor(agent: &Agent, c: Object) -> bool {
+    c == Object::from(agent.current_realm_record().intrinsics().promise())
+}
+
+/// The general form of a promise capability: any object that is usable as a
+/// promise, together with the two functions that its constructor gave us to
+/// resolve or reject it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PromiseCapabilityRecord<'a> {
+    /// \[\[Promise\]\]
+    pub(crate) promise: Object<'a>,
+    /// \[\[Resolve\]\]
+    pub(crate) resolve: Function<'a>,
+    /// \[\[Reject\]\]
+    pub(crate) reject: Function<'a>,
+}
+bindable_handle!(PromiseCapabilityRecord);
+
+/// A [`PromiseCapabilityRecord`] that stays alive while script runs.
+pub(crate) struct ScopedPromiseCapabilityRecord<'scope> {
+    pub(crate) promise: Scoped<'scope, Object<'static>>,
+    pub(crate) resolve: Scoped<'scope, Function<'static>>,
+    pub(crate) reject: Scoped<'scope, Function<'static>>,
+}
+
+impl ScopedPromiseCapabilityRecord<'_> {
+    pub(crate) fn get<'a>(
+        &self,
+        agent: &Agent,
+        gc: NoGcScope<'a, '_>,
+    ) -> PromiseCapabilityRecord<'a> {
+        PromiseCapabilityRecord {
+            promise: self.promise.get(agent).bind(gc),
+            resolve: self.resolve.get(agent).bind(gc),
+            reject: self.reject.get(agent).bind(gc),
+        }
+    }
+}
+
+impl<'a> PromiseCapabilityRecord<'a> {
+    /// ### [27.2.1.5 NewPromiseCapability ( C )](https://tc39.es/ecma262/#sec-newpromisecapability)
+    ///
+    /// The abstract operation NewPromiseCapability takes argument C (an
+    /// ECMAScript language value) and returns either a normal completion
+    /// containing a PromiseCapability Record or a throw completion. It attempts
+    /// to use C as a constructor in the fashion of the built-in Promise
+    /// constructor to create a promise and extract its resolve and reject
+    /// functions.
+    pub(crate) fn new(agent: &mut Agent, c: Value, mut gc: GcScope<'a, '_>) -> JsResult<'a, Self> {
+        // 1. If IsConstructor(C) is false, throw a TypeError exception.
+        let Some(c) = is_constructor(agent, c.bind(gc.nogc())) else {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Promise constructor is not a constructor",
+                gc.into_nogc(),
+            ));
+        };
+        // 2. NOTE: C is assumed to be a constructor function that supports the
+        //    parameter conventions of the Promise constructor.
+        if is_intrinsic_promise_constructor(agent, c.into()) {
+            let gc = gc.into_nogc();
+            let promise_capability = PromiseCapability::new(agent, gc);
+            let (resolve, reject) = promise_capability.create_resolving_functions(agent, gc);
+            return Ok(Self {
+                promise: promise_capability.promise.into(),
+                resolve: resolve.into(),
+                reject: reject.into(),
+            });
+        }
+        // 3. Let resolvingFunctions be the Record {
+        //    [[Resolve]]: undefined, [[Reject]]: undefined }.
+        let resolving_functions =
+            Array::from_slice(agent, &[Value::Undefined, Value::Undefined], gc.nogc());
+        // 4. Let executorClosure be a new Abstract Closure with parameters
+        //    (resolve, reject) that captures resolvingFunctions and performs
+        //    the following steps when called: ...
+        // 5. Let executor be CreateBuiltinFunction(executorClosure, 2, "", « »).
+        let executor = create_builtin_function_with_captures(
+            agent,
+            Behaviour::Regular(promise_capability_executor),
+            BuiltinFunctionArgs::new(2, ""),
+            &[resolving_functions.unbind().into()],
+            gc.nogc(),
+        );
+        let scoped_resolving_functions = resolving_functions.scope(agent, gc.nogc());
+        // 6. Let promise be ? Construct(C, « executor »).
+        let promise = construct(
+            agent,
+            c.unbind(),
+            Some(ArgumentsList::from_mut_value(&mut executor.unbind().into())),
+            None,
+            gc.reborrow(),
+        )
+        .unbind()?;
+        let gc = gc.into_nogc();
+        let promise = promise.bind(gc);
+        // SAFETY: not shared.
+        let resolving_functions = unsafe { scoped_resolving_functions.take(agent) }.bind(gc);
+        let [Some(resolve), Some(reject)] = *resolving_functions.as_slice(agent) else {
+            unreachable!()
+        };
+        // 7. If IsCallable(resolvingFunctions.[[Resolve]]) is false, throw a
+        //    TypeError exception.
+        // 8. If IsCallable(resolvingFunctions.[[Reject]]) is false, throw a
+        //    TypeError exception.
+        let (Some(resolve), Some(reject)) = (
+            is_callable(agent, resolve, gc),
+            is_callable(agent, reject, gc),
+        ) else {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Promise constructor did not call its executor with two functions",
+                gc,
+            ));
+        };
+        // 9. Return the PromiseCapability Record {
+        //    [[Promise]]: promise, [[Resolve]]: resolvingFunctions.[[Resolve]],
+        //    [[Reject]]: resolvingFunctions.[[Reject]] }.
+        Ok(Self {
+            promise,
+            resolve,
+            reject,
+        })
+    }
+
+    pub(crate) fn scope<'scope>(
+        self,
+        agent: &mut Agent,
+        gc: NoGcScope<'_, 'scope>,
+    ) -> ScopedPromiseCapabilityRecord<'scope> {
+        ScopedPromiseCapabilityRecord {
+            promise: self.promise.scope(agent, gc),
+            resolve: self.resolve.scope(agent, gc),
+            reject: self.reject.scope(agent, gc),
+        }
+    }
+}
+
+/// The steps of the executor function of [`PromiseCapabilityRecord::new`].
+fn promise_capability_executor<'gc>(
+    agent: &mut Agent,
+    _this_value: Value,
+    arguments: ArgumentsList,
+    gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, Value<'gc>> {
+    let gc = gc.into_nogc();
+    let resolve = arguments.get(0).bind(gc);
+    let reject = arguments.get(1).bind(gc);
+    let Some(Value::Array(resolving_functions)) = active_builtin_capture(agent, 0, gc) else {
+        unreachable!()
+    };
+    let resolving_functions = resolving_functions.as_mut_slice(agent);
+    // a. If resolvingFunctions.[[Resolve]] is not undefined, throw a TypeError
+    //    exception.
+    // b. If resolvingFunctions.[[Reject]] is not undefined, throw a TypeError
+    //    exception.
+    if resolving_functions
+        .iter()
+        .any(|function| *function != Some(Value::Undefined))
+    {
+        return Err(agent.throw_exception_with_static_message(
+            ExceptionType::TypeError,
+            "Promise executor has already been called",
+            gc,
+        ));
+    }
+    // c. Set resolvingFunctions.[[Resolve]] to resolve.
+    // d. Set resolvingFunctions.[[Reject]] to reject.
+    resolving_functions.copy_from_slice(&[Some(resolve.unbind()), Some(reject.unbind())]);
+    // e. Return NormalCompletion(undefined).
+    Ok(Value::Undefined)
+}
+
+impl HeapMarkAndSweep for PromiseCapabilityRecord<'static> {
+    fn mark_values(&self, queues: &mut WorkQueues) {
+        let Self {
+            promise,
+            resolve,
+            reject,
+        } = self;
+        promise.mark_values(queues);
+        resolve.mark_values(queues);
+        reject.mark_values(queues);
+    }
+
+    fn sweep_values(&mut self, compactions: &CompactionLists) {
+        let Self {
+            promise,
+            resolve,
+            reject,
+        } = self;
+        promise.sweep_values(compactions);
+        resolve.sweep_values(compactions);
+        reject.sweep_values(compactions);
+    }
+}
+
+/// The capability that a promise reaction settles with the result of its
+/// handler.
+#[derive(Debug, Clone)]
+pub(crate) enum ResultCapability<'a> {
+    /// The promise comes from %Promise%, and script has not seen its resolving
+    /// functions.
+    Promise(PromiseCapability<'a>),
+    /// Any other constructor made it.
+    Constructed(Box<PromiseCapabilityRecord<'a>>),
+}
+bindable_handle!(ResultCapability);
+
+impl<'a> From<PromiseCapability<'a>> for ResultCapability<'a> {
+    fn from(value: PromiseCapability<'a>) -> Self {
+        Self::Promise(value)
+    }
+}
+
+impl<'a> ResultCapability<'a> {
+    /// ### [27.2.1.5 NewPromiseCapability ( C )](https://tc39.es/ecma262/#sec-newpromisecapability)
+    pub(crate) fn new(agent: &mut Agent, c: Function, gc: GcScope<'a, '_>) -> JsResult<'a, Self> {
+        if is_intrinsic_promise_constructor(agent, c.into()) {
+            Ok(PromiseCapability::new(agent, gc.into_nogc()).into())
+        } else {
+            PromiseCapabilityRecord::new(agent, c.into(), gc)
+                .map(|capability| Self::Constructed(Box::new(capability)))
+        }
+    }
+
+    /// \[\[Promise\]\]
+    pub(crate) fn promise(&self) -> Object<'a> {
+        match self {
+            Self::Promise(capability) => capability.promise.into(),
+            Self::Constructed(capability) => capability.promise,
+        }
+    }
+
+    /// ? Call(promiseCapability.\[\[Resolve\]\], undefined, « resolution »).
+    pub(crate) fn resolve<'gc>(
+        self,
+        agent: &mut Agent,
+        resolution: Value,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, ()> {
+        match self {
+            Self::Promise(capability) => {
+                capability.resolve(agent, resolution, gc);
+                Ok(())
+            }
+            Self::Constructed(capability) => call_function(
+                agent,
+                capability.resolve,
+                Value::Undefined,
+                Some(ArgumentsList::from_mut_value(&mut resolution.unbind())),
+                gc,
+            )
+            .map(|_| ()),
+        }
+    }
+
+    /// ? Call(promiseCapability.\[\[Reject\]\], undefined, « reason »).
+    pub(crate) fn reject<'gc>(
+        self,
+        agent: &mut Agent,
+        reason: Value,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, ()> {
+        match self {
+            Self::Promise(capability) => {
+                capability.reject(agent, reason, gc.into_nogc());
+                Ok(())
+            }
+            Self::Constructed(capability) => call_function(
+                agent,
+                capability.reject,
+                Value::Undefined,
+                Some(ArgumentsList::from_mut_value(&mut reason.unbind())),
+                gc,
+            )
+            .map(|_| ()),
+        }
+    }
+}
+
+impl HeapMarkAndSweep for ResultCapability<'static> {
+    fn mark_values(&self, queues: &mut WorkQueues) {
+        match self {
+            Self::Promise(capability) => capability.mark_values(queues),
+            Self::Constructed(capability) => capability.mark_values(queues),
+        }
+    }
+
+    fn sweep_values(&mut self, compactions: &CompactionLists) {
+        match self {
+            Self::Promise(capability) => capability.sweep_values(compactions),
+            Self::Constructed(capability) => capability.sweep_values(compactions),
+        }
     }
 }
 

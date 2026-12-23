@@ -4,10 +4,11 @@
 
 use crate::{
     ecmascript::{
-        Agent, ArgumentsList, FunctionInternalProperties, JsResult, OrdinaryObject,
-        PromiseCapability, PromiseReactionType, String, Value, function_handle,
+        Agent, ArgumentsList, ExecutionContext, FunctionInternalProperties, JsResult,
+        OrdinaryObject, PromiseCapability, PromiseReactionType, Realm, String, Value,
+        function_handle,
     },
-    engine::{Bindable, GcScope, bindable_handle},
+    engine::{Bindable, GcScope, NoGcScope, bindable_handle},
     heap::{
         ArenaAccess, ArenaAccessMut, BaseIndex, CompactionLists, CreateHeapData, Heap,
         HeapMarkAndSweep, HeapSweepWeakReference, WorkQueues, arena_vec_access,
@@ -16,40 +17,33 @@ use crate::{
 
 use super::promise_group_record::PromiseGroup;
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum PromiseResolvingFunctionType {
-    Resolve,
-    Reject,
+#[derive(Debug, Clone)]
+pub(crate) enum PromiseResolvingFunctionType<'a> {
+    /// ### [27.2.1.3.2 Promise Resolve Functions](https://tc39.es/ecma262/#sec-promise-resolve-functions)
+    Resolve(PromiseCapability<'a>),
+    /// ### [27.2.1.3.1 Promise Reject Functions](https://tc39.es/ecma262/#sec-promise-reject-functions)
+    Reject(PromiseCapability<'a>),
+    /// A resolve or reject **element** function of Promise.all,
+    /// Promise.allSettled or Promise.any.
+    Element {
+        promise_group: PromiseGroup<'a>,
+        /// \[\[Index\]\]
+        index: u32,
+        reaction_type: PromiseReactionType,
+    },
 }
+bindable_handle!(PromiseResolvingFunctionType);
 
-/// The state of a Promise.all/allSettled/any resolve/reject **element** function
-/// (spec "Promise.all Resolve Element Functions" etc.). Unlike a plain resolving
-/// function it does not target a capability directly; when called it drives the shared
-/// [`PromiseGroup`] via [`PromiseGroup::settle`] for its `index`, guarded by
-/// `already_called` (\[\[AlreadyCalled\]\]) against a second call.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PromiseGroupElement<'a> {
-    pub(crate) promise_group: PromiseGroup<'a>,
-    pub(crate) index: u32,
-    pub(crate) reaction_type: PromiseReactionType,
-    pub(crate) already_called: bool,
-}
-
-/// ### [27.2.1.3.1 Promise Reject Functions](https://tc39.es/ecma262/#sec-promise-reject-functions)
+/// A promise resolving function is an anonymous built-in function that settles
+/// a promise, or one element of a promise combinator.
 ///
-/// A promise reject function is an anonymous built-in function that has
-/// \[\[Promise\]\] and \[\[AlreadyResolved\]\] internal slots.
-///
-/// The "length" property of a promise reject function is 1𝔽.
+/// The "length" property of a promise resolving function is 1𝔽.
 #[derive(Debug, Clone)]
 pub(crate) struct PromiseResolvingFunctionHeapData<'a> {
-    pub(crate) object_index: Option<OrdinaryObject<'a>>,
-    pub(crate) promise_capability: PromiseCapability<'a>,
-    pub(crate) resolve_type: PromiseResolvingFunctionType,
-    /// `Some` for a Promise combinator resolve/reject **element** function (all /
-    /// allSettled / any); `None` for a plain resolve/reject function, which targets
-    /// `promise_capability` instead.
-    pub(crate) group_element: Option<PromiseGroupElement<'a>>,
+    object_index: Option<OrdinaryObject<'a>>,
+    /// \[\[Realm\]\]
+    realm: Realm<'a>,
+    resolve_type: PromiseResolvingFunctionType<'a>,
 }
 
 /// Special built-in functions created to resolve or reject native [`Promise`]
@@ -64,7 +58,25 @@ pub struct BuiltinPromiseResolvingFunction<'a>(
 function_handle!(BuiltinPromiseResolvingFunction);
 arena_vec_access!(BuiltinPromiseResolvingFunction, 'a, PromiseResolvingFunctionHeapData, promise_resolving_functions);
 
-impl BuiltinPromiseResolvingFunction<'_> {}
+impl<'a> BuiltinPromiseResolvingFunction<'a> {
+    pub(crate) fn new(
+        agent: &mut Agent,
+        resolve_type: PromiseResolvingFunctionType<'a>,
+        gc: NoGcScope<'a, '_>,
+    ) -> Self {
+        let realm = agent.current_realm(gc);
+        agent.heap.create(PromiseResolvingFunctionHeapData {
+            object_index: None,
+            realm,
+            resolve_type,
+        })
+    }
+
+    /// Get the function's \[\[Realm\]\].
+    pub(crate) fn realm(self, agent: &Agent) -> Realm<'a> {
+        self.get(agent).realm
+    }
+}
 
 impl<'a> FunctionInternalProperties<'a> for BuiltinPromiseResolvingFunction<'a> {
     fn get_name(self, _: &Agent) -> &String<'a> {
@@ -101,37 +113,40 @@ impl<'a> FunctionInternalProperties<'a> for BuiltinPromiseResolvingFunction<'a> 
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         agent.check_call_depth(gc.nogc()).unbind()?;
-        let arguments_list = arguments_list.get(0).bind(gc.nogc());
-        // Combinator resolve/reject element function: drive the shared PromiseGroup,
-        // guarded by [[AlreadyCalled]] so a value that settles twice counts once.
-        if let Some(element) = self.get(agent).group_element {
-            if element.already_called {
-                return Ok(Value::Undefined);
+        let f = self.bind(gc.nogc());
+        let value = arguments_list.get(0).bind(gc.nogc());
+        let PromiseResolvingFunctionHeapData {
+            object_index: _,
+            realm,
+            resolve_type,
+        } = f.get(agent).clone();
+        agent.push_execution_context(ExecutionContext {
+            ecmascript_code: None,
+            function: Some(f.unbind().into()),
+            realm: realm.unbind(),
+            script_or_module: None,
+        });
+        let result = match resolve_type {
+            PromiseResolvingFunctionType::Resolve(promise_capability) => {
+                promise_capability
+                    .unbind()
+                    .resolve(agent, value.unbind(), gc);
+                Ok(Value::Undefined)
             }
-            self.get_mut(agent)
-                .group_element
-                .as_mut()
-                .expect("group_element present")
-                .already_called = true;
-            element.promise_group.settle(
-                agent,
-                element.reaction_type,
-                element.index,
-                arguments_list.unbind(),
-                gc,
-            );
-            return Ok(Value::Undefined);
-        }
-        let promise_capability = self.get(agent).promise_capability.clone();
-        match self.get(agent).resolve_type {
-            PromiseResolvingFunctionType::Resolve => {
-                promise_capability.resolve(agent, arguments_list.unbind(), gc)
+            PromiseResolvingFunctionType::Reject(promise_capability) => {
+                promise_capability.reject(agent, value, gc.nogc());
+                Ok(Value::Undefined)
             }
-            PromiseResolvingFunctionType::Reject => {
-                promise_capability.reject(agent, arguments_list, gc.nogc())
-            }
+            PromiseResolvingFunctionType::Element {
+                promise_group,
+                index,
+                reaction_type,
+            } => promise_group
+                .unbind()
+                .settle(agent, reaction_type, index, value.unbind(), gc),
         };
-        Ok(Value::Undefined)
+        agent.pop_execution_context();
+        result
     }
 }
 
@@ -177,28 +192,50 @@ impl HeapMarkAndSweep for PromiseResolvingFunctionHeapData<'static> {
     fn mark_values(&self, queues: &mut WorkQueues) {
         let Self {
             object_index,
-            promise_capability,
-            resolve_type: _,
-            group_element,
+            realm,
+            resolve_type,
         } = self;
         object_index.mark_values(queues);
-        promise_capability.mark_values(queues);
-        if let Some(element) = group_element {
-            element.promise_group.mark_values(queues);
-        }
+        realm.mark_values(queues);
+        resolve_type.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         let Self {
             object_index,
-            promise_capability,
-            resolve_type: _,
-            group_element,
+            realm,
+            resolve_type,
         } = self;
         object_index.sweep_values(compactions);
-        promise_capability.sweep_values(compactions);
-        if let Some(element) = group_element {
-            element.promise_group.sweep_values(compactions);
+        realm.sweep_values(compactions);
+        resolve_type.sweep_values(compactions);
+    }
+}
+
+impl HeapMarkAndSweep for PromiseResolvingFunctionType<'static> {
+    fn mark_values(&self, queues: &mut WorkQueues) {
+        match self {
+            Self::Resolve(promise_capability) | Self::Reject(promise_capability) => {
+                promise_capability.mark_values(queues)
+            }
+            Self::Element {
+                promise_group,
+                index: _,
+                reaction_type: _,
+            } => promise_group.mark_values(queues),
+        }
+    }
+
+    fn sweep_values(&mut self, compactions: &CompactionLists) {
+        match self {
+            Self::Resolve(promise_capability) | Self::Reject(promise_capability) => {
+                promise_capability.sweep_values(compactions)
+            }
+            Self::Element {
+                promise_group,
+                index: _,
+                reaction_type: _,
+            } => promise_group.sweep_values(compactions),
         }
     }
 }

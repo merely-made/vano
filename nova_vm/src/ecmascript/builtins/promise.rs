@@ -44,10 +44,6 @@ use crate::{
 /// resolved. An unresolved promise is always in the pending state. A resolved
 /// promise may be pending, fulfilled or rejected.
 ///
-/// ## Support status
-///
-/// `Promise` in Nova does not currently support subclassing.
-///
 /// [Job]: crate::ecmascript::Job
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
@@ -108,12 +104,15 @@ impl<'a> Promise<'a> {
 
     pub(crate) fn set_already_resolved(self, agent: &mut Agent) {
         match &mut self.get_mut(agent).promise_state {
-            PromiseState::Pending { is_resolved, .. } => *is_resolved = true,
+            PromiseState::Pending { times_resolved, .. } => *times_resolved += 1,
             _ => unreachable!(),
         };
     }
 
     /// ### [27.2.4.7.1 PromiseResolve ( C, x )](https://tc39.es/ecma262/#sec-promise-resolve)
+    ///
+    /// NOTE: This is the operation for the current realm's %Promise%. The one
+    /// for any constructor is `promise_resolve`.
     pub(crate) fn resolve(
         agent: &mut Agent,
         x: Value,

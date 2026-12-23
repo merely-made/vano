@@ -53,10 +53,8 @@ pub(crate) fn evaluate_import_call<'gc>(
         // SAFETY: not shared.
         options = scoped_options.map(|o| unsafe { o.take(agent) }.bind(gc.nogc()));
         // 9. IfAbruptRejectPromise(specifierString, promiseCapability).
-        let promise_capability = PromiseCapability {
-            promise: scoped_promise.get(agent).bind(gc.nogc()),
-            must_be_unresolved: true,
-        };
+        let promise_capability =
+            PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
         if_abrupt_reject_promise_m!(agent, specifier, promise_capability, gc)
     };
     // 10. Let attributes be a new empty List.
@@ -84,10 +82,8 @@ pub(crate) fn evaluate_import_call<'gc>(
         .unbind()
         .bind(gc.nogc());
 
-        let promise_capability = PromiseCapability {
-            promise: scoped_promise.get(agent).bind(gc.nogc()),
-            must_be_unresolved: true,
-        };
+        let promise_capability =
+            PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
         // c. IfAbruptRejectPromise(attributesObj, promiseCapability).
         let attributes_obj =
             if_abrupt_reject_promise_m!(agent, attributes_obj, promise_capability, gc);
@@ -115,10 +111,7 @@ pub(crate) fn evaluate_import_call<'gc>(
             let entries = entries.bind(gc);
 
             let promise = unsafe { scoped_promise.take(agent) }.bind(gc);
-            let promise_capability = PromiseCapability {
-                promise,
-                must_be_unresolved: true,
-            };
+            let promise_capability = PromiseCapability::from_promise(promise, true);
             // iii. IfAbruptRejectPromise(entries, promiseCapability).
             // 1. Assert: value is a Completion Record.
             let entries = match entries {
@@ -220,11 +213,11 @@ fn reject_import_not_object_or_undefined<'gc>(
     gc: NoGcScope<'gc, '_>,
 ) -> Promise<'gc> {
     let value = value.bind(gc);
-    let promise_capability = PromiseCapability {
+    let promise_capability = PromiseCapability::from_promise(
         // SAFETY: not shared.
-        promise: unsafe { scoped_promise.take(agent) }.bind(gc),
-        must_be_unresolved: true,
-    };
+        unsafe { scoped_promise.take(agent) }.bind(gc),
+        true,
+    );
     // i. Perform ! Call(promiseCapability.[[Reject]], undefined, « a newly created TypeError object »).
     let message = format!(
         "import: expected object or undefined, got {}",
@@ -323,7 +316,7 @@ pub(super) fn continue_dynamic_import<'a>(
                         module_source,
                         PromiseReactionHandler::Empty,
                         PromiseReactionHandler::Empty,
-                        Some(promise_capability),
+                        Some(promise_capability.into()),
                         gc,
                     );
                 }

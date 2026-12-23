@@ -4,9 +4,11 @@
 
 use crate::{
     ecmascript::{
-        Agent, Array, BUILTIN_STRING_MEMORY, ErrorHeapData, ErrorStack, ExceptionType,
-        OrdinaryObject, Promise, PromiseCapability, PromiseReactionType, PropertyDescriptor, Value,
-        try_define_property_or_throw, unwrap_try,
+        Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, BuiltinPromiseResolvingFunction,
+        ErrorHeapData, ErrorStack, ExceptionType, JsResult, OrdinaryObject,
+        PromiseCapabilityRecord, PromiseReactionType, PromiseResolvingFunctionType,
+        PropertyDescriptor, Value, array_create, call_function, try_define_property_or_throw,
+        unwrap_try,
     },
     engine::{Bindable, GcScope, NoGcScope, bindable_handle},
     heap::{
@@ -15,19 +17,34 @@ use crate::{
     },
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromiseGroupType {
     All,
     AllSettled,
     Any,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// What the resolve and reject element functions of one call of Promise.all,
+/// Promise.allSettled or Promise.any share.
+#[derive(Debug, Clone)]
 pub(crate) struct PromiseGroupRecord<'a> {
-    pub(crate) promise_group_type: PromiseGroupType,
-    pub(crate) remaining_elements_count: u32,
-    pub(crate) result_array: Array<'a>,
-    pub(crate) promise: Promise<'a>,
+    promise_group_type: PromiseGroupType,
+    /// \[\[RemainingElements\]\]
+    ///
+    /// This starts at 1 instead of 0, so that the group cannot finish before
+    /// the end of the iteration.
+    remaining_elements_count: u32,
+    /// \[\[Values\]\] or \[\[Errors\]\]
+    ///
+    /// Script gets to see this array when the group is finished.
+    values: Array<'a>,
+    /// \[\[AlreadyCalled\]\], for each element.
+    ///
+    /// The two functions that Promise.allSettled makes for an element share
+    /// their record. The others only make one function for each element.
+    already_called: Vec<bool>,
+    /// \[\[Capability\]\]
+    capability: PromiseCapabilityRecord<'a>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,202 +53,217 @@ pub(crate) struct PromiseGroup<'a>(BaseIndex<'a, PromiseGroupRecord<'static>>);
 index_handle!(PromiseGroup);
 arena_vec_access!(PromiseGroup, 'a, PromiseGroupRecord, promise_group_records);
 
-impl<'a> PromiseGroupRecord<'a> {
-    fn take_result_and_promise(&mut self) -> (Array<'a>, Option<Promise<'a>>) {
-        self.remaining_elements_count = self.remaining_elements_count.saturating_sub(1);
+impl<'a> PromiseGroup<'a> {
+    pub(crate) fn new(
+        agent: &mut Agent,
+        promise_group_type: PromiseGroupType,
+        capability: PromiseCapabilityRecord<'a>,
+        gc: NoGcScope<'a, '_>,
+    ) -> JsResult<'a, Self> {
+        let values = array_create(agent, 0, 0, None, gc)?;
+        Ok(agent.heap.create(PromiseGroupRecord {
+            promise_group_type,
+            remaining_elements_count: 1,
+            values,
+            already_called: vec![],
+            capability,
+        }))
+    }
 
-        if self.remaining_elements_count > 0 {
-            (self.result_array, None)
-        } else {
-            (self.result_array, Some(self.promise))
+    /// Append undefined to \[\[Values\]\] and return its index.
+    pub(crate) fn append_element<'gc>(
+        self,
+        agent: &mut Agent,
+        gc: NoGcScope<'gc, '_>,
+    ) -> JsResult<'gc, u32> {
+        let values = self.get(agent).values;
+        if let Err(err) = values.reserve(agent, 1) {
+            return Err(agent.throw_allocation_exception(err, gc));
+        }
+        let index = values.len(agent);
+        // SAFETY: reserve did not fail.
+        unsafe { values.set_len(agent, index + 1) };
+        self.get_mut(agent).already_called.push(false);
+        Ok(index)
+    }
+
+    /// Make the functions that the "then" method of an element gets, and count
+    /// that element as one that the group waits for.
+    pub(crate) fn create_element_functions(
+        self,
+        agent: &mut Agent,
+        index: u32,
+        gc: NoGcScope<'a, '_>,
+    ) -> (Value<'a>, Value<'a>) {
+        let record = self.get_mut(agent);
+        record.remaining_elements_count += 1;
+        let promise_group_type = record.promise_group_type;
+        let PromiseCapabilityRecord {
+            promise: _,
+            resolve,
+            reject,
+        } = record.capability;
+        let mut create = |reaction_type| {
+            BuiltinPromiseResolvingFunction::new(
+                agent,
+                PromiseResolvingFunctionType::Element {
+                    promise_group: self,
+                    index,
+                    reaction_type,
+                },
+                gc,
+            )
+            .into()
+        };
+        match promise_group_type {
+            PromiseGroupType::All => (create(PromiseReactionType::Fulfill), reject.into()),
+            PromiseGroupType::AllSettled => (
+                create(PromiseReactionType::Fulfill),
+                create(PromiseReactionType::Reject),
+            ),
+            PromiseGroupType::Any => (resolve.into(), create(PromiseReactionType::Reject)),
         }
     }
-}
 
-impl<'a> PromiseGroup<'a> {
-    pub(crate) fn settle(
+    /// The steps of a resolve or reject element function.
+    pub(crate) fn settle<'gc>(
         self,
         agent: &mut Agent,
         reaction_type: PromiseReactionType,
         index: u32,
-        value: Value<'a>,
-        mut gc: GcScope<'a, '_>,
-    ) {
+        value: Value,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let group = self.bind(gc.nogc());
         let value = value.bind(gc.nogc());
-        let record = group.get(agent);
-
-        match record.promise_group_type {
-            PromiseGroupType::All => match reaction_type {
-                PromiseReactionType::Fulfill => {
-                    group
-                        .unbind()
-                        .fulfill(agent, index, value.unbind(), gc.reborrow());
-                }
-                PromiseReactionType::Reject => {
-                    group
-                        .unbind()
-                        .immediately_reject(agent, value.unbind(), gc.nogc());
-                }
-            },
-            PromiseGroupType::AllSettled => {
-                let obj = PromiseGroup::to_all_settled_obj(agent, reaction_type, value, gc.nogc());
-                group
-                    .unbind()
-                    .fulfill(agent, index, obj.unbind(), gc.reborrow());
-            }
-            PromiseGroupType::Any => match reaction_type {
-                PromiseReactionType::Fulfill => {
-                    group
-                        .unbind()
-                        .immediately_resolve(agent, value.unbind(), gc.reborrow());
-                }
-                PromiseReactionType::Reject => {
-                    group
-                        .unbind()
-                        .reject(agent, index, value.unbind(), gc.into_nogc());
-                }
-            },
+        let index = index as usize;
+        let record = group.get_mut(agent);
+        // 1. Let F be the active function object.
+        // 2. If F.[[AlreadyCalled]] is true, return undefined.
+        // 3. Set F.[[AlreadyCalled]] to true.
+        if core::mem::replace(&mut record.already_called[index], true) {
+            return Ok(Value::Undefined);
         }
+        let values = record.values;
+        let value = if record.promise_group_type == PromiseGroupType::AllSettled {
+            create_settled_object(agent, reaction_type, value, gc.nogc())
+        } else {
+            value
+        };
+        // Set values[thisIndex] to value.
+        values.as_mut_slice(agent)[index] = Some(value.unbind());
+        group.unbind().finish_element(agent, gc)
     }
 
-    fn fulfill(self, agent: &mut Agent, index: u32, value: Value<'a>, mut gc: GcScope<'a, '_>) {
-        let group = self.bind(gc.nogc());
-        let value = value.bind(gc.nogc());
-
-        let promise_group_record = group.get_mut(agent);
-        let (result_array, promise_to_resolve) = promise_group_record.take_result_and_promise();
-
-        let elements = result_array.as_mut_slice(agent);
-        elements[index as usize] = Some(value.unbind());
-
-        if let Some(promise_to_resolve) = promise_to_resolve {
-            group.pop_empty_records(agent);
-
-            let capability = PromiseCapability::from_promise(promise_to_resolve, true);
-            capability
-                .unbind()
-                .resolve(agent, result_array.unbind().into(), gc.reborrow());
-        }
-    }
-
-    fn reject(self, agent: &mut Agent, index: u32, error: Value<'a>, gc: NoGcScope<'a, '_>) {
-        let promise_group = self.bind(gc);
-        let error = error.bind(gc);
-
-        let promise_group_record = promise_group.get_mut(agent);
-        let (result_array, promise_to_resolve) = promise_group_record.take_result_and_promise();
-
-        let elements = result_array.as_mut_slice(agent);
-        elements[index as usize] = Some(error.unbind());
-
-        if let Some(promise_to_resolve) = promise_to_resolve {
-            promise_group.pop_empty_records(agent);
-
-            let aggregate_error = agent
-                .heap
-                .create(ErrorHeapData::new(
-                    ExceptionType::AggregateError,
-                    None,
-                    None,
-                    ErrorStack::capture(agent),
-                ))
-                .bind(gc);
-
-            let capability = PromiseCapability::from_promise(promise_to_resolve, true);
-            unwrap_try(try_define_property_or_throw(
-                agent,
-                aggregate_error,
-                BUILTIN_STRING_MEMORY.errors.into(),
-                PropertyDescriptor {
-                    value: Some(result_array.unbind().into()),
-                    writable: Some(true),
-                    get: None,
-                    set: None,
-                    enumerable: Some(true),
-                    configurable: Some(true),
-                },
-                None,
-                gc,
-            ));
-
-            capability.reject(agent, aggregate_error.into(), gc);
-        }
-    }
-
-    fn immediately_resolve(self, agent: &mut Agent, value: Value<'a>, gc: GcScope<'a, '_>) {
-        let value = value.bind(gc.nogc());
-        let promise_group = self.bind(gc.nogc());
-        let data = promise_group.get_mut(agent);
-
-        let capability = PromiseCapability::from_promise(data.promise, true);
-
-        promise_group.pop_empty_records(agent);
-        capability.unbind().resolve(agent, value.unbind(), gc);
-    }
-
-    fn immediately_reject(self, agent: &mut Agent, value: Value<'a>, gc: NoGcScope<'a, '_>) {
-        let value = value.bind(gc);
-        let promise_group = self.bind(gc);
-        let data = promise_group.get_mut(agent);
-
-        let capability = PromiseCapability::from_promise(data.promise, true);
-
-        promise_group.pop_empty_records(agent);
-        capability.reject(agent, value.unbind(), gc);
-    }
-
-    fn to_all_settled_obj(
+    /// Count one element less that the group waits for. After the last one, the
+    /// promise of the group gets its result.
+    pub(crate) fn finish_element<'gc>(
+        self,
         agent: &mut Agent,
-        reaction_type: PromiseReactionType,
-        value: Value<'a>,
-        gc: NoGcScope<'a, '_>,
-    ) -> Value<'a> {
-        let value = value.bind(gc);
-
-        let entries = vec![
-            ObjectEntry::new_data_entry(
-                BUILTIN_STRING_MEMORY.status.into(),
-                match reaction_type {
-                    PromiseReactionType::Fulfill => BUILTIN_STRING_MEMORY.fulfilled.into(),
-                    PromiseReactionType::Reject => BUILTIN_STRING_MEMORY.rejected.into(),
-                },
-            ),
-            ObjectEntry::new_data_entry(
-                match reaction_type {
-                    PromiseReactionType::Fulfill => BUILTIN_STRING_MEMORY.value.into(),
-                    PromiseReactionType::Reject => BUILTIN_STRING_MEMORY.reason.into(),
-                },
-                value.unbind(),
-            ),
-        ];
-
-        let obj = OrdinaryObject::create_object(
-            agent,
-            Some(
-                agent
-                    .current_realm_record()
-                    .intrinsics()
-                    .object_prototype()
-                    .into(),
-            ),
-            &entries,
-        )
-        .expect("Should perform GC here")
-        .bind(gc);
-
-        obj.unbind().into()
-    }
-
-    fn pop_empty_records(self, agent: &mut Agent) {
-        while let Some(last) = agent.heap.promise_group_records.last() {
-            if last.remaining_elements_count == 0 {
-                agent.heap.promise_group_records.pop();
-            } else {
-                break;
-            }
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let group = self.bind(gc.nogc());
+        let record = group.get_mut(agent);
+        // Set remainingElementsCount.[[Value]] to
+        // remainingElementsCount.[[Value]] - 1.
+        record.remaining_elements_count -= 1;
+        // If remainingElementsCount.[[Value]] = 0, then
+        if record.remaining_elements_count > 0 {
+            return Ok(Value::Undefined);
         }
+        let values = record.values;
+        let PromiseCapabilityRecord {
+            promise: _,
+            resolve,
+            reject,
+        } = record.capability;
+        let (function, result) = if record.promise_group_type == PromiseGroupType::Any {
+            // Return ? Call(resultCapability.[[Reject]], undefined, « error »).
+            (reject, create_aggregate_error(agent, values, gc.nogc()))
+        } else {
+            // Return ? Call(resultCapability.[[Resolve]], undefined, « valuesArray »).
+            (resolve, values.into())
+        };
+        call_function(
+            agent,
+            function.unbind(),
+            Value::Undefined,
+            Some(ArgumentsList::from_mut_value(&mut result.unbind())),
+            gc,
+        )
     }
+}
+
+/// Create the object that Promise.allSettled gives for one element.
+fn create_settled_object<'a>(
+    agent: &mut Agent,
+    reaction_type: PromiseReactionType,
+    value: Value<'a>,
+    gc: NoGcScope<'a, '_>,
+) -> Value<'a> {
+    let (status, key) = match reaction_type {
+        PromiseReactionType::Fulfill => {
+            (BUILTIN_STRING_MEMORY.fulfilled, BUILTIN_STRING_MEMORY.value)
+        }
+        PromiseReactionType::Reject => {
+            (BUILTIN_STRING_MEMORY.rejected, BUILTIN_STRING_MEMORY.reason)
+        }
+    };
+    // Let obj be OrdinaryObjectCreate(%Object.prototype%).
+    // Perform ! CreateDataPropertyOrThrow(obj, "status", status).
+    // Perform ! CreateDataPropertyOrThrow(obj, key, value).
+    OrdinaryObject::create_object(
+        agent,
+        Some(
+            agent
+                .current_realm_record()
+                .intrinsics()
+                .object_prototype()
+                .into(),
+        ),
+        &[
+            ObjectEntry::new_data_entry(BUILTIN_STRING_MEMORY.status.into(), status.into()),
+            ObjectEntry::new_data_entry(key.into(), value.unbind()),
+        ],
+    )
+    .expect("Should perform GC here")
+    .bind(gc)
+    .into()
+}
+
+/// Create the error that Promise.any gives when every element was rejected.
+fn create_aggregate_error<'a>(
+    agent: &mut Agent,
+    errors: Array<'a>,
+    gc: NoGcScope<'a, '_>,
+) -> Value<'a> {
+    // Let error be a newly created AggregateError object.
+    let error_data = ErrorHeapData::new(
+        ExceptionType::AggregateError,
+        None,
+        None,
+        ErrorStack::capture(agent),
+    );
+    let error = agent.heap.create(error_data).bind(gc);
+    // Perform ! DefinePropertyOrThrow(error, "errors", PropertyDescriptor {
+    // [[Configurable]]: true, [[Enumerable]]: false, [[Writable]]: true,
+    // [[Value]]: CreateArrayFromList(errors) }).
+    unwrap_try(try_define_property_or_throw(
+        agent,
+        error,
+        BUILTIN_STRING_MEMORY.errors.into(),
+        PropertyDescriptor {
+            value: Some(errors.unbind().into()),
+            writable: Some(true),
+            get: None,
+            set: None,
+            enumerable: Some(false),
+            configurable: Some(true),
+        },
+        None,
+        gc,
+    ));
+    error.into()
 }
 
 #[doc(hidden)]
@@ -253,22 +285,24 @@ impl HeapMarkAndSweep for PromiseGroupRecord<'static> {
         let Self {
             promise_group_type: _,
             remaining_elements_count: _,
-            result_array,
-            promise,
+            values,
+            already_called: _,
+            capability,
         } = self;
-        result_array.mark_values(queues);
-        promise.mark_values(queues);
+        values.mark_values(queues);
+        capability.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         let Self {
             promise_group_type: _,
             remaining_elements_count: _,
-            result_array,
-            promise,
+            values,
+            already_called: _,
+            capability,
         } = self;
-        result_array.sweep_values(compactions);
-        promise.sweep_values(compactions);
+        values.sweep_values(compactions);
+        capability.sweep_values(compactions);
     }
 }
 

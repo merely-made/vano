@@ -7,14 +7,13 @@
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, Function, InnerJob, Job, JsError, JsResult, Object, Promise,
-        PromiseCapability, PromiseReaction, PromiseReactionHandler, PromiseReactionType,
-        PromiseResolvingFunctionHeapData, PromiseResolvingFunctionType, Value,
+        PromiseCapability, PromiseReaction, PromiseReactionHandler, PromiseReactionType, Value,
         async_module_execution_fulfilled, async_module_execution_rejected, call_function,
         create_iter_result_object, get_function_realm, import_get_module_namespace,
         iterator_close_with_error, link_and_evaluate,
     },
     engine::{Bindable, GcScope, Global, NoGcScope, Scopable},
-    heap::{ArenaAccess, CreateHeapData},
+    heap::ArenaAccess,
 };
 
 #[derive(Debug)]
@@ -35,19 +34,10 @@ impl PromiseResolveThenableJob {
         // Note: We do not take the Promise from the Global yet. It must be taken
         // out later, lest we start leaking memory here.
         let promise = promise_to_resolve.get(agent, gc.nogc()).bind(gc.nogc());
-        let promise_capability = PromiseCapability::from_promise(promise, false);
-        let resolve_function = agent.heap.create(PromiseResolvingFunctionHeapData {
-            object_index: None,
-            promise_capability: promise_capability.clone(),
-            resolve_type: PromiseResolvingFunctionType::Resolve,
-            group_element: None,
-        });
-        let reject_function = agent.heap.create(PromiseResolvingFunctionHeapData {
-            object_index: None,
-            promise_capability: promise_capability.clone(),
-            resolve_type: PromiseResolvingFunctionType::Reject,
-            group_element: None,
-        });
+        let promise_capability = PromiseCapability::next_of_promise(agent, promise);
+        let (resolve_function, reject_function) =
+            promise_capability.create_resolving_functions(agent, gc.nogc());
+        let times_resolved = promise_capability.times_resolved;
 
         // b. Let thenCallResult be Completion(HostCallJobCallback(then, thenable, « resolvingFunctions.[[Resolve]], resolvingFunctions.[[Reject]] »)).
         // TODO: Add the HostCallJobCallback host hook. For now we're using its default
@@ -70,7 +60,10 @@ impl PromiseResolveThenableJob {
 
         // Note: Now we must take the Promise from the Global.
         let promise = promise_to_resolve.take(agent).bind(gc.nogc());
-        let promise_capability = PromiseCapability::from_promise(promise, false);
+        let promise_capability = PromiseCapability {
+            promise,
+            times_resolved,
+        };
 
         // c. If thenCallResult is an abrupt completion, then
         if let Err(err) = then_call_result {
@@ -252,7 +245,7 @@ impl PromiseReactionJob {
                         // b. Return unused.
                         (
                             Err(JsError::new(argument)),
-                            Some(PromiseCapability::from_promise(promise, true)),
+                            Some(PromiseCapability::from_promise(promise, true).into()),
                         )
                     }
                 }
@@ -271,7 +264,7 @@ impl PromiseReactionJob {
                     }
                     PromiseReactionType::Reject => (
                         Err(JsError::new(argument)),
-                        Some(PromiseCapability::from_promise(promise, true)),
+                        Some(PromiseCapability::from_promise(promise, true).into()),
                     ),
                 }
             }
@@ -294,7 +287,9 @@ impl PromiseReactionJob {
             // h. If handlerResult is an abrupt completion, then
             Err(err) => {
                 // i. Return ? Call(promiseCapability.[[Reject]], undefined, « handlerResult.[[Value]] »).
-                promise_capability.reject(agent, err.value(), gc.nogc())
+                promise_capability
+                    .unbind()
+                    .reject(agent, err.value().unbind(), gc)
             }
             // i. Else,
             Ok(value) => {
@@ -303,8 +298,7 @@ impl PromiseReactionJob {
                     .unbind()
                     .resolve(agent, value.unbind(), gc)
             }
-        };
-        Ok(())
+        }
     }
 }
 

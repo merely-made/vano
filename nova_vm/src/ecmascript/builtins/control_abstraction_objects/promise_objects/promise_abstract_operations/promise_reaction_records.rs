@@ -4,8 +4,8 @@
 
 use crate::{
     ecmascript::{
-        AbstractModule, Agent, AsyncGenerator, AwaitReaction, Function, Object, Promise,
-        PromiseCapability, Realm, SourceTextModule,
+        AbstractModule, Agent, AsyncGenerator, AwaitReaction, Function, Object, Promise, Realm,
+        ResultCapability, SourceTextModule,
     },
     engine::{Bindable, NoGcScope, bindable_handle},
     heap::{
@@ -120,7 +120,7 @@ pub(crate) struct PromiseReactionRecord<'a> {
     ///
     /// The capabilities of the promise for which this record provides a
     /// reaction handler.
-    pub(crate) capability: Option<PromiseCapability<'a>>,
+    pub(crate) capability: Option<ResultCapability<'a>>,
     /// \[\[Type\]\]
     pub(crate) reaction_type: PromiseReactionType,
     /// \[\[Handler\]\]

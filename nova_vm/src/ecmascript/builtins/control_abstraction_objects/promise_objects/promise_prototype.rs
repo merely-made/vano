@@ -2,14 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::ops::ControlFlow;
+
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin,
         BuiltinPromiseFinallyFunction, ExceptionType, JsResult, Object, Promise, PromiseCapability,
-        PromiseReactionHandler, PromiseReactionRecord, PromiseReactionType, PromiseReactions,
-        PromiseRejectionTrackerOperation, PromiseState, ProtoIntrinsics, Realm, String, Value,
-        builders::OrdinaryObjectBuilder, invoke, is_callable, is_constructor,
-        new_promise_reaction_job, species_constructor,
+        PromiseConstructor, PromiseReactionHandler, PromiseReactionRecord, PromiseReactionType,
+        PromiseReactions, PromiseRejectionTrackerOperation, PromiseState, ProtoIntrinsics, Realm,
+        ResultCapability, String, TryGetResult, Value, builders::OrdinaryObjectBuilder, invoke,
+        is_callable, is_constructor, new_promise_reaction_job, species_constructor, try_get,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::{ArenaAccessMut, CreateHeapData, WellKnownSymbols},
@@ -108,7 +110,12 @@ impl PromisePrototype {
                 // c. Let catchFinallyClosure be a new Abstract Closure with...
                 // d. Let catchFinally be CreateBuiltinFunction(catchFinallyClosure, 1, "", « »).
                 let (then_finally, catch_finally) =
-                    BuiltinPromiseFinallyFunction::create_finally_functions(agent, c, on_finally);
+                    BuiltinPromiseFinallyFunction::create_finally_functions(
+                        agent,
+                        c,
+                        on_finally,
+                        gc.nogc(),
+                    );
                 (then_finally.into(), catch_finally.into())
             } else {
                 // a. Let thenFinally be onFinally.
@@ -133,28 +140,69 @@ impl PromisePrototype {
         agent: &mut Agent,
         this_value: Value,
         args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
+        mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        let gc = gc.into_nogc();
-        let on_fulfilled = args.get(0).bind(gc);
-        let on_rejected = args.get(1).bind(gc);
+        let on_fulfilled = args.get(0).bind(gc.nogc());
+        let on_rejected = args.get(1).bind(gc.nogc());
         // 1. Let promise be the this value.
         // 2. If IsPromise(promise) is false, throw a TypeError exception.
-        let Value::Promise(promise) = this_value else {
+        let Value::Promise(promise) = this_value.bind(gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "'this' is not a promise",
-                gc,
+                gc.into_nogc(),
             ));
         };
 
+        if has_intrinsic_species(agent, promise, gc.nogc()) {
+            // NOTE: Steps 3 and 4 give a new promise of %Promise% and run no
+            // script.
+            let (promise, on_fulfilled, on_rejected) = (
+                promise.unbind(),
+                on_fulfilled.unbind(),
+                on_rejected.unbind(),
+            );
+            let gc = gc.into_nogc();
+            let result_capability = PromiseCapability::new(agent, gc);
+            let result = result_capability.promise();
+            perform_promise_then(
+                agent,
+                promise,
+                on_fulfilled,
+                on_rejected,
+                Some(result_capability.into()),
+                gc,
+            );
+            return Ok(result.into());
+        }
+
+        let promise = promise.scope(agent, gc.nogc());
+        let on_fulfilled = on_fulfilled.scope(agent, gc.nogc());
+        let on_rejected = on_rejected.scope(agent, gc.nogc());
         // 3. Let C be ? SpeciesConstructor(promise, %Promise%).
+        let c = species_constructor(
+            agent,
+            promise.get(agent).into(),
+            ProtoIntrinsics::Promise,
+            gc.reborrow(),
+        )
+        .unbind()?
+        .bind(gc.nogc());
         // 4. Let resultCapability be ? NewPromiseCapability(C).
-        // NOTE: We're ignoring species and subclasses.
-        let result_capability = PromiseCapability::new(agent, gc);
-        let result_capability_promise = result_capability.promise();
+        let result_capability = ResultCapability::new(agent, c.unbind(), gc.reborrow()).unbind()?;
+        let gc = gc.into_nogc();
+        let result_capability = result_capability.bind(gc);
+        let result = result_capability.promise();
 
         // 5. Return PerformPromiseThen(promise, onFulfilled, onRejected, resultCapability).
+        // SAFETY: not shared.
+        let (promise, on_fulfilled, on_rejected) = unsafe {
+            (
+                promise.take(agent).bind(gc),
+                on_fulfilled.take(agent).bind(gc),
+                on_rejected.take(agent).bind(gc),
+            )
+        };
         perform_promise_then(
             agent,
             promise,
@@ -163,7 +211,7 @@ impl PromisePrototype {
             Some(result_capability),
             gc,
         );
-        Ok(result_capability_promise.into())
+        Ok(result.into())
     }
 
     pub(crate) fn create_intrinsic(agent: &mut Agent, realm: Realm<'static>) {
@@ -191,13 +239,37 @@ impl PromisePrototype {
     }
 }
 
+/// Whether SpeciesConstructor(promise, %Promise%) gives the current realm's
+/// %Promise% and runs no script on the way. That is so for every promise unless
+/// script has changed its constructor.
+fn has_intrinsic_species(agent: &mut Agent, promise: Promise, gc: NoGcScope) -> bool {
+    let intrinsic = agent.current_realm_record().intrinsics().promise();
+    if !matches!(
+        try_get(
+            agent,
+            promise,
+            BUILTIN_STRING_MEMORY.constructor.into(),
+            None,
+            gc,
+        ),
+        ControlFlow::Continue(TryGetResult::Value(c)) if c == intrinsic.into()
+    ) {
+        return false;
+    }
+    matches!(
+        try_get(agent, intrinsic, WellKnownSymbols::Species.into(), None, gc),
+        ControlFlow::Continue(TryGetResult::Get(getter))
+            if PromiseConstructor::is_species_getter(agent, getter)
+    )
+}
+
 /// [27.2.5.4.1 PerformPromiseThen ( promise, onFulfilled, onRejected \[ , resultCapability \] )](https://tc39.es/ecma262/#sec-performpromisethen)
 pub(crate) fn perform_promise_then(
     agent: &mut Agent,
     promise: Promise,
     on_fulfilled: Value,
     on_rejected: Value,
-    result_capability: Option<PromiseCapability>,
+    result_capability: Option<ResultCapability>,
     gc: NoGcScope,
 ) {
     // 3. If IsCallable(onFulfilled) is false, then
@@ -252,7 +324,7 @@ pub(crate) fn inner_promise_then(
     promise: Promise,
     on_fulfilled: PromiseReactionHandler,
     on_rejected: PromiseReactionHandler,
-    result_capability: Option<PromiseCapability>,
+    result_capability: Option<ResultCapability>,
     gc: NoGcScope,
 ) {
     // 7. Let fulfillReaction be the PromiseReaction Record { [[Capability]]: resultCapability, [[Type]]: fulfill, [[Handler]]: onFulfilledJobCallback }.

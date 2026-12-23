@@ -1993,6 +1993,9 @@ pub(crate) fn get_function_realm<'a, 'gc>(
     let obj = obj.into().bind(gc);
     match obj {
         Object::BuiltinFunction(f) => Ok(f.realm(agent)),
+        Object::BuiltinConstructorFunction(f) => Ok(f.get(agent).realm),
+        Object::BuiltinPromiseResolvingFunction(f) => Ok(f.realm(agent)),
+        Object::BuiltinPromiseFinallyFunction(f) => Ok(f.realm(agent)),
         Object::ECMAScriptFunction(f) => Ok(f.realm(agent)),
         Object::BoundFunction(f) => {
             // 2. If obj is a bound function exotic object, then
@@ -2034,6 +2037,9 @@ pub(crate) fn try_get_function_realm<'a, 'gc>(
     let obj = obj.into().bind(gc);
     match obj {
         Object::BuiltinFunction(f) => Some(f.realm(agent)),
+        Object::BuiltinConstructorFunction(f) => Some(f.get(agent).realm),
+        Object::BuiltinPromiseResolvingFunction(f) => Some(f.realm(agent)),
+        Object::BuiltinPromiseFinallyFunction(f) => Some(f.realm(agent)),
         Object::ECMAScriptFunction(f) => Some(f.realm(agent)),
         Object::BoundFunction(f) => {
             // 2. If obj is a bound function exotic object, then

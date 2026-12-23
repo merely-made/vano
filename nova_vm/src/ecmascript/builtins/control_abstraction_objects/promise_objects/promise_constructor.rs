@@ -2,24 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#[cfg(feature = "set")]
-use crate::ecmascript::InternalSlots;
-use crate::heap::ArenaAccessSoA;
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
-        BuiltinIntrinsicConstructor, ExceptionType, Function, IteratorRecord, JsError, JsResult,
-        Object, OrdinaryObject, Promise, PromiseCapability, PromiseGroupElement,
-        PromiseGroupRecord, PromiseGroupType, PromiseHeapData, PromiseReactionType,
-        PromiseResolvingFunctionHeapData, PromiseResolvingFunctionType, PromiseState, PropertyKey,
-        ProtoIntrinsics, Realm, String, Value, array_create, builders::BuiltinFunctionBuilder,
-        call, call_function, get, get_iterator, invoke, is_callable, is_constructor,
+        BuiltinIntrinsicConstructor, ExceptionType, Function, IteratorRecord, JsResult, Object,
+        OrdinaryObject, Promise, PromiseCapability, PromiseCapabilityRecord, PromiseGroup,
+        PromiseGroupType, PropertyKey, ProtoIntrinsics, Realm, RegularFn,
+        ScopedPromiseCapabilityRecord, String, Value, builders::BuiltinFunctionBuilder, call,
+        call_function, get, get_iterator, invoke, is_callable, is_intrinsic_promise_constructor,
         iterator_close_with_error, iterator_step_value, ordinary_create_from_constructor,
     },
-    engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped, bindable_handle},
-    heap::{
-        ArenaAccessMut, CreateHeapData, IntrinsicConstructorIndexes, ObjectEntry, WellKnownSymbols,
-    },
+    engine::{Bindable, GcScope, Scopable, Scoped},
+    heap::{ArenaAccess, IntrinsicConstructorIndexes, ObjectEntry, WellKnownSymbols},
 };
 
 pub(crate) struct PromiseConstructor;
@@ -90,20 +84,6 @@ impl Builtin for PromiseGetSpecies {
 }
 impl BuiltinGetter for PromiseGetSpecies {}
 
-struct PromiseGroupSetup<'a> {
-    iterator_record: IteratorRecord<'a>,
-    constructor: Function<'a>,
-    promise_capability: PromiseCapability<'a>,
-    promise_resolve: Function<'a>,
-}
-bindable_handle!(PromiseGroupSetup);
-
-enum PromiseGroupSetupResult<'a> {
-    Success(PromiseGroupSetup<'a>),
-    AbruptReject(Promise<'a>),
-}
-bindable_handle!(PromiseGroupSetupResult);
-
 impl PromiseConstructor {
     /// ### [27.2.3.1 Promise ( executor )](https://tc39.es/ecma262/#sec-promise-executor)
     fn constructor<'gc>(
@@ -124,13 +104,6 @@ impl PromiseConstructor {
             ));
         };
         let new_target = new_target.unbind().bind(gc.nogc());
-
-        if new_target != agent.current_realm_record().intrinsics().promise().into() {
-            return Err(throw_promise_subclassing_not_supported(
-                agent,
-                gc.into_nogc(),
-            ));
-        }
 
         // 2. If IsCallable(executor) is false, throw a TypeError exception.
         let Some(executor) = is_callable(agent, executor, gc.nogc()) else {
@@ -161,19 +134,8 @@ impl PromiseConstructor {
         let scoped_promise = promise.scope(agent, gc.nogc());
 
         // 8. Let resolvingFunctions be CreateResolvingFunctions(promise).
-        let promise_capability = PromiseCapability::from_promise(promise, true);
-        let resolve_function = agent.heap.create(PromiseResolvingFunctionHeapData {
-            object_index: None,
-            promise_capability: promise_capability.clone(),
-            resolve_type: PromiseResolvingFunctionType::Resolve,
-            group_element: None,
-        });
-        let reject_function = agent.heap.create(PromiseResolvingFunctionHeapData {
-            object_index: None,
-            promise_capability: promise_capability.clone(),
-            resolve_type: PromiseResolvingFunctionType::Reject,
-            group_element: None,
-        });
+        let (resolve_function, reject_function) = PromiseCapability::from_promise(promise, true)
+            .create_resolving_functions(agent, gc.nogc());
 
         // 9. Let completion be Completion(Call(executor, undefined, « resolvingFunctions.[[Resolve]], resolvingFunctions.[[Reject]] »)).
         // 10. If completion is an abrupt completion, then
@@ -206,63 +168,15 @@ impl PromiseConstructor {
         agent: &mut Agent,
         this_value: Value,
         arguments: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
+        gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        let this_value = this_value.bind(gc.nogc());
-        let arguments = arguments.bind(gc.nogc());
-
-        let setup_result = promise_group_setup(
+        promise_combinator(
             agent,
-            this_value.unbind(),
-            arguments.unbind(),
-            gc.reborrow(),
+            this_value,
+            arguments.get(0),
+            Some(PromiseGroupType::All),
+            gc,
         )
-        .unbind()?
-        .bind(gc.nogc());
-
-        let PromiseGroupSetup {
-            iterator_record,
-            constructor,
-            promise_capability,
-            promise_resolve,
-        } = match setup_result {
-            PromiseGroupSetupResult::Success(res) => res,
-            PromiseGroupSetupResult::AbruptReject(promise) => {
-                return Ok(promise.unbind().into());
-            }
-        };
-
-        let iterator = iterator_record.iterator.scope(agent, gc.nogc());
-        let promise = promise_capability.promise.scope(agent, gc.nogc());
-
-        // 7. Let result be Completion(PerformPromiseAll(iteratorRecord, C, promiseCapability, promiseResolve)).
-        let mut iterator_done = false;
-        let result = perform_promise_group(
-            agent,
-            iterator.clone(),
-            iterator_record.next_method.unbind(),
-            constructor.unbind(),
-            promise_capability.unbind(),
-            promise_resolve.unbind(),
-            &mut iterator_done,
-            PromiseGroupType::All,
-            gc.reborrow(),
-        )
-        .unbind()
-        .bind(gc.nogc());
-
-        let result_value = handle_promise_group_result(
-            agent,
-            result.unbind(),
-            iterator_done,
-            iterator.get(agent),
-            promise.get(agent),
-            gc.reborrow(),
-        )
-        .unbind()?
-        .bind(gc.nogc());
-
-        Ok(result_value.unbind())
     }
 
     /// ### [27.2.4.2 Promise.allSettled ( iterable )](https://tc39.es/ecma262/#sec-promise.allsettled)
@@ -274,63 +188,15 @@ impl PromiseConstructor {
         agent: &mut Agent,
         this_value: Value,
         arguments: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
+        gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        let this_value = this_value.bind(gc.nogc());
-        let arguments = arguments.bind(gc.nogc());
-
-        let setup_result = promise_group_setup(
+        promise_combinator(
             agent,
-            this_value.unbind(),
-            arguments.unbind(),
-            gc.reborrow(),
+            this_value,
+            arguments.get(0),
+            Some(PromiseGroupType::AllSettled),
+            gc,
         )
-        .unbind()?
-        .bind(gc.nogc());
-
-        let PromiseGroupSetup {
-            iterator_record,
-            constructor,
-            promise_capability,
-            promise_resolve,
-        } = match setup_result {
-            PromiseGroupSetupResult::Success(res) => res,
-            PromiseGroupSetupResult::AbruptReject(promise) => {
-                return Ok(promise.unbind().into());
-            }
-        };
-
-        let iterator = iterator_record.iterator.scope(agent, gc.nogc());
-        let promise = promise_capability.promise.scope(agent, gc.nogc());
-
-        // 7. Let result be Completion(PerformPromiseAll(iteratorRecord, C, promiseCapability, promiseResolve)).
-        let mut iterator_done = false;
-        let result = perform_promise_group(
-            agent,
-            iterator.clone(),
-            iterator_record.next_method.unbind(),
-            constructor.unbind(),
-            promise_capability.unbind(),
-            promise_resolve.unbind(),
-            &mut iterator_done,
-            PromiseGroupType::AllSettled,
-            gc.reborrow(),
-        )
-        .unbind()
-        .bind(gc.nogc());
-
-        let result_value = handle_promise_group_result(
-            agent,
-            result.unbind(),
-            iterator_done,
-            iterator.get(agent),
-            promise.get(agent),
-            gc.reborrow(),
-        )
-        .unbind()?
-        .bind(gc.nogc());
-
-        Ok(result_value.unbind())
     }
 
     /// ### [27.2.4.3 Promise.any ( iterable )](https://tc39.es/ecma262/#sec-promise.any)
@@ -342,63 +208,15 @@ impl PromiseConstructor {
         agent: &mut Agent,
         this_value: Value,
         arguments: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
+        gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        let this_value = this_value.bind(gc.nogc());
-        let arguments = arguments.bind(gc.nogc());
-
-        let setup_result = promise_group_setup(
+        promise_combinator(
             agent,
-            this_value.unbind(),
-            arguments.unbind(),
-            gc.reborrow(),
+            this_value,
+            arguments.get(0),
+            Some(PromiseGroupType::Any),
+            gc,
         )
-        .unbind()?
-        .bind(gc.nogc());
-
-        let PromiseGroupSetup {
-            iterator_record,
-            constructor,
-            promise_capability,
-            promise_resolve,
-        } = match setup_result {
-            PromiseGroupSetupResult::Success(res) => res,
-            PromiseGroupSetupResult::AbruptReject(promise) => {
-                return Ok(promise.unbind().into());
-            }
-        };
-
-        let iterator = iterator_record.iterator.scope(agent, gc.nogc());
-        let promise = promise_capability.promise.scope(agent, gc.nogc());
-
-        // 7. Let result be Completion(PerformPromiseAll(iteratorRecord, C, promiseCapability, promiseResolve)).
-        let mut iterator_done = false;
-        let result = perform_promise_group(
-            agent,
-            iterator.clone(),
-            iterator_record.next_method.unbind(),
-            constructor.unbind(),
-            promise_capability.unbind(),
-            promise_resolve.unbind(),
-            &mut iterator_done,
-            PromiseGroupType::Any,
-            gc.reborrow(),
-        )
-        .unbind()
-        .bind(gc.nogc());
-
-        let result_value = handle_promise_group_result(
-            agent,
-            result.unbind(),
-            iterator_done,
-            iterator.get(agent),
-            promise.get(agent),
-            gc.reborrow(),
-        )
-        .unbind()?
-        .bind(gc.nogc());
-
-        Ok(result_value.unbind())
     }
 
     /// ### [27.2.4.5 Promise.race ( iterable )](https://tc39.es/ecma262/#sec-promise.race)
@@ -415,62 +233,9 @@ impl PromiseConstructor {
         agent: &mut Agent,
         this_value: Value,
         arguments: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
+        gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        let this_value = this_value.bind(gc.nogc());
-        let arguments = arguments.bind(gc.nogc());
-
-        let setup_result = promise_group_setup(
-            agent,
-            this_value.unbind(),
-            arguments.unbind(),
-            gc.reborrow(),
-        )
-        .unbind()?
-        .bind(gc.nogc());
-
-        let PromiseGroupSetup {
-            iterator_record,
-            constructor,
-            promise_capability,
-            promise_resolve,
-        } = match setup_result {
-            PromiseGroupSetupResult::Success(res) => res,
-            PromiseGroupSetupResult::AbruptReject(promise) => {
-                return Ok(promise.unbind().into());
-            }
-        };
-
-        let iterator = iterator_record.iterator.scope(agent, gc.nogc());
-        let promise = promise_capability.promise.scope(agent, gc.nogc());
-
-        // 7. Let result be Completion(PerformPromiseAll(iteratorRecord, C, promiseCapability, promiseResolve)).
-        let mut iterator_done = false;
-        let result = perform_promise_race(
-            agent,
-            iterator.clone(),
-            iterator_record.next_method.unbind(),
-            constructor.unbind(),
-            promise_capability.unbind(),
-            promise_resolve.unbind(),
-            &mut iterator_done,
-            gc.reborrow(),
-        )
-        .unbind()
-        .bind(gc.nogc());
-
-        let result_value = handle_promise_group_result(
-            agent,
-            result.unbind(),
-            iterator_done,
-            iterator.get(agent),
-            promise.get(agent),
-            gc.reborrow(),
-        )
-        .unbind()?
-        .bind(gc.nogc());
-
-        Ok(result_value.unbind())
+        promise_combinator(agent, this_value, arguments.get(0), None, gc)
     }
 
     /// ### [27.2.4.6 Promise.reject ( r )](https://tc39.es/ecma262/#sec-promise.reject)
@@ -484,19 +249,8 @@ impl PromiseConstructor {
         arguments: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        let gc = gc.into_nogc();
-        let r = arguments.get(0).bind(gc);
-        if this_value != agent.current_realm_record().intrinsics().promise().into() {
-            return Err(throw_promise_subclassing_not_supported(agent, gc));
-        }
-
         // 1. Let C be the this value.
-        // 2. Let promiseCapability be ? NewPromiseCapability(C).
-        // 3. Perform ? Call(promiseCapability.[[Reject]], undefined, « r »).
-        // 4. Return promiseCapability.[[Promise]].
-        // NOTE: Since we don't support promise subclassing, this is equivalent
-        // to creating an already-rejected promise.
-        Ok(Promise::new_rejected(agent, r, gc).into())
+        promise_reject(agent, this_value, arguments.get(0), gc).map(Value::from)
     }
 
     /// ### [27.2.4.7 Promise.resolve ( x )](https://tc39.es/ecma262/#sec-promise.resolve)
@@ -510,15 +264,17 @@ impl PromiseConstructor {
         arguments: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        if this_value != agent.current_realm_record().intrinsics().promise().into() {
-            return Err(throw_promise_subclassing_not_supported(
-                agent,
+        // 1. Let C be the this value.
+        // 2. If C is not an Object, throw a TypeError exception.
+        let Ok(c) = Object::try_from(this_value) else {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Expected the this value to be an object.",
                 gc.into_nogc(),
             ));
-        }
-
+        };
         // 3. Return ? PromiseResolve(C, x).
-        Promise::resolve(agent, arguments.get(0), gc).map(Value::from)
+        promise_resolve(agent, c, arguments.get(0), gc).map(Value::from)
     }
 
     /// ### [27.2.4.8 Promise.try ( callback, ...args )](https://tc39.es/ecma262/#sec-promise.try)
@@ -532,58 +288,39 @@ impl PromiseConstructor {
         arguments: ArgumentsList,
         mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        let callback_fn = arguments.get(0).bind(gc.nogc());
+        let callback = arguments.get(0).bind(gc.nogc());
         let args = arguments.slice_from(1).bind(gc.nogc());
         // 1. Let C be the this value.
         // 2. If C is not an Object, throw a TypeError exception.
-        if is_constructor(agent, this_value).is_none() {
+        let Ok(c) = Object::try_from(this_value.bind(gc.nogc())) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
-                "Expected the this value to be a constructor.",
+                "Expected the this value to be an object.",
                 gc.into_nogc(),
             ));
-        }
-        if this_value != agent.current_realm_record().intrinsics().promise().into() {
-            return Err(throw_promise_subclassing_not_supported(
-                agent,
-                gc.into_nogc(),
-            ));
-        }
-
-        // 3. Let promiseCapability be ? NewPromiseCapability(C).
-        // 4. Let status be Completion(Call(callbackfn, undefined, args)).
+        };
+        let c = c.scope(agent, gc.nogc());
+        // 3. Let status be Completion(Call(callback, undefined, args)).
         let status = call(
             agent,
-            callback_fn.unbind(),
+            callback.unbind(),
             Value::Undefined,
             Some(args.unbind()),
             gc.reborrow(),
-        );
-        let promise = match status {
-            // 5. If status is an abrupt completion, then
-            Err(err) => {
-                // a. Perform ? Call(promiseCapability.[[Reject]], undefined, « status.[[Value]] »).
-                // 7. Return promiseCapability.[[Promise]].
-                {
-                    let created: Promise = agent.heap.create(PromiseHeapData {
-                        object_index: None,
-                        promise_state: PromiseState::Rejected {
-                            promise_result: err.value(),
-                            is_handled: false,
-                        },
-                    });
-                    created.create_backing_object(agent);
-                    created
-                }
-            }
-            // 6. Else,
-            Ok(result) => {
-                // a. Perform ? Call(promiseCapability.[[Resolve]], undefined, « status.[[Value]] »).
-                Promise::resolve(agent, result.unbind(), gc)?
-            }
-        };
-        // 7. Return promiseCapability.[[Promise]].
-        Ok(promise.unbind().into())
+        )
+        .unbind()
+        .bind(gc.nogc());
+        match status {
+            // 4. If status is an abrupt completion, then
+            // a. Let promiseCapability be ? NewPromiseCapability(C).
+            // b. Perform ? Call(promiseCapability.[[Reject]], undefined, « status.[[Value]] »).
+            // c. Return promiseCapability.[[Promise]].
+            Err(error) => promise_reject(agent, c.get(agent).into(), error.value().unbind(), gc),
+            // 5. Else,
+            // a. Return ? PromiseResolve(C, ! status).
+            Ok(value) => promise_resolve(agent, c.get(agent), value.unbind(), gc),
+        }
+        .map(Value::from)
     }
 
     /// ### [27.2.4.9 Promise.withResolvers ( )](https://tc39.es/ecma262/#sec-promise.withResolvers)
@@ -591,36 +328,18 @@ impl PromiseConstructor {
         agent: &mut Agent,
         this_value: Value,
         _arguments: ArgumentsList,
-        gc: GcScope<'gc, '_>,
+        mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        let gc = gc.into_nogc();
-        // Step 2 will throw if `this_value` is not a constructor.
-        if is_constructor(agent, this_value).is_none() {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::TypeError,
-                "Expected the this value to be a constructor.",
-                gc,
-            ));
-        }
-        if this_value != agent.current_realm_record().intrinsics().promise().into() {
-            return Err(throw_promise_subclassing_not_supported(agent, gc));
-        }
-
         // 1. Let C be the this value.
         // 2. Let promiseCapability be ? NewPromiseCapability(C).
-        let promise_capability = PromiseCapability::new(agent, gc);
-        let resolve_function = agent.heap.create(PromiseResolvingFunctionHeapData {
-            object_index: None,
-            promise_capability: promise_capability.clone(),
-            resolve_type: PromiseResolvingFunctionType::Resolve,
-            group_element: None,
-        });
-        let reject_function = agent.heap.create(PromiseResolvingFunctionHeapData {
-            object_index: None,
-            promise_capability: promise_capability.clone(),
-            resolve_type: PromiseResolvingFunctionType::Reject,
-            group_element: None,
-        });
+        let promise_capability =
+            PromiseCapabilityRecord::new(agent, this_value, gc.reborrow()).unbind()?;
+        let gc = gc.into_nogc();
+        let PromiseCapabilityRecord {
+            promise,
+            resolve,
+            reject,
+        } = promise_capability.bind(gc);
 
         // 3. Let obj be OrdinaryObjectCreate(%Object.prototype%).
         // 4. Perform ! CreateDataPropertyOrThrow(obj, "promise", promiseCapability.[[Promise]]).
@@ -638,15 +357,15 @@ impl PromiseConstructor {
             &[
                 ObjectEntry::new_data_entry(
                     BUILTIN_STRING_MEMORY.promise.into(),
-                    promise_capability.promise().into(),
+                    promise.unbind().into(),
                 ),
                 ObjectEntry::new_data_entry(
                     BUILTIN_STRING_MEMORY.resolve.into(),
-                    resolve_function.into(),
+                    resolve.unbind().into(),
                 ),
                 ObjectEntry::new_data_entry(
                     BUILTIN_STRING_MEMORY.reject.into(),
-                    reject_function.into(),
+                    reject.unbind().into(),
                 ),
             ],
         )
@@ -664,6 +383,20 @@ impl PromiseConstructor {
         _: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         Ok(this_value.unbind())
+    }
+
+    /// Whether a function is a built-in getter that only returns its this
+    /// value.
+    pub(super) fn is_species_getter(agent: &Agent, getter: Function) -> bool {
+        let Function::BuiltinFunction(getter) = getter else {
+            return false;
+        };
+        let Behaviour::Regular(behaviour) = getter.get(agent).behaviour else {
+            return false;
+        };
+        // NOTE: The compiler may give functions with the same code one
+        // address. They do the same, so it does not matter which one this is.
+        core::ptr::fn_addr_eq(behaviour, Self::get_species as RegularFn)
     }
 
     pub(crate) fn create_intrinsic(agent: &mut Agent, realm: Realm<'static>) {
@@ -686,469 +419,340 @@ impl PromiseConstructor {
     }
 }
 
+/// ### [27.2.4.7.1 PromiseResolve ( C, x )](https://tc39.es/ecma262/#sec-promise-resolve)
+///
+/// The abstract operation PromiseResolve takes arguments C (an Object) and x
+/// (an ECMAScript language value) and returns either a normal completion
+/// containing an Object or a throw completion. It returns a new promise
+/// resolved with x.
+pub(crate) fn promise_resolve<'gc>(
+    agent: &mut Agent,
+    c: Object,
+    x: Value,
+    mut gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, Object<'gc>> {
+    if is_intrinsic_promise_constructor(agent, c) {
+        return Promise::resolve(agent, x, gc).map(Object::from);
+    }
+    let mut c = c.bind(gc.nogc());
+    let mut x = x.bind(gc.nogc());
+    // 1. If IsPromise(x) is true, then
+    if let Value::Promise(promise) = x {
+        let scoped_c = c.scope(agent, gc.nogc());
+        let scoped_x = promise.scope(agent, gc.nogc());
+        // a. Let xConstructor be ? Get(x, "constructor").
+        let x_constructor = get(
+            agent,
+            promise.unbind(),
+            BUILTIN_STRING_MEMORY.constructor.into(),
+            gc.reborrow(),
+        )
+        .unbind()?
+        .bind(gc.nogc());
+        // SAFETY: not shared.
+        let promise = unsafe { scoped_x.take(agent) }.bind(gc.nogc());
+        c = unsafe { scoped_c.take(agent) }.bind(gc.nogc());
+        // b. If SameValue(xConstructor, C) is true, return x.
+        if x_constructor == c.into() {
+            return Ok(promise.unbind().into());
+        }
+        x = promise.into();
+    }
+    let x = x.scope(agent, gc.nogc());
+    // 2. Let promiseCapability be ? NewPromiseCapability(C).
+    let promise_capability = PromiseCapabilityRecord::new(agent, c.unbind().into(), gc.reborrow())
+        .unbind()?
+        .bind(gc.nogc());
+    let promise = promise_capability.promise.scope(agent, gc.nogc());
+    // SAFETY: not shared.
+    let x = unsafe { x.take(agent) }.bind(gc.nogc());
+    // 3. Perform ? Call(promiseCapability.[[Resolve]], undefined, « x »).
+    call_function(
+        agent,
+        promise_capability.resolve.unbind(),
+        Value::Undefined,
+        Some(ArgumentsList::from_mut_value(&mut x.unbind())),
+        gc.reborrow(),
+    )
+    .unbind()?;
+    // 4. Return promiseCapability.[[Promise]].
+    Ok(promise.get(agent))
+}
+
+/// A new promise of constructor C, rejected with a reason.
+fn promise_reject<'gc>(
+    agent: &mut Agent,
+    c: Value,
+    reason: Value,
+    mut gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, Object<'gc>> {
+    if Object::try_from(c).is_ok_and(|c| is_intrinsic_promise_constructor(agent, c)) {
+        // NOTE: Nobody sees the functions of this capability, so this is the
+        // same as creating an already-rejected promise.
+        return Ok(Promise::new_rejected(agent, reason, gc.into_nogc()).into());
+    }
+    let reason = reason.scope(agent, gc.nogc());
+    // Let promiseCapability be ? NewPromiseCapability(C).
+    let promise_capability = PromiseCapabilityRecord::new(agent, c, gc.reborrow())
+        .unbind()?
+        .bind(gc.nogc());
+    let promise = promise_capability.promise.scope(agent, gc.nogc());
+    // SAFETY: not shared.
+    let reason = unsafe { reason.take(agent) }.bind(gc.nogc());
+    // Perform ? Call(promiseCapability.[[Reject]], undefined, « reason »).
+    call_function(
+        agent,
+        promise_capability.reject.unbind(),
+        Value::Undefined,
+        Some(ArgumentsList::from_mut_value(&mut reason.unbind())),
+        gc.reborrow(),
+    )
+    .unbind()?;
+    // Return promiseCapability.[[Promise]].
+    Ok(promise.get(agent))
+}
+
 /// ### [27.2.4.1.1 GetPromiseResolve ( promiseConstructor )](https://tc39.es/ecma262/#sec-getpromiseresolve)
 /// The abstract operation GetPromiseResolve takes argument promiseConstructor
 /// (a constructor) and returns either a normal completion containing a function
 /// object or a throw completion.
 fn get_promise_resolve<'gc>(
     agent: &mut Agent,
-    promise_constructor: Function,
+    promise_constructor: Object,
     mut gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Function<'gc>> {
-    let promise_constructor = promise_constructor.bind(gc.nogc());
-
     // 1. Let promiseResolve be ? Get(promiseConstructor, "resolve").
     let promise_resolve = get(
         agent,
-        promise_constructor.unbind(),
+        promise_constructor,
         BUILTIN_STRING_MEMORY.resolve.into(),
         gc.reborrow(),
     )
-    .unbind()?
-    .bind(gc.nogc());
-
+    .unbind()?;
+    let gc = gc.into_nogc();
     // 2. If IsCallable(promiseResolve) is false, throw a TypeError exception.
-    let Some(promise_resolve) = is_callable(agent, promise_resolve, gc.nogc()) else {
-        return Err(agent.throw_exception_with_static_message(
+    // 3. Return promiseResolve.
+    is_callable(agent, promise_resolve.bind(gc), gc).ok_or_else(|| {
+        agent.throw_exception_with_static_message(
             ExceptionType::TypeError,
             "Resolve function is not callable",
-            gc.into_nogc(),
-        ));
-    };
-
-    // 3. Return promiseResolve.
-    Ok(promise_resolve.unbind())
+            gc,
+        )
+    })
 }
 
-fn promise_group_setup<'gc>(
+/// The steps that Promise.all, Promise.allSettled, Promise.any and Promise.race
+/// have in common. Promise.race has no group, because it keeps nothing about
+/// its elements.
+fn promise_combinator<'gc>(
     agent: &mut Agent,
-    this_value: Value,
-    arguments: ArgumentsList,
-    mut gc: GcScope<'gc, '_>,
-) -> JsResult<'gc, PromiseGroupSetupResult<'gc>> {
-    let this_value = this_value.bind(gc.nogc());
-    let arguments = arguments.bind(gc.nogc());
-    let iterable = arguments.get(0).scope(agent, gc.nogc());
-
-    // 1. Let C be the this value.
-    if this_value != agent.current_realm_record().intrinsics().promise().into() {
-        return Err(throw_promise_subclassing_not_supported(
-            agent,
-            gc.into_nogc(),
-        ));
-    }
-
-    // 2. Let promiseCapability be ? NewPromiseCapability(C).
-    let Some(constructor) = is_constructor(agent, this_value) else {
-        return Err(agent.throw_exception_with_static_message(
-            ExceptionType::TypeError,
-            "Expected the this value to be a constructor.",
-            gc.into_nogc(),
-        ));
-    };
-    let constructor = constructor.scope(agent, gc.nogc());
-    let promise_capability = PromiseCapability::new(agent, gc.nogc());
-    let promise = promise_capability.promise().scope(agent, gc.nogc());
-
-    // 3. Let promiseResolve be Completion(GetPromiseResolve(C)).
-    let promise_resolve = get_promise_resolve(agent, constructor.get(agent), gc.reborrow())
-        .unbind()
-        .bind(gc.nogc());
-
-    // 4. IfAbruptRejectPromise(promiseResolve, promiseCapability).
-    let promise_capability = PromiseCapability {
-        promise: promise.get(agent).bind(gc.nogc()),
-        must_be_unresolved: true,
-    };
-
-    let promise_resolve = match promise_resolve.unbind().bind(gc.nogc()) {
-        Err(err) => {
-            promise_capability.reject(agent, err.value().unbind(), gc.nogc());
-            let promise = promise_capability.promise.unbind().bind(gc.into_nogc());
-            return Ok(PromiseGroupSetupResult::AbruptReject(promise));
-        }
-        Ok(value) => value.unbind().bind(gc.nogc()),
-    };
-    let promise_resolve = promise_resolve.scope(agent, gc.nogc());
-
-    // 5. Let iteratorRecord be Completion(GetIterator(iterable, sync)).
-    let iterator_record = get_iterator(agent, iterable.get(agent), false, gc.reborrow())
-        .unbind()
-        .bind(gc.nogc());
-
-    // 6. IfAbruptRejectPromise(iteratorRecord, promiseCapability).
-    let promise_capability = PromiseCapability {
-        promise: promise.get(agent).bind(gc.nogc()),
-        must_be_unresolved: true,
-    };
-
-    let iterator_record = match iterator_record.unbind().bind(gc.nogc()) {
-        Err(err) => {
-            promise_capability.reject(agent, err.value().unbind(), gc.nogc());
-            let promise = promise_capability.promise.unbind().bind(gc.into_nogc());
-            return Ok(PromiseGroupSetupResult::AbruptReject(promise));
-        }
-        Ok(value) => value.unbind().bind(gc.nogc()),
-    };
-    let iterator_record = iterator_record.bind(gc.nogc());
-
-    let Some(iterator_record) = iterator_record.into_iterator_record() else {
-        return Err(agent.throw_exception_with_static_message(
-            ExceptionType::TypeError,
-            "Iterator is not iterable",
-            gc.into_nogc(),
-        ));
-    };
-
-    Ok(PromiseGroupSetupResult::Success(PromiseGroupSetup {
-        iterator_record: iterator_record.unbind(),
-        constructor: constructor.get(agent),
-        promise_capability: promise_capability.unbind(),
-        promise_resolve: promise_resolve.get(agent),
-    }))
-}
-
-fn handle_promise_group_result<'gc>(
-    agent: &mut Agent,
-    result: JsResult<'gc, Promise<'gc>>,
-    iterator_done: bool,
-    iterator: Object,
-    promise: Promise<'gc>,
+    c: Value,
+    iterable: Value,
+    promise_group_type: Option<PromiseGroupType>,
     mut gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    let result = result.bind(gc.nogc());
-    let iterator = iterator.bind(gc.nogc());
-    let promise = promise.bind(gc.nogc()).scope(agent, gc.nogc());
-
-    // 8. If result is an abrupt completion, then
-    let result = match result {
-        Err(mut result) => {
-            // a. If iteratorRecord.[[Done]] is false, set result to Completion(IteratorClose(iteratorRecord, result)).
-            if !iterator_done {
-                result = iterator_close_with_error(
-                    agent,
-                    iterator.unbind(),
-                    result.unbind(),
-                    gc.reborrow(),
-                )
-                .unbind()
-                .bind(gc.nogc());
-            }
-
-            // b. IfAbruptRejectPromise(result, promiseCapability).
-            let promise_capability = PromiseCapability {
-                promise: promise.get(agent),
-                must_be_unresolved: true,
-            };
-            // a. Perform ? Call(capability.[[Reject]], undefined, « value.[[Value]] »).
-            promise_capability.reject(agent, result.value().unbind(), gc.nogc());
-            // b. Return capability.[[Promise]].
-            promise_capability.promise()
-        }
-        Ok(result) => result,
+    let iterable = iterable.scope(agent, gc.nogc());
+    // 1. Let C be the this value.
+    let scoped_c = c.scope(agent, gc.nogc());
+    // 2. Let promiseCapability be ? NewPromiseCapability(C).
+    let promise_capability = PromiseCapabilityRecord::new(agent, c, gc.reborrow())
+        .unbind()?
+        .bind(gc.nogc())
+        .scope(agent, gc.nogc());
+    // NOTE: The first step of NewPromiseCapability is to check that C is a
+    // constructor.
+    let Ok(c) = Object::try_from(scoped_c.get(agent)) else {
+        unreachable!()
     };
+    let c = c.scope(agent, gc.nogc());
+    // 3. Let promiseResolve be Completion(GetPromiseResolve(C)).
+    // 5. Let iteratorRecord be Completion(GetIterator(iterable, sync)).
+    // 7. Let result be Completion(PerformPromiseAll(iteratorRecord, C, promiseCapability, promiseResolve)).
+    // 8. If result is an abrupt completion, then
+    // a. If iteratorRecord.[[Done]] is false, set result to Completion(IteratorClose(iteratorRecord, result)).
+    let result = perform_promise_combinator(
+        agent,
+        iterable,
+        c,
+        &promise_capability,
+        promise_group_type,
+        gc.reborrow(),
+    )
+    .unbind()
+    .bind(gc.nogc());
+    // 4. IfAbruptRejectPromise(promiseResolve, promiseCapability).
+    // 6. IfAbruptRejectPromise(iteratorRecord, promiseCapability).
+    // 8. b. IfAbruptRejectPromise(result, promiseCapability).
+    if let Err(error) = result {
+        call_function(
+            agent,
+            promise_capability.reject.get(agent),
+            Value::Undefined,
+            Some(ArgumentsList::from_mut_value(&mut error.value().unbind())),
+            gc.reborrow(),
+        )
+        .unbind()?;
+    }
     // 9. Return ! result.
-    Ok(result.unbind().into())
+    Ok(promise_capability.promise.get(agent).into())
 }
 
 /// ### [27.2.4.1.2 PerformPromiseAll ( iteratorRecord, constructor, resultCapability, promiseResolve )](https://tc39.es/ecma262/#sec-performpromiseall)
 /// ### [27.2.4.2.1 PerformPromiseAllSettled ( iteratorRecord, constructor, resultCapability, promiseResolve )](https://tc39.es/ecma262/#sec-performpromiseallsettled)
 /// ### [27.2.4.3.1 PerformPromiseAny ( iteratorRecord, constructor, resultCapability, promiseResolve )](https://tc39.es/ecma262/#sec-performpromiseany)
-#[allow(clippy::too_many_arguments)]
-fn perform_promise_group<'gc>(
+/// ### [27.2.4.5.1 PerformPromiseRace ( iteratorRecord, constructor, resultCapability, promiseResolve )](https://tc39.es/ecma262/#sec-performpromiserace)
+///
+/// This also gets `promiseResolve` and the iterator, and closes the iterator
+/// after an error.
+fn perform_promise_combinator<'gc>(
     agent: &mut Agent,
-    iterator: Scoped<Object>,
-    next_method: Function,
-    constructor: Function,
-    result_capability: PromiseCapability,
-    promise_resolve: Function,
-    iterator_done: &mut bool,
-    promise_group_type: PromiseGroupType,
+    iterable: Scoped<Value>,
+    c: Scoped<Object>,
+    result_capability: &ScopedPromiseCapabilityRecord,
+    promise_group_type: Option<PromiseGroupType>,
     mut gc: GcScope<'gc, '_>,
-) -> JsResult<'gc, Promise<'gc>> {
-    let result_capability = result_capability.bind(gc.nogc());
-    let constructor = constructor.scope(agent, gc.nogc());
-    let promise_resolve = promise_resolve.scope(agent, gc.nogc());
-
+) -> JsResult<'gc, ()> {
+    let promise_resolve = get_promise_resolve(agent, c.get(agent), gc.reborrow())
+        .unbind()?
+        .scope(agent, gc.nogc());
+    let iterator_record = get_iterator(agent, iterable.get(agent), false, gc.reborrow())
+        .unbind()?
+        .bind(gc.nogc());
+    let Some(IteratorRecord {
+        iterator,
+        next_method,
+    }) = iterator_record.into_iterator_record()
+    else {
+        // NOTE: This is the error of the first IteratorStepValue, which does
+        // not close the iterator.
+        return Err(agent.throw_exception_with_static_message(
+            ExceptionType::TypeError,
+            "The iterator's next method is not callable",
+            gc.into_nogc(),
+        ));
+    };
+    let iterator = iterator.scope(agent, gc.nogc());
     let next_method = next_method.scope(agent, gc.nogc());
 
     // 1. Let values be a new empty List.
-    let capacity = match iterator.get(agent) {
-        Object::Array(array) => array.len(agent),
-        #[cfg(feature = "set")]
-        Object::Map(map) => map.len(agent),
-        #[cfg(feature = "set")]
-        Object::Set(set) => set.get(agent).set_data.borrow().len() as u32,
-        _ => 0,
-    };
-
-    let result_array = array_create(agent, 0, capacity as usize, None, gc.nogc())
-        .unbind()?
-        .bind(gc.nogc());
-    let result_array = result_array.scope(agent, gc.nogc());
-
     // 2. Let remainingElementsCount be the Record { [[Value]]: 1 }.
-    let promise = result_capability.promise.scope(agent, gc.nogc());
-    let promise_group_reference = agent
-        .heap
-        .create(PromiseGroupRecord {
-            promise_group_type,
-            remaining_elements_count: 1,
-            result_array: result_array.get(agent),
-            promise: promise.get(agent),
-        })
-        .scope(agent, gc.nogc());
-
     // 3. Let index be 0.
-    let mut index = 0;
+    let promise_group = match promise_group_type {
+        Some(promise_group_type) => {
+            let capability = result_capability.get(agent, gc.nogc());
+            Some(
+                PromiseGroup::new(agent, promise_group_type, capability, gc.nogc())
+                    .unbind()?
+                    .scope(agent, gc.nogc()),
+            )
+        }
+        None => None,
+    };
 
     // 4. Repeat,
     loop {
-        let iterator_record = IteratorRecord {
-            iterator: iterator.get(agent),
-            next_method: next_method.get(agent),
-        }
-        .bind(gc.nogc());
-
         // a. Let next be ? IteratorStepValue(iteratorRecord).
-        let next = iterator_step_value(agent, iterator_record.unbind(), gc.reborrow())
-            .unbind()?
-            .bind(gc.nogc());
+        let next = iterator_step_value(
+            agent,
+            IteratorRecord {
+                iterator: iterator.get(agent),
+                next_method: next_method.get(agent),
+            },
+            gc.reborrow(),
+        )
+        .unbind()?
+        .bind(gc.nogc());
 
         // b. If next is done, then
         let Some(next) = next else {
-            *iterator_done = true;
-            let promise_group = promise_group_reference.get(agent).bind(gc.nogc());
-            let data = promise_group.get_mut(agent);
-
             // i. Set remainingElementsCount.[[Value]] to remainingElementsCount.[[Value]] - 1.
-            data.remaining_elements_count -= 1;
-
-            // ii. If remainingElementsCount.[[Value]] = 0, then
-            if data.remaining_elements_count == 0 {
-                // 1. Let valuesArray be CreateArrayFromList(values).
-                let values_array = result_array.get(agent).bind(gc.nogc());
-                // 2. Perform ? Call(resultCapability.[[Resolve]], undefined, « valuesArray »).
-                let result_capability = PromiseCapability {
-                    promise: promise.get(agent).bind(gc.nogc()),
-                    must_be_unresolved: true,
-                };
-                result_capability.unbind().resolve(
-                    agent,
-                    values_array.unbind().into(),
-                    gc.reborrow(),
-                );
+            // ii. If remainingElementsCount.[[Value]] = 0, then ...
+            if let Some(promise_group) = promise_group {
+                promise_group.get(agent).finish_element(agent, gc)?;
             }
-
             // iii. Return resultCapability.[[Promise]].
-            return Ok(promise.get(agent));
+            return Ok(());
         };
 
-        // c. Append undefined to values.
-        let temp_array = result_array.get(agent).bind(gc.nogc());
-        if let Err(err) = temp_array.reserve(agent, 1) {
-            return Err(agent.throw_allocation_exception(err, gc.into_nogc()));
-        }
-        // SAFETY: reserve did not fail.
-        unsafe { temp_array.set_len(agent, index + 1) };
-
-        // d. Let nextPromise be ? Call(promiseResolve, constructor, « next »).
-        let call_result = call_function(
+        let result = perform_promise_combinator_element(
             agent,
-            promise_resolve.get(agent),
-            constructor.get(agent).into(),
-            Some(ArgumentsList::from_mut_value(&mut next.unbind())),
+            next.unbind(),
+            &c,
+            &promise_resolve,
+            result_capability,
+            promise_group.as_ref(),
             gc.reborrow(),
         )
-        .unbind()?
+        .unbind()
         .bind(gc.nogc());
-
-        // Note: as we don't yet support Promise subclassing, if we see a
-        // non-Promise return we wrap it inside a resolved Promise to get
-        // then-chaining.
-        let next_promise = match call_result {
-            Value::Promise(next_promise) => next_promise,
-            _ => Promise::new_resolved(agent, call_result),
-        };
-
-        // e. Let steps be the algorithm steps defined in Promise.all Resolve Element Functions.
-        // f. Let length be the number of non-optional parameters of the function definition in Promise.all Resolve Element Functions.
-        // g. Let onFulfilled be CreateBuiltinFunction(steps, length, "", « [[AlreadyCalled]], [[Index]], [[Values]], [[Capability]], [[RemainingElements]] »).
-        // h. Set onFulfilled.[[AlreadyCalled]] to false.
-        // i. Set onFulfilled.[[Index]] to index.
-        // j. Set onFulfilled.[[Values]] to values.
-        let promise_group = promise_group_reference.get(agent).bind(gc.nogc());
-        promise_group.get_mut(agent).remaining_elements_count += 1;
-        let promise_group = promise_group.unbind();
-
-        // Materialize the resolve + reject *element* functions (spec "Promise.all Resolve
-        // Element Functions", allSettled's resolve/reject, any's reject); each drives the
-        // shared PromiseGroup via `settle` for this `index`. `promise_capability` is unused by
-        // an element function — it carries the result promise only to keep a valid GC slot.
-        let element_slot = PromiseCapability::from_promise(promise.get(agent), true);
-        let on_fulfilled = agent.heap.create(PromiseResolvingFunctionHeapData {
-            object_index: None,
-            promise_capability: element_slot.clone(),
-            resolve_type: PromiseResolvingFunctionType::Resolve,
-            group_element: Some(PromiseGroupElement {
-                promise_group,
-                index,
-                reaction_type: PromiseReactionType::Fulfill,
-                already_called: false,
-            }),
-        });
-        let on_rejected = agent.heap.create(PromiseResolvingFunctionHeapData {
-            object_index: None,
-            promise_capability: element_slot,
-            resolve_type: PromiseResolvingFunctionType::Reject,
-            group_element: Some(PromiseGroupElement {
-                promise_group,
-                index,
-                reaction_type: PromiseReactionType::Reject,
-                already_called: false,
-            }),
-        });
-
-        // n. Perform ? Invoke(nextPromise, "then", « onFulfilled, onRejected »); invoking the
-        //    observable `then` lets an overridden/throwing `then` run and abort the iteration.
-        let mut then_args: [Value; 2] = [on_fulfilled.into(), on_rejected.into()];
-        let then_result = invoke(
-            agent,
-            Value::Promise(next_promise).unbind(),
-            BUILTIN_STRING_MEMORY.then.into(),
-            Some(ArgumentsList::from_mut_slice(&mut then_args)),
-            gc.reborrow(),
-        );
-        if let Err(err) = then_result {
-            *iterator_done = true;
-            let iterator = iterator.get(agent);
+        if let Err(error) = result {
             return Err(iterator_close_with_error(
                 agent,
-                iterator.unbind(),
-                err.unbind(),
+                iterator.get(agent),
+                error.unbind(),
                 gc,
             ));
         }
-
-        // o. Set index to index + 1.
-        index += 1;
     }
 }
 
-/// ### [27.2.4.5.1 PerformPromiseRace ( iteratorRecord, constructor, resultCapability, promiseResolve )](https://tc39.es/ecma262/#sec-performpromiserace)
-#[allow(clippy::too_many_arguments)]
-fn perform_promise_race<'gc>(
+/// The steps for one value of the iterator.
+fn perform_promise_combinator_element<'gc>(
     agent: &mut Agent,
-    iterator: Scoped<Object>,
-    next_method: Function,
-    constructor: Function,
-    result_capability: PromiseCapability,
-    promise_resolve: Function,
-    iterator_done: &mut bool,
+    next: Value,
+    c: &Scoped<Object>,
+    promise_resolve: &Scoped<Function>,
+    result_capability: &ScopedPromiseCapabilityRecord,
+    promise_group: Option<&Scoped<PromiseGroup>>,
     mut gc: GcScope<'gc, '_>,
-) -> JsResult<'gc, Promise<'gc>> {
-    let result_capability = result_capability.bind(gc.nogc());
-    let constructor = constructor.scope(agent, gc.nogc());
-    let promise_resolve = promise_resolve.scope(agent, gc.nogc());
-    let next_method = next_method.scope(agent, gc.nogc());
-    let promise = result_capability.promise.scope(agent, gc.nogc());
-
-    // The result capability's shared resolve/reject functions (spec NewPromiseCapability),
-    // created once and passed to each element's own observable `then`. Invoking the real
-    // `then` method (rather than internal reaction wiring) is what lets an overridden or
-    // throwing `then` run and abort the iteration via IteratorClose — without it, an
-    // infinite iterable looped forever because nothing ever threw.
-    let shared_capability = PromiseCapability::from_promise(promise.get(agent), true);
-    let resolve_function = agent
-        .heap
-        .create(PromiseResolvingFunctionHeapData {
-            object_index: None,
-            promise_capability: shared_capability.clone(),
-            resolve_type: PromiseResolvingFunctionType::Resolve,
-            group_element: None,
-        })
-        .scope(agent, gc.nogc());
-    let reject_function = agent
-        .heap
-        .create(PromiseResolvingFunctionHeapData {
-            object_index: None,
-            promise_capability: shared_capability,
-            resolve_type: PromiseResolvingFunctionType::Reject,
-            group_element: None,
-        })
-        .scope(agent, gc.nogc());
-
-    loop {
-        let iterator_record = IteratorRecord {
-            iterator: iterator.get(agent),
-            next_method: next_method.get(agent),
+) -> JsResult<'gc, ()> {
+    let next = next.bind(gc.nogc());
+    // c. Append undefined to values.
+    let element = match promise_group {
+        Some(promise_group) => {
+            let index = promise_group
+                .get(agent)
+                .append_element(agent, gc.nogc())
+                .unbind()?;
+            Some((promise_group, index))
         }
-        .bind(gc.nogc());
-
-        // a. Let next be ? IteratorStepValue(iteratorRecord).
-        let next = iterator_step_value(agent, iterator_record.unbind(), gc.reborrow())
-            .unbind()?
-            .bind(gc.nogc());
-
-        // b. If next is done, set iteratorRecord.[[Done]] and return resultCapability.[[Promise]].
-        let Some(next) = next else {
-            *iterator_done = true;
-            return Ok(promise.get(agent));
-        };
-
-        // c. Let nextPromise be ? Call(promiseResolve, constructor, « next »).
-        let call_result = call_function(
-            agent,
-            promise_resolve.get(agent),
-            constructor.get(agent).into(),
-            Some(ArgumentsList::from_mut_value(&mut next.unbind())),
-            gc.reborrow(),
-        )
-        .unbind()?
-        .bind(gc.nogc());
-
-        let next_promise = match call_result {
-            Value::Promise(next_promise) => next_promise,
-            _ => Promise::new_resolved(agent, call_result),
-        };
-
-        // d. Let result be Completion(Invoke(nextPromise, "then",
-        //    « resultCapability.[[Resolve]], resultCapability.[[Reject]] »)).
-        let mut then_args: [Value; 2] = [
-            resolve_function.get(agent).into(),
-            reject_function.get(agent).into(),
-        ];
-        let then_result = invoke(
-            agent,
-            Value::Promise(next_promise).unbind(),
-            BUILTIN_STRING_MEMORY.then.into(),
-            Some(ArgumentsList::from_mut_slice(&mut then_args)),
-            gc.reborrow(),
-        );
-
-        // e. IfAbruptCloseIterator(result, iteratorRecord).
-        if let Err(err) = then_result {
-            // IteratorClose sets iteratorRecord.[[Done]]; mark it so the caller's own
-            // abrupt-close wrapper does not close (and call `return`) a second time.
-            *iterator_done = true;
-            let iterator = iterator.get(agent);
-            return Err(iterator_close_with_error(
-                agent,
-                iterator.unbind(),
-                err.unbind(),
-                gc,
-            ));
-        }
-    }
-}
-
-fn throw_promise_subclassing_not_supported<'a>(
-    agent: &mut Agent,
-    gc: NoGcScope<'a, '_>,
-) -> JsError<'a> {
-    agent.throw_exception_with_static_message(
-        ExceptionType::Error,
-        "Promise subclassing is not supported",
-        gc,
+        None => None,
+    };
+    // d. Let nextPromise be ? Call(promiseResolve, constructor, « next »).
+    let next_promise = call_function(
+        agent,
+        promise_resolve.get(agent),
+        c.get(agent).into(),
+        Some(ArgumentsList::from_mut_value(&mut next.unbind())),
+        gc.reborrow(),
     )
+    .unbind()?
+    .bind(gc.nogc());
+    // e. Let onFulfilled and onRejected be the functions for this element.
+    let (on_fulfilled, on_rejected) = match element {
+        Some((promise_group, index)) => {
+            promise_group
+                .get(agent)
+                .create_element_functions(agent, index, gc.nogc())
+        }
+        None => {
+            let result_capability = result_capability.get(agent, gc.nogc());
+            (
+                result_capability.resolve.into(),
+                result_capability.reject.into(),
+            )
+        }
+    };
+    // f. Perform ? Invoke(nextPromise, "then", « onFulfilled, onRejected »).
+    invoke(
+        agent,
+        next_promise.unbind(),
+        BUILTIN_STRING_MEMORY.then.into(),
+        Some(ArgumentsList::from_mut_slice(&mut [
+            on_fulfilled.unbind(),
+            on_rejected.unbind(),
+        ])),
+        gc,
+    )?;
+    Ok(())
 }

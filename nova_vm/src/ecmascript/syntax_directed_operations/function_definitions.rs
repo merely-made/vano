@@ -256,11 +256,9 @@ pub(crate) fn evaluate_async_function_body<'a>(
     let function_object = function_object.bind(gc.nogc());
     let scoped_function_object = function_object.scope(agent, gc.nogc());
     // 1. Let promiseCapability be ! NewPromiseCapability(%Promise%).
-    let PromiseCapability {
-        promise,
-        must_be_unresolved,
-    } = PromiseCapability::new(agent, gc.nogc());
-    let promise = promise.scope(agent, gc.nogc());
+    let promise = PromiseCapability::new(agent, gc.nogc())
+        .promise()
+        .scope(agent, gc.nogc());
     // 2. Let declResult be Completion(FunctionDeclarationInstantiation(functionObject, argumentsList)).
     // 3. If declResult is an abrupt completion, then
     // 4. Else,
@@ -286,8 +284,7 @@ pub(crate) fn evaluate_async_function_body<'a>(
     )
     .unbind();
     if let ExecutionResult::Return(result) = result {
-        let promise_capability =
-            PromiseCapability::from_promise(promise.get(agent), must_be_unresolved);
+        let promise_capability = PromiseCapability::from_promise(promise.get(agent), true);
         // [27.7.5.2 AsyncBlockStart ( promiseCapability, asyncBody, asyncContext )](https://tc39.es/ecma262/#sec-asyncblockstart)
         // 2. e. If result is a normal completion, then
         //       i. Perform ! Call(promiseCapability.[[Resolve]], undefined, « undefined »).
@@ -307,7 +304,7 @@ pub(crate) fn evaluate_async_function_body<'a>(
         // NOTE: Handled above, as it can run script.
         ExecutionResult::Return(_) => unreachable!(),
         ExecutionResult::Throw(err) => {
-            let promise_capability = PromiseCapability::from_promise(promise, must_be_unresolved);
+            let promise_capability = PromiseCapability::from_promise(promise, true);
             // [27.7.5.2 AsyncBlockStart ( promiseCapability, asyncBody, asyncContext )](https://tc39.es/ecma262/#sec-asyncblockstart)
             // 2. g. i. Assert: result is a throw completion.
             //       ii. Perform ! Call(promiseCapability.[[Reject]], undefined, « result.[[Value]] »).
@@ -322,7 +319,7 @@ pub(crate) fn evaluate_async_function_body<'a>(
             // which resume execution of the function.
             // 2. Let promise be ? PromiseResolve(%Promise%, value).
 
-            let promise_capability = PromiseCapability::from_promise(promise, must_be_unresolved);
+            let promise_capability = PromiseCapability::from_promise(promise, true);
 
             // NOTE: the execution context has to be cloned because it will be popped when we
             // return to `ECMAScriptFunction::internal_call`. Popping it here rather than

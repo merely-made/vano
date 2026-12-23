@@ -127,10 +127,8 @@ impl AsyncFromSyncIteratorPrototype {
         let value = value.map(|v| v.get(agent).bind(gc.nogc()));
 
         // 7. IfAbruptRejectPromise(return, promiseCapability).
-        let promise_capability = PromiseCapability {
-            promise: scoped_promise.get(agent).bind(gc.nogc()),
-            must_be_unresolved: true,
-        };
+        let promise_capability =
+            PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
         let r#return = if_abrupt_reject_promise_m!(agent, r#return, promise_capability, gc);
         // 8. If return is undefined, then
         let Some(r#return) = r#return else {
@@ -169,10 +167,8 @@ impl AsyncFromSyncIteratorPrototype {
             .bind(gc.nogc())
         };
         // 11. IfAbruptRejectPromise(result, promiseCapability).
-        let promise_capability = PromiseCapability {
-            promise: scoped_promise.get(agent).bind(gc.nogc()),
-            must_be_unresolved: true,
-        };
+        let promise_capability =
+            PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
         let result = if_abrupt_reject_promise_m!(agent, result, promise_capability, gc);
         // 12. If result is not an Object, then
         let Ok(result) = Object::try_from(result) else {
@@ -183,11 +179,11 @@ impl AsyncFromSyncIteratorPrototype {
                 "Iterator protocol violation: return method returned non-object value",
                 gc,
             );
-            let promise_capability = PromiseCapability {
+            let promise_capability = PromiseCapability::from_promise(
                 // SAFETY: scoped_promise is not shared.
-                promise: unsafe { scoped_promise.take(agent).bind(gc) },
-                must_be_unresolved: true,
-            };
+                unsafe { scoped_promise.take(agent).bind(gc) },
+                true,
+            );
             promise_capability.reject(agent, error, gc);
             // b. Return promiseCapability.[[Promise]].
             return promise_capability.promise();
@@ -196,11 +192,11 @@ impl AsyncFromSyncIteratorPrototype {
         async_from_sync_iterator_continuation(
             agent,
             result.unbind(),
-            PromiseCapability {
+            PromiseCapability::from_promise(
                 // SAFETY: scoped_promise is not shared.
-                promise: unsafe { scoped_promise.take(agent) },
-                must_be_unresolved: true,
-            },
+                unsafe { scoped_promise.take(agent) },
+                true,
+            ),
             // SAFETY: scoped_sync_iterator is not shared.
             unsafe { scoped_sync_iterator.take(agent) },
             false,
@@ -241,10 +237,8 @@ impl AsyncFromSyncIteratorPrototype {
         .unbind()
         .bind(gc.nogc());
         // 7. IfAbruptRejectPromise(throw, promiseCapability).
-        let promise_capability = PromiseCapability {
-            promise: scoped_promise.get(agent).bind(gc.nogc()),
-            must_be_unresolved: true,
-        };
+        let promise_capability =
+            PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
         let throw = if_abrupt_reject_promise_m!(agent, throw, promise_capability, gc);
         // SAFETY: value is not shared.
         let value = unsafe { value.take(agent) }.bind(gc.nogc());
@@ -266,10 +260,8 @@ impl AsyncFromSyncIteratorPrototype {
             .unbind()
             .bind(gc.nogc());
             // d. IfAbruptRejectPromise(result, promiseCapability).
-            let promise_capability = PromiseCapability {
-                promise: scoped_promise.get(agent).bind(gc.nogc()),
-                must_be_unresolved: true,
-            };
+            let promise_capability =
+                PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
             if_abrupt_reject_promise_m!(agent, result, promise_capability, gc);
             // e. NOTE: The next step throws a TypeError to indicate that there
             //    was a protocol violation: syncIterator does not have a throw
@@ -285,10 +277,8 @@ impl AsyncFromSyncIteratorPrototype {
                 "Iterator protocol violation: no throw method found",
                 gc,
             );
-            let promise_capability = PromiseCapability {
-                promise: scoped_promise.get(agent).bind(gc),
-                must_be_unresolved: true,
-            };
+            let promise_capability =
+                PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc), true);
             promise_capability.reject(agent, error, gc);
             // h. Return promiseCapability.[[Promise]].
             return promise_capability.promise();
@@ -309,10 +299,8 @@ impl AsyncFromSyncIteratorPrototype {
         .bind(gc.nogc());
 
         // 11. IfAbruptRejectPromise(result, promiseCapability).
-        let promise_capability = PromiseCapability {
-            promise: scoped_promise.get(agent).bind(gc.nogc()),
-            must_be_unresolved: true,
-        };
+        let promise_capability =
+            PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
         let result = if_abrupt_reject_promise_m!(agent, result, promise_capability, gc);
         // 12. If result is not an Object, then
         let Ok(result) = Object::try_from(result) else {
@@ -323,11 +311,11 @@ impl AsyncFromSyncIteratorPrototype {
                 "Iterator protocol violation: throw method returned non-object value",
                 gc,
             );
-            let promise_capability = PromiseCapability {
+            let promise_capability = PromiseCapability::from_promise(
                 // SAFETY: scoped_promise is not shared.
-                promise: unsafe { scoped_promise.take(agent).bind(gc) },
-                must_be_unresolved: true,
-            };
+                unsafe { scoped_promise.take(agent).bind(gc) },
+                true,
+            );
             promise_capability.reject(agent, error, gc);
             // b. Return promiseCapability.[[Promise]].
             return promise_capability.promise();
@@ -337,11 +325,11 @@ impl AsyncFromSyncIteratorPrototype {
         async_from_sync_iterator_continuation(
             agent,
             result.unbind(),
-            PromiseCapability {
+            PromiseCapability::from_promise(
                 // SAFETY: scoped_promise is not shared.
-                promise: unsafe { scoped_promise.take(agent) },
-                must_be_unresolved: true,
-            },
+                unsafe { scoped_promise.take(agent) },
+                true,
+            ),
             // SAFETY: scoped_sync_iterator is not shared.
             unsafe { scoped_sync_iterator.take(agent) },
             true,
@@ -370,7 +358,6 @@ pub(crate) fn async_from_sync_iterator_continuation<'a>(
     let scoped_promise = promise_capability.promise.scope(agent, gc.nogc());
     let sync_iterator = sync_iterator.scope(agent, gc.nogc());
     let scoped_result = result.scope(agent, gc.nogc());
-    let must_be_unresolved = promise_capability.must_be_unresolved;
     // 1. NOTE: Because promiseCapability is derived from the intrinsic
     //    %Promise%, the calls to promiseCapability.[[Reject]] entailed by the
     //    use IfAbruptRejectPromise below are guaranteed not to throw.
@@ -379,10 +366,8 @@ pub(crate) fn async_from_sync_iterator_continuation<'a>(
         .unbind()
         .bind(gc.nogc());
     // 3. IfAbruptRejectPromise(done, promiseCapability).
-    let mut promise_capability = PromiseCapability {
-        promise: scoped_promise.get(agent).bind(gc.nogc()),
-        must_be_unresolved,
-    };
+    let mut promise_capability =
+        PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
     let done = if_abrupt_reject_promise_m!(agent, done, promise_capability, gc);
     // 4. Let value be Completion(IteratorValue(result)).
     // SAFETY: scoped_result is not shared.
@@ -391,10 +376,8 @@ pub(crate) fn async_from_sync_iterator_continuation<'a>(
         .unbind()
         .bind(gc.nogc());
     // 5. IfAbruptRejectPromise(value, promiseCapability).
-    promise_capability = PromiseCapability {
-        promise: scoped_promise.get(agent).bind(gc.nogc()),
-        must_be_unresolved,
-    };
+    promise_capability =
+        PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
     let value = if_abrupt_reject_promise_m!(agent, value, promise_capability, gc);
     // 6. Let valueWrapper be Completion(PromiseResolve(%Promise%, value)).
     let mut value_wrapper = Promise::resolve(agent, value.unbind(), gc.reborrow())
@@ -416,10 +399,8 @@ pub(crate) fn async_from_sync_iterator_continuation<'a>(
         .unbind()
         .bind(gc.nogc()));
     }
-    promise_capability = PromiseCapability {
-        promise: scoped_promise.get(agent).bind(gc.nogc()),
-        must_be_unresolved,
-    };
+    promise_capability =
+        PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
     // 8. IfAbruptRejectPromise(valueWrapper, promiseCapability).
     let value_wrapper = if_abrupt_reject_promise_m!(agent, value_wrapper, promise_capability, gc);
     // 9. Let unwrap be a new Abstract Closure with parameters (v) that
@@ -449,16 +430,14 @@ pub(crate) fn async_from_sync_iterator_continuation<'a>(
         )
     };
     // 14. Perform PerformPromiseThen(valueWrapper, onFulfilled, onRejected, promiseCapability).
-    let promise_capability = PromiseCapability {
-        promise: scoped_promise.get(agent).bind(gc.nogc()),
-        must_be_unresolved,
-    };
+    let promise_capability =
+        PromiseCapability::from_promise(scoped_promise.get(agent).bind(gc.nogc()), true);
     inner_promise_then(
         agent,
         value_wrapper,
         on_fulfilled,
         on_rejected,
-        Some(promise_capability),
+        Some(promise_capability.into()),
         gc.nogc(),
     );
     // 15. Return promiseCapability.[[Promise]].

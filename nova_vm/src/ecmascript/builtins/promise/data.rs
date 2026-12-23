@@ -20,9 +20,10 @@ pub(crate) enum PromiseState<'a> {
     Pending {
         fulfill_reactions: Option<PromiseReactions<'a>>,
         reject_reactions: Option<PromiseReactions<'a>>,
-        /// True if the resolution state of this promise depends on another
-        /// promise or thenable that hasn't fulfilled or rejected yet.
-        is_resolved: bool,
+        /// How often this promise has been resolved with another promise or
+        /// thenable that hasn't fulfilled or rejected yet. Unless this is 0,
+        /// the state of this promise depends on the last one of them.
+        times_resolved: u32,
     },
     Fulfilled {
         promise_result: Value<'a>,
@@ -38,7 +39,7 @@ impl Default for PromiseState<'_> {
         Self::Pending {
             fulfill_reactions: None,
             reject_reactions: None,
-            is_resolved: false,
+            times_resolved: 0,
         }
     }
 }
@@ -113,7 +114,7 @@ impl HeapMarkAndSweep for PromiseState<'static> {
             PromiseState::Pending {
                 fulfill_reactions,
                 reject_reactions,
-                is_resolved: _,
+                times_resolved: _,
             } => {
                 fulfill_reactions.mark_values(queues);
                 reject_reactions.mark_values(queues);
@@ -133,7 +134,7 @@ impl HeapMarkAndSweep for PromiseState<'static> {
             PromiseState::Pending {
                 fulfill_reactions,
                 reject_reactions,
-                is_resolved: _,
+                times_resolved: _,
             } => {
                 fulfill_reactions.sweep_values(compactions);
                 reject_reactions.sweep_values(compactions);
