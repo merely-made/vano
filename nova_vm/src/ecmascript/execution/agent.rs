@@ -1880,23 +1880,10 @@ impl HeapMarkAndSweep for Agent {
             unsafe { vm_ptr.as_ref() }.mark_values(queues);
         });
         global_symbol_registry.mark_values(queues);
-        let mut last_filled_global_value = None;
-        heap.globals
-            .borrow()
-            .iter()
-            .enumerate()
-            .for_each(|(i, &value)| {
-                if value != HeapRootData::Empty {
-                    value.mark_values(queues);
-                    last_filled_global_value = Some(i);
-                }
-            });
+        let mut globals = heap.globals.borrow_mut();
+        globals.iter().for_each(|value| value.mark_values(queues));
         // Remove as many `None` global values without moving any `Some(Value)` values.
-        if let Some(last_filled_global_value) = last_filled_global_value {
-            heap.globals
-                .borrow_mut()
-                .truncate(last_filled_global_value + 1);
-        }
+        globals.trim();
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {

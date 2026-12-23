@@ -2120,16 +2120,12 @@ fn test_heap_gc() {
     let obj = HeapRootData::from(
         OrdinaryObject::create_object(&mut agent, None, &[]).expect("Should perform GC here"),
     );
-    agent.heap.globals.borrow_mut().push(obj);
+    agent.heap.globals.borrow_mut().insert(obj);
     heap_gc(&mut agent, &mut [], gc.reborrow());
 
     assert_eq!(agent.heap.objects.len(), 1);
     assert_eq!(agent.heap.elements.e2pow4.values.len(), 0);
-    assert!(agent.heap.globals.borrow().last().is_some());
-    println!(
-        "Global #1: {:#?}",
-        agent.heap.globals.borrow().last().unwrap()
-    );
+    assert_eq!(agent.heap.globals.borrow().iter().count(), 1);
 }
 
 #[test]
@@ -2208,12 +2204,11 @@ fn ephemeron_value_survives_a_key_marked_in_the_final_queue() {
         WeakKey::Symbol(second_key),
         Value::from(payload),
     );
-    let key_root = agent.heap.globals.borrow().len();
-    agent.heap.globals.borrow_mut().extend([
-        HeapRootData::Symbol(first_key),
-        HeapRootData::WeakMap(first_map),
-        HeapRootData::WeakMap(second_map),
-    ]);
+    let mut globals = agent.heap.globals.borrow_mut();
+    let key_root = globals.insert(HeapRootData::Symbol(first_key));
+    globals.insert(HeapRootData::WeakMap(first_map));
+    globals.insert(HeapRootData::WeakMap(second_map));
+    drop(globals);
     let (mut gc, mut scope) = unsafe { GcScope::create_root() };
     let mut gc = GcScope::new(&mut gc, &mut scope);
 
@@ -2230,7 +2225,7 @@ fn ephemeron_value_survives_a_key_marked_in_the_final_queue() {
 
     // The maps themselves are still rooted. Removing the only strong key must
     // nevertheless release the entire chain, so this is not strong-map tracing.
-    agent.heap.globals.borrow_mut()[key_root] = HeapRootData::Empty;
+    agent.heap.globals.borrow_mut().take(key_root);
     heap_gc(&mut agent, &mut [], gc.reborrow());
     assert_eq!(
         agent.heap.objects.len(),

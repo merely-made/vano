@@ -58,7 +58,7 @@ use crate::{
         ScriptRecord, SourceCodeHeapData, SourceTextModuleHeap, String, StringIteratorHeapData,
         StringRecord, SymbolHeapData,
     },
-    engine::{ExecutableHeapData, HeapRootData},
+    engine::{ExecutableHeapData, GlobalRoots},
 };
 #[cfg(feature = "array-buffer")]
 use ahash::AHashMap;
@@ -100,7 +100,7 @@ pub(crate) struct Heap {
     pub(crate) executables: Vec<ExecutableHeapData<'static>>,
     pub(crate) finalization_registries: SoAVec<FinalizationRegistryRecord<'static>>,
     pub(crate) generators: Vec<GeneratorHeapData<'static>>,
-    pub(crate) globals: RefCell<Vec<HeapRootData>>,
+    pub(crate) globals: RefCell<GlobalRoots>,
     pub(crate) maps: SoAVec<MapHeapData<'static>>,
     pub(crate) map_iterators: Vec<MapIteratorHeapData<'static>>,
     pub(crate) numbers: Vec<NumberHeapData>,
@@ -401,7 +401,7 @@ impl Heap {
             source_codes: Vec::with_capacity(0),
             finalization_registries: SoAVec::with_capacity(0).expect("Failed to allocate Heap"),
             generators: Vec::with_capacity(1024),
-            globals: RefCell::new(Vec::with_capacity(1024)),
+            globals: RefCell::new(GlobalRoots::with_capacity(1024)),
             maps: SoAVec::with_capacity(128).expect("Failed to allocate Heap"),
             map_iterators: Vec::with_capacity(128),
             modules: Vec::with_capacity(0),

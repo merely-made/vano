@@ -2,7 +2,7 @@ use core::marker::PhantomData;
 
 use crate::{
     ecmascript::Agent,
-    engine::{HeapRootData, HeapRootRef, NoGcScope, Rootable},
+    engine::{NoGcScope, Rootable},
 };
 
 /// # Global heap root
@@ -29,23 +29,7 @@ impl<T: Rootable> Global<T> {
             }
             Err(heap_data) => heap_data,
         };
-        let value = heap_root_data;
-        let mut globals = agent.heap.globals.borrow_mut();
-        let reused_index = globals.iter_mut().enumerate().find_map(|(index, entry)| {
-            if entry == &HeapRootData::Empty {
-                *entry = value;
-                Some(index)
-            } else {
-                None
-            }
-        });
-        let heap_ref = if let Some(reused_index) = reused_index {
-            HeapRootRef::from_index(reused_index)
-        } else {
-            let next_index = globals.len();
-            globals.push(value);
-            HeapRootRef::from_index(next_index)
-        };
+        let heap_ref = agent.heap.globals.borrow_mut().insert(heap_root_data);
         Self(T::from_heap_ref(heap_ref), Default::default())
     }
 
@@ -60,15 +44,7 @@ impl<T: Rootable> Global<T> {
             Err(heap_ref) => heap_ref,
         };
         // Leave an `Empty` in the index and return the value
-        let heap_data = core::mem::replace(
-            agent
-                .heap
-                .globals
-                .borrow_mut()
-                .get_mut(heap_ref.to_index())
-                .unwrap(),
-            HeapRootData::Empty,
-        );
+        let heap_data = agent.heap.globals.borrow_mut().take(heap_ref);
         let Some(value) = T::from_heap_data(heap_data) else {
             panic!("Invalid Global returned different type than expected");
         };
@@ -85,12 +61,7 @@ impl<T: Rootable> Global<T> {
             }
             Err(heap_ref) => heap_ref,
         };
-        let heap_data = *agent
-            .heap
-            .globals
-            .borrow()
-            .get(heap_ref.to_index())
-            .unwrap();
+        let heap_data = agent.heap.globals.borrow().get(heap_ref);
         let Some(value) = T::from_heap_data(heap_data) else {
             panic!("Invalid Global returned different type than expected");
         };

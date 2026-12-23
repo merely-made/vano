@@ -3,11 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 mod global;
+mod global_roots;
 mod scoped;
 
 pub use global::*;
 pub use scoped::*;
 
+pub(crate) use global_roots::GlobalRoots;
 pub(crate) use private::{HeapRootCollection, Rootable, RootableCollection};
 
 #[cfg(feature = "date")]
