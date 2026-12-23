@@ -15,7 +15,7 @@ use oxc_ast::{AstKind, ast};
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_parser::{Parser, ParserReturn};
 use oxc_semantic::{AstNodes, Scoping, SemanticBuilder, SemanticBuilderReturn};
-use oxc_span::{SourceType, Span};
+use oxc_span::{GetSpan, SourceType, Span};
 
 use crate::{
     ecmascript::{HeapString, String, execution::Agent},
@@ -189,6 +189,7 @@ impl<'a> SourceCode<'a> {
 
         let source_text: Arc<str> = Arc::from(source_text);
         let mut allocator = Allocator::new();
+        let is_direct_eval = matches!(source_type, SourceCodeType::Eval { direct: true, .. });
 
         let parser_result = match source_type {
             SourceCodeType::Script { strict } | SourceCodeType::Eval { strict, .. } => {
@@ -210,11 +211,14 @@ impl<'a> SourceCode<'a> {
                         return Err(sloppy_errors);
                     }
                     let SemanticBuilderReturn {
-                        errors: sloppy_errors,
-                        ..
+                        errors: mut sloppy_errors,
+                        semantic,
                     } = SemanticBuilder::new()
                         .with_check_syntax_error(true)
                         .build(&sloppy_program);
+                    if is_direct_eval {
+                        retain_eval_errors(agent, &mut sloppy_errors, semantic.nodes(), gc);
+                    }
 
                     if !sloppy_errors.is_empty() {
                         return Err(sloppy_errors);
@@ -260,9 +264,15 @@ impl<'a> SourceCode<'a> {
             return Err(errors);
         }
 
-        let SemanticBuilderReturn { errors, semantic } = SemanticBuilder::new()
+        let SemanticBuilderReturn {
+            mut errors,
+            semantic,
+        } = SemanticBuilder::new()
             .with_check_syntax_error(true)
             .build(&program);
+        if is_direct_eval {
+            retain_eval_errors(agent, &mut errors, semantic.nodes(), gc);
+        }
 
         if !errors.is_empty() {
             return Err(errors);
@@ -348,6 +358,63 @@ impl<'a> SourceCode<'a> {
     pub(crate) fn get_nodes<'agent>(self, agent: &'agent Agent) -> &'agent AstNodes<'a> {
         &self.get(agent).parsed.nodes
     }
+}
+
+/// Remove the errors that the parser finds in the text of a direct eval but
+/// that depend on the code that calls eval.
+///
+/// The parser checks the text as if it was a Script, where `super`,
+/// `new.target`, and Private Names are not allowed outside of functions and
+/// classes. PerformEval allows them if the calling code does; it checks the
+/// first two itself after parsing.
+fn retain_eval_errors(
+    agent: &Agent,
+    errors: &mut Vec<OxcDiagnostic>,
+    nodes: &AstNodes,
+    gc: NoGcScope,
+) {
+    errors.retain(|error| {
+        let message = error.message.as_ref();
+        if let Some(name) = message
+            .strip_prefix("Private identifier '#")
+            .or_else(|| message.strip_prefix("Private field '#"))
+        {
+            let name = name.split('\'').next().unwrap_or_default();
+            return !agent
+                .current_private_environment(gc)
+                .is_some_and(|env| env.has_private_identifier(agent, name));
+        }
+        if !message.starts_with("'super' can only be referenced in")
+            && !message.starts_with("Super calls are not permitted outside constructors")
+            && !message.starts_with("Unexpected new.target expression")
+        {
+            return true;
+        }
+        let Some(label) = error.labels.as_ref().and_then(|labels| labels.first()) else {
+            return true;
+        };
+        let start = label.offset() as u32;
+        let span = Span::new(start, start + label.len() as u32);
+        let node = nodes.iter().find(|node| {
+            node.kind().span() == span
+                && matches!(
+                    node.kind(),
+                    AstKind::Super(_) | AstKind::CallExpression(_) | AstKind::MetaProperty(_)
+                )
+        });
+        // Functions, fields, and static blocks in the text have their own
+        // `super` and `new.target`.
+        node.is_none_or(|node| {
+            nodes.ancestor_kinds(node.id()).any(|kind| match kind {
+                AstKind::Function(_) | AstKind::StaticBlock(_) => true,
+                AstKind::PropertyDefinition(field) => field
+                    .value
+                    .as_ref()
+                    .is_some_and(|value| value.span().contains_inclusive(span)),
+                _ => false,
+            })
+        })
+    });
 }
 
 struct ParsedSourceCode {

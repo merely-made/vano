@@ -249,6 +249,18 @@ pub(crate) fn resolve_private_identifier(
 }
 
 impl<'e> PrivateEnvironment<'e> {
+    /// Returns true if this environment or one around it has a Private Name
+    /// with the given description.
+    pub(crate) fn has_private_identifier(self, agent: &Agent, identifier: &str) -> bool {
+        let data = self.get_data(agent);
+        data.names
+            .keys()
+            .any(|name| name.as_bytes_(agent) == identifier.as_bytes())
+            || data
+                .outer_private_environment
+                .is_some_and(|outer| outer.has_private_identifier(agent, identifier))
+    }
+
     fn get_data(self, agent: &Agent) -> &PrivateEnvironmentRecord {
         agent.heap.environments.get_private_environment(self)
     }

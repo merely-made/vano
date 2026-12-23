@@ -127,3 +127,18 @@ fn private_names_of_proxies_tests() {
 fn destructuring_order_tests() {
     run_test_file("destructuringOrder.test.js");
 }
+
+#[test]
+fn class_element_super_tests() {
+    run_test_file("classElementSuper.test.js");
+}
+
+#[test]
+fn class_field_scope_tests() {
+    run_test_file("classFieldScope.test.js");
+}
+
+#[test]
+fn eval_in_class_tests() {
+    run_test_file("evalInClass.test.js");
+}

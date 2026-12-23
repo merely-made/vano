@@ -18,8 +18,8 @@ use crate::{
         Realm, ScriptOrModule, SourceCode, String, ThisBindingStatus, Value,
         evaluate_async_function_body, evaluate_async_generator_body, evaluate_function_body,
         evaluate_generator_body, function_handle, get_active_script_or_module,
-        new_function_environment, ordinary_create_from_constructor,
-        ordinary_object_create_with_intrinsics, to_object,
+        initialize_ecmascript_class_instance_elements, new_function_environment,
+        ordinary_create_from_constructor, ordinary_object_create_with_intrinsics, to_object,
     },
     engine::{Bindable, Executable, GcScope, NoGcScope, Scopable, bindable_handle},
     heap::{
@@ -308,6 +308,16 @@ impl<'a> ECMAScriptFunction<'a> {
         self.get(agent).compiled_bytecode.unwrap().unbind()
     }
 
+    /// Get the code that adds a class's fields and private elements to a new
+    /// instance, if this is the class's constructor and its own code does not
+    /// begin with that work.
+    #[inline]
+    pub(crate) fn get_instance_initializer(self, agent: &Agent) -> Option<Executable<'a>> {
+        self.get(agent)
+            .compiled_bytecode
+            .and_then(|bytecode| bytecode.get(agent).instance_initializer)
+    }
+
     #[inline]
     pub(crate) fn get_source_code(self, agent: &Agent) -> SourceCode<'a> {
         self.get(agent).ecmascript_function.source_code
@@ -561,16 +571,41 @@ impl<'a> FunctionInternalProperties<'a> for ECMAScriptFunction<'a> {
                 this_argument.unwrap().into(),
                 gc.nogc(),
             );
-            // b. Let initializeResult be Completion(InitializeInstanceElements(thisArgument, F)).
-            // c. If initializeResult is an abrupt completion, then
-            //    i. Remove calleeContext from the execution context stack and
-            //       restore callerContext as the running execution context.
-            //    ii. Return ? initializeResult.
-            // TODO: Classes.
         }
 
         let scoped_constructor_env = constructor_env.scope(agent, gc.nogc());
         let scoped_this_argument = this_argument.map(|f| f.scope(agent, gc.nogc()));
+
+        if is_base && f.get_instance_initializer(agent).is_some() {
+            let scoped_self_fn = f.scope(agent, gc.nogc());
+            let unbound_this_argument = this_argument.unwrap().unbind();
+            let unbound_f = f.unbind();
+            let mut args = arguments_list.unbind();
+            // b. Let initializeResult be Completion(InitializeInstanceElements(thisArgument, F)).
+            let initialize_result = args.with_scoped(
+                agent,
+                |agent, _, gc| {
+                    initialize_ecmascript_class_instance_elements(
+                        agent,
+                        unbound_this_argument,
+                        unbound_f,
+                        gc,
+                    )
+                },
+                gc.reborrow(),
+            );
+            // c. If initializeResult is an abrupt completion, then
+            if let Err(err) = initialize_result {
+                let err = err.unbind();
+                // i. Remove calleeContext from the execution context stack and
+                //    restore callerContext as the running execution context.
+                agent.pop_execution_context();
+                // ii. Return ? initializeResult.
+                return Err(err.bind(gc.into_nogc()));
+            }
+            f = scoped_self_fn.get(agent).bind(gc.nogc());
+            arguments_list = args.bind(gc.nogc());
+        }
 
         // 8. Let result be Completion(OrdinaryCallEvaluateBody(F, argumentsList)).
         let result =

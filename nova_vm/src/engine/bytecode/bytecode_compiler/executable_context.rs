@@ -46,6 +46,8 @@ pub(super) struct ExecutableContext<'agent, 'gc, 'scope> {
     /// Arrow function expressions being built
     arrow_function_expressions: Vec<ArrowFunctionExpression>,
     class_initializers: Vec<ClassInitializer<'gc>>,
+    /// The code that runs before this code to set up an instance of its class
+    instance_initializer: Option<Executable<'gc>>,
 }
 
 impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
@@ -62,6 +64,7 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
             function_expressions: Vec::new(),
             arrow_function_expressions: Vec::new(),
             class_initializers: Vec::new(),
+            instance_initializer: None,
         }
     }
 
@@ -153,6 +156,7 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
             function_expressions: self.function_expressions.unbind().into_boxed_slice(),
             arrow_function_expressions: self.arrow_function_expressions.into_boxed_slice(),
             class_initializers: self.class_initializers.unbind().into_boxed_slice(),
+            instance_initializer: self.instance_initializer.unbind(),
         })
     }
 
@@ -458,10 +462,6 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         self.current_instruction_pointer_is_unreachable = false;
     }
 
-    pub(super) fn get_next_class_initializer_index(&self) -> IndexType {
-        IndexType::try_from(self.class_initializers.len()).unwrap()
-    }
-
     pub(super) fn set_function_expression_bytecode(
         &mut self,
         index: IndexType,
@@ -470,8 +470,25 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         self.function_expressions[index as usize].compiled_bytecode = Some(executable);
     }
 
-    pub(super) fn add_class_initializer(&mut self, class_initializer: ClassInitializer<'gc>) {
+    pub(super) fn add_class_initializer(
+        &mut self,
+        class_initializer: ClassInitializer<'gc>,
+    ) -> IndexType {
+        let index = IndexType::try_from(self.class_initializers.len()).unwrap();
         self.class_initializers.push(class_initializer);
+        index
+    }
+
+    pub(super) fn set_class_initializer_bytecode(
+        &mut self,
+        index: IndexType,
+        executable: Executable<'gc>,
+    ) {
+        self.class_initializers[index as usize].bytecode = Some(executable);
+    }
+
+    pub(super) fn set_instance_initializer(&mut self, instance_initializer: Executable<'gc>) {
+        self.instance_initializer = Some(instance_initializer);
     }
 
     fn push_instruction(&mut self, instruction: Instruction) {

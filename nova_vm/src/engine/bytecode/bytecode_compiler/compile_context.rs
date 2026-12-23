@@ -1277,10 +1277,6 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
         self.executable.set_jump_target_here(jump);
     }
 
-    pub(super) fn get_next_class_initializer_index(&self) -> IndexType {
-        self.executable.get_next_class_initializer_index()
-    }
-
     pub(super) fn set_function_expression_bytecode(
         &mut self,
         index: IndexType,
@@ -1290,8 +1286,27 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
             .set_function_expression_bytecode(index, executable);
     }
 
-    pub(super) fn add_class_initializer(&mut self, class_initializer: ClassInitializer<'gc>) {
-        self.executable.add_class_initializer(class_initializer);
+    pub(super) fn add_class_initializer(
+        &mut self,
+        class_initializer: ClassInitializer<'gc>,
+    ) -> IndexType {
+        self.executable.add_class_initializer(class_initializer)
+    }
+
+    pub(super) fn set_class_initializer_bytecode(
+        &mut self,
+        index: IndexType,
+        executable: Executable<'gc>,
+    ) {
+        self.executable
+            .set_class_initializer_bytecode(index, executable);
+    }
+
+    /// Set the code that adds the fields and private elements of a class to a
+    /// new instance, if this context compiles the class's constructor.
+    pub(super) fn set_instance_initializer(&mut self, instance_initializer: Executable<'gc>) {
+        self.executable
+            .set_instance_initializer(instance_initializer);
     }
 }
 

@@ -6,9 +6,9 @@ use std::{cell::Cell, collections::hash_map::Entry};
 
 use crate::{
     ecmascript::{
-        BUILTIN_STRING_MEMORY, CompileFunctionBodyData, ExceptionType, FunctionAstRef,
-        LexicallyScopedDeclaration, LexicallyScopedDeclarations, String, Value, VarDeclaredNames,
-        VarScopedDeclaration, VarScopedDeclarations,
+        BUILTIN_STRING_MEMORY, CompileFunctionBodyData, Contains, ContainsSymbol, ExceptionType,
+        FunctionAstRef, LexicallyScopedDeclaration, LexicallyScopedDeclarations, String, Value,
+        VarDeclaredNames, VarScopedDeclaration, VarScopedDeclarations,
     },
     engine::{
         BlockEnvPrep, CompileContext, ExpressionError, FunctionExpression, Instruction,
@@ -390,7 +390,14 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
             // b. Let F be CreateBuiltinFunction(defaultConstructor, 0,
             //    className, « [[ConstructorKind]], [[SourceText]] », the
             //    current Realm Record, constructorParent).
-            let index = ctx.get_next_class_initializer_index();
+            // Note: The names of the class's members may contain classes too,
+            // so the initializer must take its place before they do. What it
+            // evaluates is known only after them.
+            let index = ctx.add_class_initializer(ClassInitializer {
+                bytecode: None,
+                has_constructor_parent,
+                source_text: self.span,
+            });
             ctx.add_instruction_with_immediate(
                 Instruction::ClassDefineDefaultConstructor,
                 index.into(),
@@ -606,6 +613,17 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
         // 28. Set F.[[PrivateMethods]] to instancePrivateMethods.
         // 29. Set F.[[Fields]] to instanceFields.
         if has_instance_private_fields_or_methods || !instance_fields.is_empty() {
+            // Note: Each field's initializer is a function of its own in the
+            // specification. A constructor that calls super() can only set up
+            // its instance after that call. All others can begin with it, but
+            // only if the initializers cannot tell that they are not in a
+            // function of their own.
+            let is_apart_from_constructor = has_constructor_parent
+                || instance_fields.iter().any(|field| {
+                    field
+                        .value()
+                        .is_some_and(|value| value.contains(ContainsSymbol::FunctionScope))
+                });
             let source_code = ctx.get_source_code();
             let (agent, gc) = ctx.get_agent_and_gc();
             let mut constructor_ctx = CompileContext::new(agent, source_code, gc);
@@ -650,66 +668,27 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
             constructor_ctx.add_instruction(Instruction::Store);
             let source_code = constructor_ctx.get_source_code();
             if let Some(constructor) = constructor {
-                // For a user-written constructor on a derived class, the
-                // instance field initializers cannot run before `super()`
-                // because `this` is uninitialized at that point. Build the
-                // prelude as a separate executable and attach it to the
-                // body executable's `class_initializers`. It is then
-                // invoked from `EvaluateSuper` step 11 after `super()` has
-                // bound `this`. For base classes the existing
-                // prelude-inside-body approach is preserved because
-                // `OrdinaryCallBindThis` runs before the user body and so
-                // `this` is already initialized.
-                if has_constructor_parent {
-                    let initializer_executable = constructor_ctx.finish();
+                let mut body_ctx = if is_apart_from_constructor {
+                    let instance_initializer = constructor_ctx.finish();
                     let mut body_ctx = CompileContext::new(agent, source_code, gc);
-                    let constructor_data = CompileFunctionBodyData {
-                        source_code,
-                        is_lexical: false,
-                        // Class code is always strict.
-                        is_strict: true,
-                        ast: FunctionAstRef::ClassConstructor(&constructor.value),
-                    };
-                    // The slot must be reserved before the body is compiled:
-                    // class definitions nested inside the constructor push
-                    // their own default-constructor initializer entries into
-                    // the same `class_initializers` vec while the
-                    // body compiles, so index 0 is only ours if we claim it
-                    // first. `EvaluateSuper` reads the entry at index 0.
-                    body_ctx.add_class_initializer(ClassInitializer {
-                        bytecode: Some(initializer_executable),
-                        has_constructor_parent,
-                        source_text: self.span,
-                    });
-                    body_ctx.compile_function_body(constructor_data);
-                    let body_executable = body_ctx.finish();
-                    ctx.set_function_expression_bytecode(constructor_index, body_executable);
+                    body_ctx.set_instance_initializer(instance_initializer);
+                    body_ctx
                 } else {
-                    let constructor_data = CompileFunctionBodyData {
-                        source_code,
-                        is_lexical: false,
-                        // Class code is always strict.
-                        is_strict: true,
-                        ast: FunctionAstRef::ClassConstructor(&constructor.value),
-                    };
-                    constructor_ctx.compile_function_body(constructor_data);
-                    let executable = constructor_ctx.finish();
-                    ctx.set_function_expression_bytecode(constructor_index, executable);
-                }
+                    constructor_ctx
+                };
+                body_ctx.compile_function_body(CompileFunctionBodyData {
+                    source_code,
+                    is_lexical: false,
+                    // Class code is always strict.
+                    is_strict: true,
+                    ast: FunctionAstRef::ClassConstructor(&constructor.value),
+                });
+                let executable = body_ctx.finish();
+                ctx.set_function_expression_bytecode(constructor_index, executable);
             } else {
                 let executable = constructor_ctx.finish();
-                ctx.add_class_initializer(ClassInitializer {
-                    bytecode: Some(executable),
-                    has_constructor_parent,
-                    source_text: self.span,
-                });
+                ctx.set_class_initializer_bytecode(constructor_index, executable);
             }
-        } else if constructor.is_none() {
-            ctx.add_class_initializer(ClassInitializer {
-                bytecode: None,
-                has_constructor_parent,
-                source_text: self.span,
-            });
         }
         // 30. For each PrivateElement method of staticPrivateMethods, do
         //     a. Perform ! PrivateMethodOrAccessorAdd(F, method).
@@ -819,6 +798,18 @@ enum PropertyInitializerField<'a, 'gc> {
     Private((&'a str, u32, Option<&'a ast::Expression<'a>>)),
     Computed((String<'gc>, Option<&'a ast::Expression<'a>>)),
     StaticBlock(&'a ast::StaticBlock<'a>),
+}
+
+impl<'a> PropertyInitializerField<'a, '_> {
+    /// Get the expression that gives the field its value.
+    fn value(&self) -> Option<&'a ast::Expression<'a>> {
+        match self {
+            Self::Field((_, value)) | Self::Private((_, _, value)) | Self::Computed((_, value)) => {
+                *value
+            }
+            Self::StaticBlock(_) => None,
+        }
+    }
 }
 
 /// Compiles a computed field name and stores the result in a local variable

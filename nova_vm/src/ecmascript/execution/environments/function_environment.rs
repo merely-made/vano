@@ -4,9 +4,9 @@
 
 use crate::{
     ecmascript::{
-        Agent, DeclarativeEnvironment, DeclarativeEnvironmentRecord, ECMAScriptFunction,
-        Environment, ExceptionType, Function, FunctionEnvironment, InternalMethods, JsResult,
-        Object, String, ThisMode, Value, unwrap_try,
+        Agent, BUILTIN_STRING_MEMORY, DeclarativeEnvironment, DeclarativeEnvironmentRecord,
+        ECMAScriptFunction, Environment, ExceptionType, Function, FunctionEnvironment,
+        InternalMethods, JsResult, Object, String, ThisMode, Value, unwrap_try,
     },
     engine::{Bindable, NoGcScope},
     heap::{ArenaAccess, ArenaAccessMut, CompactionLists, HeapMarkAndSweep, WorkQueues},
@@ -20,6 +20,23 @@ pub(crate) enum ThisBindingStatus {
     Initialized,
     /// Function is a normal function and has a bound `this` value.
     Uninitialized,
+}
+
+/// The code that a Function Environment Record was created for.
+///
+/// ECMA-262 makes a function out of every class field's initializer and every
+/// class static block. ECMAScript code never gets to see those functions, so we
+/// do not create them, and the \[\[FunctionObject]] of the environment that
+/// they are evaluated in is the class constructor. This tells the class
+/// constructor's own code and the code of those functions apart.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FunctionCode {
+    /// The code of the function object itself.
+    Body,
+    /// The instance fields of the class.
+    InstanceFields,
+    /// The static fields and static blocks of the class.
+    StaticElements,
 }
 
 /// ### [9.1.1.3 Function Environment Records](https://tc39.es/ecma262/#sec-function-environment-records)
@@ -49,6 +66,9 @@ pub(crate) struct FunctionEnvironmentRecord {
     /// be created.
     function_object: Function<'static>,
 
+    /// The code that this Environment Record was created for.
+    code: FunctionCode,
+
     /// ### \[\[NewTarget\]\]
     ///
     /// If this Environment Record was created by the \[\[Construct\]\]
@@ -72,6 +92,7 @@ impl HeapMarkAndSweep for FunctionEnvironmentRecord {
             this_value,
             this_binding_status: _,
             function_object,
+            code: _,
             new_target,
             declarative_environment,
         } = self;
@@ -86,6 +107,7 @@ impl HeapMarkAndSweep for FunctionEnvironmentRecord {
             this_value,
             this_binding_status: _,
             function_object,
+            code: _,
             new_target,
             declarative_environment,
         } = self;
@@ -129,6 +151,8 @@ pub(crate) fn new_function_environment<'a>(
 
         function_object,
 
+        code: FunctionCode::Body,
+
         this_binding_status,
 
         // 5. Set env.[[NewTarget]] to newTarget.
@@ -168,6 +192,8 @@ pub(crate) fn new_class_static_element_environment<'a>(
 
         function_object: class_constructor.unbind(),
 
+        code: FunctionCode::StaticElements,
+
         this_binding_status: ThisBindingStatus::Initialized,
 
         // 5. Set env.[[NewTarget]] to newTarget.
@@ -200,6 +226,7 @@ pub(crate) fn new_class_field_initializer_environment<'a>(
             this_value: Some(class_instance.unbind().into()),
             this_binding_status: ThisBindingStatus::Initialized,
             function_object: class_constructor.unbind(),
+            code: FunctionCode::InstanceFields,
             new_target: None,
             declarative_environment: declarative_environment.unbind(),
         },
@@ -210,6 +237,41 @@ pub(crate) fn new_class_field_initializer_environment<'a>(
 impl<'e> FunctionEnvironment<'e> {
     pub(crate) fn get_function_object(self, agent: &Agent) -> Function<'e> {
         self.get(agent).function_object
+    }
+
+    /// Get the code that this environment was created for.
+    pub(crate) fn get_code(self, agent: &Agent) -> FunctionCode {
+        self.get(agent).code
+    }
+
+    /// Get the \[\[HomeObject]] of the function whose code this environment was
+    /// created for.
+    fn get_home_object<'a>(self, agent: &mut Agent, gc: NoGcScope<'a, '_>) -> Option<Object<'a>> {
+        let env_rec = self.get(agent);
+        let f = env_rec.function_object.bind(gc);
+        match (env_rec.code, f) {
+            // Static fields and static blocks are methods of the constructor.
+            (FunctionCode::StaticElements, _) => Some(f.into()),
+            // The home object of a constructor is the class's prototype object,
+            // which is also the one that instance fields belong to.
+            (_, Function::ECMAScriptFunction(f)) => {
+                f.get(agent).ecmascript_function.home_object.bind(gc)
+            }
+            // Classes without a constructor of their own keep the prototype
+            // object only in the property, which cannot be changed.
+            (FunctionCode::InstanceFields, _) => {
+                let prototype = unwrap_try(f.try_get_own_property(
+                    agent,
+                    BUILTIN_STRING_MEMORY.prototype.into(),
+                    None,
+                    gc,
+                ));
+                prototype
+                    .and_then(|desc| desc.value)
+                    .and_then(|value| Object::try_from(value).ok())
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn get_new_target(self, agent: &Agent) -> Option<Object<'e>> {
@@ -450,21 +512,15 @@ impl<'e> FunctionEnvironment<'e> {
     ///
     /// The HasSuperBinding concrete method of a Function Environment Record
     /// envRec takes no arguments and returns a Boolean.
-    pub(crate) fn has_super_binding(self, agent: &Agent) -> bool {
-        let env_rec = &self.get(agent);
+    pub(crate) fn has_super_binding(self, agent: &mut Agent, gc: NoGcScope) -> bool {
         // 1. If envRec.[[ThisBindingStatus]] is LEXICAL, return false.
-        if env_rec.this_binding_status == ThisBindingStatus::Lexical {
+        if self.get_this_binding_status(agent) == ThisBindingStatus::Lexical {
             return false;
         }
 
         // 2. If envRec.[[FunctionObject]].[[HomeObject]] is undefined, return
         //    false; otherwise, return true.
-        match env_rec.function_object {
-            Function::ECMAScriptFunction(func) => {
-                func.get(agent).ecmascript_function.home_object.is_some()
-            }
-            _ => false,
-        }
+        self.get_home_object(agent, gc).is_some()
     }
 
     /// ### [9.1.1.3.5 GetSuperBase ( )](https://tc39.es/ecma262/#sec-getsuperbase)
@@ -473,15 +529,9 @@ impl<'e> FunctionEnvironment<'e> {
     /// envRec takes no arguments and returns either a normal completion
     /// containing either an Object, null, or undefined.
     pub(crate) fn get_super_base<'a>(self, agent: &mut Agent, gc: NoGcScope<'a, '_>) -> Value<'a> {
-        let env_rec: &FunctionEnvironmentRecord = self.get(agent);
-
         // 1. Let home be envRec.[[FunctionObject]].[[HomeObject]].
-        let home = match env_rec.function_object {
-            Function::ECMAScriptFunction(func) => func.get(agent).ecmascript_function.home_object,
-            _ => None,
-        };
         // 2. If home is undefined, return undefined.
-        let Some(home) = home else {
+        let Some(home) = self.get_home_object(agent, gc) else {
             return Value::Undefined;
         };
         // 3. Assert: home is an ordinary object.

@@ -11,8 +11,17 @@ use crate::ecmascript::builtins::FunctionAstRef;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ContainsSymbol {
+    /// Code that may need an arguments object: a reference to `arguments`, or
+    /// a direct eval.
     Arguments,
+    /// A reference to `arguments`. This is ContainsArguments in the
+    /// specification.
+    ArgumentsReference,
     Await,
+    /// Code that can tell which function it is evaluated in: a function or a
+    /// class, which keep the scope they are created in, a direct eval, or
+    /// `new.target`.
+    FunctionScope,
     NewTarget,
     SuperCall,
     SuperProperty,
@@ -42,8 +51,8 @@ impl Contains for ast::Program<'_> {
 }
 
 impl Contains for ast::Function<'_> {
-    fn contains(&self, _symbol: ContainsSymbol) -> bool {
-        false
+    fn contains(&self, symbol: ContainsSymbol) -> bool {
+        symbol == ContainsSymbol::FunctionScope
     }
 }
 
@@ -67,6 +76,9 @@ impl Contains for FunctionAstRef<'_> {
 impl Contains for ast::Class<'_> {
     /// ClassTail : ClassHeritageopt { ClassBody }
     fn contains(&self, symbol: ContainsSymbol) -> bool {
+        if symbol == ContainsSymbol::FunctionScope {
+            return true;
+        }
         // 1. If symbol is ClassBody, return true.
         // 2. If symbol is ClassHeritage, then
         if let Some(heritage) = &self.super_class {
@@ -92,10 +104,14 @@ impl Contains for ast::Class<'_> {
 impl Contains for ast::ArrowFunctionExpression<'_> {
     /// ArrowFunction : ArrowParameters => ConciseBody
     fn contains(&self, symbol: ContainsSymbol) -> bool {
+        if symbol == ContainsSymbol::FunctionScope {
+            return true;
+        }
         // 1. If symbol is not one of NewTarget, SuperProperty, SuperCall, super, or this,
         if !matches!(
             symbol,
             ContainsSymbol::Arguments
+                | ContainsSymbol::ArgumentsReference
                 | ContainsSymbol::NewTarget
                 | ContainsSymbol::SuperCall
                 | ContainsSymbol::SuperProperty
@@ -185,21 +201,26 @@ impl Contains for ast::StaticMemberExpression<'_> {
 }
 
 impl Contains for ast::Super {
-    fn contains(&self, symbol: ContainsSymbol) -> bool {
-        symbol == ContainsSymbol::SuperCall
+    fn contains(&self, _: ContainsSymbol) -> bool {
+        // The parents of the node know if this is a SuperCall or a
+        // SuperProperty.
+        false
     }
 }
 
 impl Contains for ast::CallExpression<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
-        self.callee.contains(symbol)
+        (symbol == ContainsSymbol::SuperCall && self.callee.is_super())
+            || self.callee.contains(symbol)
             || self.arguments.iter().any(|arg| arg.contains(symbol))
-            || symbol == ContainsSymbol::Arguments
-                && self
-                    .callee
-                    .get_identifier_reference()
-                    // eval may always cause an "arguments" reference :(
-                    .is_some_and(|id| id.name.as_str() == "eval")
+            || matches!(
+                symbol,
+                ContainsSymbol::Arguments | ContainsSymbol::FunctionScope
+            ) && self
+                .callee
+                .get_identifier_reference()
+                // eval may always cause an "arguments" reference :(
+                .is_some_and(|id| id.name.as_str() == "eval")
     }
 }
 
@@ -227,8 +248,10 @@ impl Contains for ast::TemplateLiteral<'_> {
 
 impl Contains for ast::MetaProperty<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
-        symbol == ContainsSymbol::NewTarget
-            && self.meta.name == "new"
+        matches!(
+            symbol,
+            ContainsSymbol::FunctionScope | ContainsSymbol::NewTarget
+        ) && self.meta.name == "new"
             && self.property.name == "target"
     }
 }
@@ -352,7 +375,10 @@ impl Contains for ast::AssignmentTargetPropertyProperty<'_> {
 
 impl Contains for ast::IdentifierReference<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
-        symbol == ContainsSymbol::Arguments && self.name == Ident::new_const("arguments")
+        matches!(
+            symbol,
+            ContainsSymbol::Arguments | ContainsSymbol::ArgumentsReference
+        ) && self.name == Ident::new_const("arguments")
     }
 }
 

@@ -2740,34 +2740,24 @@ pub(crate) fn initialize_instance_elements<'a>(
     Ok(())
 }
 
-/// Runs the deferred class field initializer bytecode associated with a
-/// user-written ECMAScript function constructor.
+/// ### [7.3.33 InitializeInstanceElements ( O, constructor )](https://tc39.es/ecma262/#sec-initializeinstanceelements)
 ///
-/// For a user-written derived class constructor that has instance fields
-/// declared on the class, the field initializers must not run before
-/// `super()` (because `this` is uninitialized at that point). The compiler
-/// stores them as the body executable's `class_initializers[0]`
-/// entry (a slot already present on `ExecutableHeapData`). This helper runs
-/// that executable in a new function environment where `this` is bound to
-/// the constructed instance, mirroring the behaviour of
-/// [`initialize_instance_elements`] for built-in default constructors.
-pub(crate) fn initialize_ecmascript_function_class_field_initializers<'a>(
+/// This does the work of [`initialize_instance_elements`] for class
+/// constructors that are written in ECMAScript code. The class's fields and
+/// private elements are compiled into one executable, which belongs to the
+/// constructor's own code and is evaluated in a function environment where
+/// `this` is the new instance.
+///
+/// Note: Constructors whose code begins with this work do not have such an
+/// executable, and neither have classes without instance elements.
+pub(crate) fn initialize_ecmascript_class_instance_elements<'a>(
     agent: &mut Agent,
-    f: ECMAScriptFunction,
     instance: Object,
+    f: ECMAScriptFunction,
     gc: GcScope<'a, '_>,
 ) -> JsResult<'a, ()> {
-    // Read everything we need before mutating the agent.
     let f = f.bind(gc.nogc());
-    // The body executable's `class_initializers` always has the
-    // deferred field initializer at index 0 when one was emitted at compile
-    // time. For constructors without deferred initializers the slot is
-    // empty.
-    let body_executable = f.get(agent).compiled_bytecode;
-    let bytecode = body_executable
-        .and_then(|body_exe| body_exe.get(agent).class_initializers.first().copied())
-        .and_then(|initializer| initializer.bytecode);
-    let Some(bytecode) = bytecode else {
+    let Some(bytecode) = f.get_instance_initializer(agent) else {
         return Ok(());
     };
     let outer_env = f.get(agent).ecmascript_function.environment;

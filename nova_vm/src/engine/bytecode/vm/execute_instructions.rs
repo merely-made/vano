@@ -17,10 +17,10 @@ use crate::{
         create_builtin_constructor, create_data_property_or_throw, create_mapped_arguments_object,
         create_unmapped_arguments_object, define_property_or_throw, evaluate_import_call,
         get_this_environment, get_this_value, get_value, has_property,
-        initialize_ecmascript_function_class_field_initializers, is_callable, is_constructor,
-        is_less_than, is_loosely_equal, is_private_reference, is_property_reference,
-        is_strictly_equal, is_super_reference, is_unresolvable_reference, iterator_complete,
-        iterator_value, make_constructor, make_method, new_catch_clause_environment,
+        initialize_ecmascript_class_instance_elements, is_callable, is_constructor, is_less_than,
+        is_loosely_equal, is_private_reference, is_property_reference, is_strictly_equal,
+        is_super_reference, is_unresolvable_reference, iterator_complete, iterator_value,
+        make_constructor, make_method, new_catch_clause_environment,
         new_class_static_element_environment, new_declarative_environment, new_private_environment,
         ordinary_function_create, ordinary_object_create_with_intrinsics, perform_eval,
         private_element_find, put_value, resolve_binding, resolve_private_identifier,
@@ -1801,19 +1801,8 @@ pub(super) fn execute_evaluate_super<'gc>(
         _ => unreachable!(),
     };
     // 11. Perform ? InitializeInstanceElements(result, F).
-    // For a user-written derived class constructor with instance fields
-    // declared on the class, the field initializers must run after `super()`
-    // has bound `this`. The compiler attaches the deferred initializer
-    // bytecode to the constructor body's `compiled_bytecode` Executable via
-    // its `class_initializers` slot (a slot already present on
-    // `ExecutableHeapData`), and it is invoked here.
     let result_object_unbound = result.unbind();
-    initialize_ecmascript_function_class_field_initializers(
-        agent,
-        f_unbound,
-        result_object_unbound,
-        gc,
-    )?;
+    initialize_ecmascript_class_instance_elements(agent, result_object_unbound, f_unbound, gc)?;
     // 12. Return result.
     vm.result = Some(result_object_unbound.into());
     Ok(())
@@ -1906,7 +1895,7 @@ pub(super) fn execute_make_super_property_reference_with_expression_key<'gc>(
     // 1. Let env be GetThisEnvironment().
     // 2. Assert: env.HasSuperBinding() is true.
     // 3. Assert: env is a Function Environment Record.
-    debug_assert!(env.has_super_binding(agent));
+    debug_assert!(env.has_super_binding(agent, gc));
     let Environment::Function(env) = env else {
         unreachable!()
     };
@@ -1952,7 +1941,7 @@ pub(super) fn execute_make_super_property_reference_with_identifier_key<'gc>(
     // 1. Let env be GetThisEnvironment().
     // 2. Assert: env.HasSuperBinding() is true.
     // 3. Assert: env is a Function Environment Record.
-    assert!(env.has_super_binding(agent));
+    debug_assert!(env.has_super_binding(agent, gc));
     let Environment::Function(env) = env else {
         unreachable!()
     };

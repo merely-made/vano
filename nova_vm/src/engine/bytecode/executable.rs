@@ -162,7 +162,12 @@ pub(crate) struct ExecutableHeapData<'a> {
     pub(crate) shapes: Box<[ObjectShape<'a>]>,
     pub(crate) function_expressions: Box<[FunctionExpression<'a>]>,
     pub(crate) arrow_function_expressions: Box<[ArrowFunctionExpression]>,
+    /// What instances of the classes without a constructor of their own that
+    /// are defined in this code start with.
     pub(crate) class_initializers: Box<[ClassInitializer<'a>]>,
+    /// If this is the body of a class constructor: the code that adds the
+    /// class's fields and private elements to a new instance.
+    pub(crate) instance_initializer: Option<Executable<'a>>,
 }
 
 impl<'gc> Executable<'gc> {
@@ -502,12 +507,14 @@ impl HeapMarkAndSweep for ExecutableHeapData<'static> {
             function_expressions,
             arrow_function_expressions: _,
             class_initializers,
+            instance_initializer,
         } = self;
         constants.mark_values(queues);
         caches.mark_values(queues);
         shapes.mark_values(queues);
         function_expressions.mark_values(queues);
         class_initializers.mark_values(queues);
+        instance_initializer.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -519,12 +526,14 @@ impl HeapMarkAndSweep for ExecutableHeapData<'static> {
             function_expressions,
             arrow_function_expressions: _,
             class_initializers,
+            instance_initializer,
         } = self;
         constants.sweep_values(compactions);
         caches.sweep_values(compactions);
         shapes.sweep_values(compactions);
         function_expressions.sweep_values(compactions);
         class_initializers.sweep_values(compactions);
+        instance_initializer.sweep_values(compactions);
     }
 }
 

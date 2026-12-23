@@ -630,9 +630,9 @@ impl<'e> Environment<'e> {
     ///
     /// Determine if an Environment Record establishes a super method binding.
     /// Return true if it does and false if it does not.
-    pub(crate) fn has_super_binding(self, agent: &mut Agent) -> bool {
+    pub(crate) fn has_super_binding(self, agent: &mut Agent, gc: NoGcScope) -> bool {
         match self {
-            Environment::Function(e) => e.has_super_binding(agent),
+            Environment::Function(e) => e.has_super_binding(agent, gc),
             _ => false,
         }
     }

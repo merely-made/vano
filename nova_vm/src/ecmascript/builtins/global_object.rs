@@ -13,11 +13,11 @@ use crate::{
     ecmascript::{
         Agent, BUILTIN_STRING_MEMORY, BlockLevelFunction, Contains, ContainsSymbol,
         ECMAScriptCodeEvaluationState, Environment, ExceptionType, ExecutionContext, Function,
-        JsResult, LexicallyScopedDeclaration, ParseResult, Primitive, PrivateEnvironment, Realm,
-        STRING_DISCRIMINANT, SourceCode, SourceCodeType, String, TryHasBindingContinue, Value,
-        VarScopedDeclaration, block_level_functions, builders::BuiltinFunctionBuilder,
-        get_this_environment, instantiate_function_object, is_trimmable_whitespace,
-        new_declarative_environment, script_lexically_scoped_declarations,
+        FunctionCode, JsResult, LexicallyScopedDeclaration, ParseResult, Primitive,
+        PrivateEnvironment, Realm, STRING_DISCRIMINANT, SourceCode, SourceCodeType, String,
+        TryHasBindingContinue, Value, VarScopedDeclaration, block_level_functions,
+        builders::BuiltinFunctionBuilder, get_this_environment, instantiate_function_object,
+        is_trimmable_whitespace, new_declarative_environment, script_lexically_scoped_declarations,
         script_var_declared_names, script_var_scoped_declarations, to_int32, to_int32_number,
         to_number, to_number_primitive, to_string,
     },
@@ -181,7 +181,7 @@ pub(crate) fn perform_eval<'gc>(
     // 8. Let inDerivedConstructor be false.
     let mut in_derived_constructor = false;
     // 9. Let inClassFieldInitializer be false.
-    let in_class_field_initializer = false;
+    let mut in_class_field_initializer = false;
 
     // 10. If direct is true, then
     //     a. Let thisEnvRec be GetThisEnvironment().
@@ -192,24 +192,28 @@ pub(crate) fn perform_eval<'gc>(
         // ii. Set inFunction to true.
         in_function = true;
         // iii. Set inMethod to thisEnvRec.HasSuperBinding().
-        in_method = this_env_rec.has_super_binding(agent);
-        // iv. If F.[[ConstructorKind]] is derived, set inDerivedConstructor to
-        //     true.
-        in_derived_constructor = match f {
-            Function::ECMAScriptFunction(f) => f
-                .get(agent)
-                .ecmascript_function
-                .constructor_status
-                .is_derived_class(),
-            Function::BuiltinConstructorFunction(f) => f.get(agent).is_derived,
-            _ => false,
-        };
-
-        // TODO:
-        // v. Let classFieldInitializerName be
-        //    F.[[ClassFieldInitializerName]].
-        // vi. If classFieldInitializerName is not empty, set
-        //     inClassFieldInitializer to true.
+        in_method = this_env_rec.has_super_binding(agent, gc.nogc());
+        if this_env_rec.get_code(agent) == FunctionCode::Body {
+            // iv. If F.[[ConstructorKind]] is derived, set
+            //     inDerivedConstructor to true.
+            in_derived_constructor = matches!(
+                f,
+                Function::ECMAScriptFunction(f) if f
+                    .get(agent)
+                    .ecmascript_function
+                    .constructor_status
+                    .is_derived_class()
+            );
+        } else {
+            // v. Let classFieldInitializerName be
+            //    F.[[ClassFieldInitializerName]].
+            // vi. If classFieldInitializerName is not empty, set
+            //     inClassFieldInitializer to true.
+            // Note: Class static blocks have no such name, but `arguments` is
+            // not allowed in their own code either. Like other engines, we do
+            // not make a difference between them and class fields.
+            in_class_field_initializer = true;
+        }
     }
 
     // 11. Perform the following substeps in an implementation-defined order,
@@ -301,7 +305,7 @@ pub(crate) fn perform_eval<'gc>(
     }
     // h. If inClassFieldInitializer is true and ContainsArguments of body is
     //    true,
-    if in_class_field_initializer && Contains::contains(body, ContainsSymbol::Arguments) {
+    if in_class_field_initializer && Contains::contains(body, ContainsSymbol::ArgumentsReference) {
         // throw a SyntaxError exception.
         return Err(agent.throw_exception_with_static_message(
             ExceptionType::SyntaxError,
