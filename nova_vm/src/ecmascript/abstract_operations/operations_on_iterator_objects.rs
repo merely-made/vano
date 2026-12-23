@@ -8,11 +8,11 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, ExceptionType, Function, JsError, JsResult,
         Object, OrdinaryObject, PropertyKey, Value, call_function, get, get_method,
-        get_object_method, is_callable, to_boolean, try_get_object_method,
+        get_object_method, is_callable, throw_not_callable, to_boolean, try_get_object_method,
         try_result_into_option_js,
     },
     engine::{
-        Bindable, GcScope, NoGcScope, Scopable, ScopableCollection, ScopedCollection,
+        Bindable, GcScope, NoGcScope, Scopable, ScopableCollection, Scoped, ScopedCollection,
         VmIteratorRecord, bindable_handle,
     },
     heap::{
@@ -38,14 +38,11 @@ bindable_handle!(IteratorRecord);
 /// ### [7.4.2 GetIteratorDirect ( obj )](https://tc39.es/ecma262/#sec-getiteratordirect)
 /// The abstract operation GetIteratorDirect takes argument obj (an Object) and returns
 /// either a normal completion containing an Iterator Record or a throw completion.
-///
-/// Note: Different from the spec, this method returns None if the iterator
-/// object's next method isn't callable.
 pub(crate) fn get_iterator_direct<'gc>(
     agent: &mut Agent,
     obj: Object,
     mut gc: GcScope<'gc, '_>,
-) -> JsResult<'gc, Option<IteratorRecord<'gc>>> {
+) -> JsResult<'gc, MaybeInvalidIteratorRecord<'gc>> {
     let obj = obj.bind(gc.nogc());
 
     let scoped_obj = obj.scope(agent, gc.nogc());
@@ -58,21 +55,22 @@ pub(crate) fn get_iterator_direct<'gc>(
     )
     .unbind()?;
     let gc = gc.into_nogc();
-
-    let Some(next_method) = is_callable(agent, next_method, gc) else {
-        return Ok(None);
-    };
+    let next_method = is_callable(agent, next_method, gc);
 
     // 2. Let iteratorRecord be the Iterator Record { [[Iterator]]: obj, [[NextMethod]]: nextMethod, [[Done]]: false }.
-    let iterator_record = IteratorRecord {
-        iterator: scoped_obj.get(agent).bind(gc),
-        next_method,
-    };
-
     // 3. Return iteratorRecord.
-    Ok(Some(iterator_record))
+    Ok(MaybeInvalidIteratorRecord {
+        // SAFETY: scoped_obj is not shared.
+        iterator: unsafe { scoped_obj.take(agent) }.bind(gc),
+        next_method,
+    })
 }
 
+/// Iterator Record with a next method that may turn out not to be callable.
+///
+/// The spec only calls the next method when the first value is asked for. That
+/// is when a next method that is not callable, None here, throws an error.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct MaybeInvalidIteratorRecord<'a> {
     pub(crate) iterator: Object<'a>,
     pub(crate) next_method: Option<Function<'a>>,
@@ -108,9 +106,70 @@ impl<'a> MaybeInvalidIteratorRecord<'a> {
             VmIteratorRecord::InvalidIterator { iterator }
         }
     }
+
+    /// Roots the Iterator Record for the scope.
+    pub(crate) fn scope<'scope>(
+        self,
+        agent: &mut Agent,
+        gc: NoGcScope<'_, 'scope>,
+    ) -> ScopedIteratorRecord<'scope> {
+        let Self {
+            iterator,
+            next_method,
+        } = self;
+        ScopedIteratorRecord {
+            iterator: iterator.scope(agent, gc),
+            next_method: next_method.map(|next_method| next_method.scope(agent, gc)),
+        }
+    }
+
+    /// Performs IteratorStep on the Iterator Record.
+    pub(crate) fn step<'gc>(
+        self,
+        agent: &mut Agent,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Option<Object<'gc>>> {
+        let Some(iterator_record) = self.into_iterator_record() else {
+            return Err(throw_not_callable(agent, gc.into_nogc()));
+        };
+        iterator_step(agent, iterator_record, gc)
+    }
+
+    /// Performs IteratorStepValue on the Iterator Record.
+    pub(crate) fn step_value<'gc>(
+        self,
+        agent: &mut Agent,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Option<Value<'gc>>> {
+        let Some(iterator_record) = self.into_iterator_record() else {
+            return Err(throw_not_callable(agent, gc.into_nogc()));
+        };
+        iterator_step_value(agent, iterator_record, gc)
+    }
 }
 
 bindable_handle!(MaybeInvalidIteratorRecord);
+
+/// [MaybeInvalidIteratorRecord] that stays valid while script runs.
+pub(crate) struct ScopedIteratorRecord<'a> {
+    iterator: Scoped<'a, Object<'static>>,
+    next_method: Option<Scoped<'a, Function<'static>>>,
+}
+
+impl ScopedIteratorRecord<'_> {
+    pub(crate) fn get(&self, agent: &Agent) -> MaybeInvalidIteratorRecord<'static> {
+        let Self {
+            iterator,
+            next_method,
+        } = self;
+        MaybeInvalidIteratorRecord {
+            iterator: iterator.get(agent),
+            next_method: next_method
+                .as_ref()
+                .map(|next_method| next_method.get(agent)),
+        }
+    }
+}
 
 /// ### [7.4.3 GetIteratorFromMethod ( obj, method )](https://tc39.es/ecma262/#sec-getiteratorfrommethod)
 ///
@@ -118,9 +177,6 @@ bindable_handle!(MaybeInvalidIteratorRecord);
 /// ECMAScript language value) and method (a function object) and returns
 /// either a normal completion containing an Iterator Record or a throw
 /// completion.
-///
-/// Note: Different from the spec, this method returns None if the iterator
-/// object's next method isn't callable.
 pub(crate) fn get_iterator_from_method<'a>(
     agent: &mut Agent,
     obj: Value,
@@ -143,28 +199,8 @@ pub(crate) fn get_iterator_from_method<'a>(
         ));
     };
 
-    let scoped_iterator = iterator.scope(agent, gc.nogc());
-    // 3. Let nextMethod be ? Get(iterator, "next").
-    let next_method = get(
-        agent,
-        iterator.unbind(),
-        BUILTIN_STRING_MEMORY.next.into(),
-        gc.reborrow(),
-    )
-    .unbind()?;
-    let gc = gc.into_nogc();
-    // SAFETY: not shared.
-    let iterator = unsafe { scoped_iterator.take(agent).bind(gc) };
-
-    let next_method = is_callable(agent, next_method, gc);
-
-    // 4. Let iteratorRecord be the Iterator Record { [[Iterator]]: iterator, [[NextMethod]]: nextMethod, [[Done]]: false }.
-    // 5. Return iteratorRecord.
-    Ok(MaybeInvalidIteratorRecord {
-        iterator,
-        next_method,
-        // done: false,
-    })
+    // 3. Return ? GetIteratorDirect(iterator).
+    get_iterator_direct(agent, iterator.unbind(), gc)
 }
 
 /// ### [7.4.4 GetIterator ( obj, kind )](https://tc39.es/ecma262/#sec-getiterator)
@@ -252,6 +288,74 @@ pub(crate) fn get_iterator<'a>(
     get_iterator_from_method(agent, scoped_obj.get(agent), method.unbind(), gc)
 }
 
+/// What [get_iterator_flattenable] does with a primitive value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrimitiveHandling {
+    IterateStringPrimitives,
+    RejectPrimitives,
+}
+
+/// ### [7.4.5 GetIteratorFlattenable ( obj, primitiveHandling )](https://tc39.es/ecma262/#sec-getiteratorflattenable)
+///
+/// The abstract operation GetIteratorFlattenable takes arguments obj (an
+/// ECMAScript language value) and primitiveHandling
+/// (iterate-string-primitives or reject-primitives) and returns either a
+/// normal completion containing an Iterator Record or a throw completion.
+pub(crate) fn get_iterator_flattenable<'a>(
+    agent: &mut Agent,
+    obj: Value,
+    primitive_handling: PrimitiveHandling,
+    mut gc: GcScope<'a, '_>,
+) -> JsResult<'a, MaybeInvalidIteratorRecord<'a>> {
+    let obj = obj.bind(gc.nogc());
+    // 1. If obj is not an Object, then
+    // a. If primitiveHandling is reject-primitives, throw a TypeError exception.
+    // b. Assert: primitiveHandling is iterate-string-primitives.
+    // c. If obj is not a String, throw a TypeError exception.
+    if !obj.is_object()
+        && (primitive_handling == PrimitiveHandling::RejectPrimitives || !obj.is_string())
+    {
+        return Err(agent.throw_exception_with_static_message(
+            ExceptionType::TypeError,
+            "Value is not an object that can be iterated over",
+            gc.into_nogc(),
+        ));
+    }
+    let scoped_obj = obj.scope(agent, gc.nogc());
+    // 2. Let method be ? GetMethod(obj, %Symbol.iterator%).
+    let method = get_method(
+        agent,
+        obj.unbind(),
+        PropertyKey::Symbol(WellKnownSymbols::Iterator.into()),
+        gc.reborrow(),
+    )
+    .unbind()?
+    .bind(gc.nogc());
+    // SAFETY: scoped_obj is not shared.
+    let obj = unsafe { scoped_obj.take(agent) }.bind(gc.nogc());
+    let iterator = if let Some(method) = method {
+        // 4. Else,
+        // a. Let iterator be ? Call(method, obj).
+        call_function(agent, method.unbind(), obj.unbind(), None, gc.reborrow())
+            .unbind()?
+            .bind(gc.nogc())
+    } else {
+        // 3. If method is undefined, then
+        // a. Let iterator be obj.
+        obj
+    };
+    // 5. If iterator is not an Object, throw a TypeError exception.
+    let Ok(iterator) = Object::try_from(iterator) else {
+        return Err(agent.throw_exception_with_static_message(
+            ExceptionType::TypeError,
+            "Iterator is not an object",
+            gc.into_nogc(),
+        ));
+    };
+    // 6. Return ? GetIteratorDirect(iterator).
+    get_iterator_direct(agent, iterator.unbind(), gc)
+}
+
 /// ### [7.4.6 IteratorNext ( iteratorRecord [ , value ] )](https://tc39.es/ecma262/#sec-iteratornext)
 ///
 /// The abstract operation IteratorNext takes argument iteratorRecord (an
@@ -283,13 +387,13 @@ pub(crate) fn iterator_next<'a>(
 
     // 3. If result is not an Object, throw a TypeError exception.
     // 4. Return result.
-    result
-        .try_into()
-        .or(Err(agent.throw_exception_with_static_message(
+    Object::try_from(result).map_err(|_| {
+        agent.throw_exception_with_static_message(
             ExceptionType::TypeError,
             "The iterator result was not an object",
             gc,
-        )))
+        )
+    })
 }
 
 /// ### [7.4.7 IteratorComplete ( iterResult )](https://tc39.es/ecma262/#sec-iteratorcomplete)
@@ -563,6 +667,41 @@ pub(crate) fn iterator_close_with_error<'a>(
     unsafe { completion.take(agent) }
 }
 
+/// ### [7.4.12 IteratorCloseAll ( iterators, completion )](https://tc39.es/ecma262/#sec-iteratorcloseall)
+///
+/// The abstract operation IteratorCloseAll takes arguments iterators (a List
+/// of Iterator Records) and completion (a Completion Record) and returns a
+/// Completion Record.
+///
+/// Note: Different from the spec, iterators holds the \[\[Iterator\]\] of each
+/// Iterator Record. A normal completion and a return completion are the same
+/// here: neither has a value that this method would have to return.
+pub(crate) fn iterator_close_all<'a, 'b>(
+    agent: &mut Agent,
+    mut iterators: ScopedCollection<'b, Vec<Value<'static>>>,
+    completion: JsResult<()>,
+    mut gc: GcScope<'a, 'b>,
+) -> JsResult<'a, ()> {
+    let mut completion = completion.unbind();
+    // 1. For each element iterator of iterators, in reverse List order, do
+    while let Some(iterator) = iterators.pop(agent, gc.nogc()) {
+        let iterator = Object::try_from(iterator)
+            .expect("Iterator Record without an iterator object")
+            .unbind();
+        // a. Set completion to Completion(IteratorClose(iterator, completion)).
+        completion = match completion {
+            Ok(()) => iterator_close_with_value(agent, iterator, Value::Undefined, gc.reborrow())
+                .map(|_| ())
+                .unbind(),
+            Err(error) => {
+                Err(iterator_close_with_error(agent, iterator, error, gc.reborrow()).unbind())
+            }
+        };
+    }
+    // 2. Return ? completion.
+    completion
+}
+
 macro_rules! if_abrupt_close_iterator {
     ($agent:ident, $value:ident, $iterator_record:ident, $gc:ident) => {
         // 1. Assert: value is a Completion Record.
@@ -696,6 +835,26 @@ impl HeapMarkAndSweep for IteratorRecord<'static> {
             iterator,
             next_method,
             // done: _,
+        } = self;
+        iterator.sweep_values(compactions);
+        next_method.sweep_values(compactions);
+    }
+}
+
+impl HeapMarkAndSweep for MaybeInvalidIteratorRecord<'static> {
+    fn mark_values(&self, queues: &mut WorkQueues) {
+        let Self {
+            iterator,
+            next_method,
+        } = self;
+        iterator.mark_values(queues);
+        next_method.mark_values(queues);
+    }
+
+    fn sweep_values(&mut self, compactions: &CompactionLists) {
+        let Self {
+            iterator,
+            next_method,
         } = self;
         iterator.sweep_values(compactions);
         next_method.sweep_values(compactions);

@@ -1287,6 +1287,7 @@ pub(crate) fn typeof_operator(agent: &Agent, val: Value) -> String<'static> {
         Value::ArrayIterator(_) |
         Value::MapIterator(_) |
         Value::StringIterator(_) |
+        Value::IteratorHelper(_) |
         Value::Generator(_) |
         Value::Module(_) |
         Value::EmbedderObject(_) => BUILTIN_STRING_MEMORY.object,

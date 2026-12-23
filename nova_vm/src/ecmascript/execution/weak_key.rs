@@ -71,11 +71,11 @@ use crate::{
         BuiltinProxyRevokerFunction, ECMASCRIPT_FUNCTION_DISCRIMINANT, ECMAScriptFunction,
         EMBEDDER_OBJECT_DISCRIMINANT, ERROR_DISCRIMINANT, EmbedderObject, Error,
         FINALIZATION_REGISTRY_DISCRIMINANT, FinalizationRegistry, GENERATOR_DISCRIMINANT,
-        Generator, MAP_DISCRIMINANT, MAP_ITERATOR_DISCRIMINANT, MODULE_DISCRIMINANT, Map,
-        MapIterator, Module, OBJECT_DISCRIMINANT, Object, OrdinaryObject,
-        PRIMITIVE_OBJECT_DISCRIMINANT, PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT, PrimitiveObject,
-        Promise, Proxy, STRING_ITERATOR_DISCRIMINANT, SYMBOL_DISCRIMINANT, StringIterator, Symbol,
-        Value,
+        Generator, ITERATOR_HELPER_DISCRIMINANT, IteratorHelper, MAP_DISCRIMINANT,
+        MAP_ITERATOR_DISCRIMINANT, MODULE_DISCRIMINANT, Map, MapIterator, Module,
+        OBJECT_DISCRIMINANT, Object, OrdinaryObject, PRIMITIVE_OBJECT_DISCRIMINANT,
+        PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT, PrimitiveObject, Promise, Proxy,
+        STRING_ITERATOR_DISCRIMINANT, SYMBOL_DISCRIMINANT, StringIterator, Symbol, Value,
     },
     engine::{Bindable, HeapRootData, HeapRootRef, Rootable, bindable_handle},
     heap::{
@@ -193,6 +193,7 @@ pub(crate) enum WeakKey<'a> {
     #[cfg(feature = "set")]
     MapIterator(MapIterator<'a>) = MAP_ITERATOR_DISCRIMINANT,
     StringIterator(StringIterator<'a>) = STRING_ITERATOR_DISCRIMINANT,
+    IteratorHelper(IteratorHelper<'a>) = ITERATOR_HELPER_DISCRIMINANT,
     #[cfg(feature = "regexp")]
     RegExpStringIterator(RegExpStringIterator<'a>) = REGEXP_STRING_ITERATOR_DISCRIMINANT,
     Generator(Generator<'a>) = GENERATOR_DISCRIMINANT,
@@ -312,6 +313,7 @@ impl<'a> From<WeakKey<'a>> for Value<'a> {
             WeakKey::SetIterator(d) => Self::SetIterator(d),
             WeakKey::MapIterator(d) => Self::MapIterator(d),
             WeakKey::StringIterator(d) => Self::StringIterator(d),
+            WeakKey::IteratorHelper(d) => Self::IteratorHelper(d),
             #[cfg(feature = "regexp")]
             WeakKey::RegExpStringIterator(d) => Self::RegExpStringIterator(d),
             WeakKey::Generator(d) => Self::Generator(d),
@@ -425,6 +427,7 @@ impl<'a> From<Object<'a>> for WeakKey<'a> {
             Object::SetIterator(d) => Self::SetIterator(d),
             Object::MapIterator(d) => Self::MapIterator(d),
             Object::StringIterator(d) => Self::StringIterator(d),
+            Object::IteratorHelper(d) => Self::IteratorHelper(d),
             #[cfg(feature = "regexp")]
             Object::RegExpStringIterator(d) => Self::RegExpStringIterator(d),
             Object::Generator(d) => Self::Generator(d),
@@ -542,6 +545,7 @@ impl<'a> TryFrom<WeakKey<'a>> for Object<'a> {
             WeakKey::SetIterator(d) => Ok(Self::SetIterator(d)),
             WeakKey::MapIterator(d) => Ok(Self::MapIterator(d)),
             WeakKey::StringIterator(d) => Ok(Self::StringIterator(d)),
+            WeakKey::IteratorHelper(d) => Ok(Self::IteratorHelper(d)),
             #[cfg(feature = "regexp")]
             WeakKey::RegExpStringIterator(d) => Ok(Self::RegExpStringIterator(d)),
             WeakKey::Generator(d) => Ok(Self::Generator(d)),
@@ -706,6 +710,7 @@ impl HeapMarkAndSweep for WeakKey<'static> {
             Self::SetIterator(d) => d.mark_values(queues),
             Self::MapIterator(d) => d.mark_values(queues),
             Self::StringIterator(d) => d.mark_values(queues),
+            Self::IteratorHelper(d) => d.mark_values(queues),
             #[cfg(feature = "regexp")]
             Self::RegExpStringIterator(d) => d.mark_values(queues),
             Self::Generator(d) => d.mark_values(queues),
@@ -817,6 +822,7 @@ impl HeapMarkAndSweep for WeakKey<'static> {
             Self::SetIterator(d) => d.sweep_values(compactions),
             Self::MapIterator(d) => d.sweep_values(compactions),
             Self::StringIterator(d) => d.sweep_values(compactions),
+            Self::IteratorHelper(d) => d.sweep_values(compactions),
             #[cfg(feature = "regexp")]
             Self::RegExpStringIterator(d) => d.sweep_values(compactions),
             Self::Generator(d) => d.sweep_values(compactions),
@@ -994,6 +1000,9 @@ impl HeapSweepWeakReference for WeakKey<'static> {
             Self::StringIterator(data) => data
                 .sweep_weak_reference(compactions)
                 .map(Self::StringIterator),
+            Self::IteratorHelper(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::IteratorHelper),
             #[cfg(feature = "regexp")]
             Self::RegExpStringIterator(data) => data
                 .sweep_weak_reference(compactions)

@@ -33,12 +33,12 @@ use crate::{
         BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
         BuiltinPromiseResolvingFunction, BuiltinProxyRevokerFunction, ECMAScriptFunction,
         EmbedderObject, Error, FinalizationRegistry, Function, Generator, HeapBigInt, HeapNumber,
-        HeapString, JsResult, Map, MapIterator, MappedArguments, Module, Number, Numeric, Object,
-        OrdinaryObject, Primitive, PrimitiveObject, Promise, Proxy, SmallBigInt, SmallF64,
-        SmallInteger, SmallString, String, StringIterator, Symbol, TryResult, UnmappedArguments,
-        to_big_int, to_big_int64, to_big_uint64, to_int8, to_int16, to_int32, to_number,
-        to_numeric, to_string, to_uint8, to_uint8_clamp, to_uint16, to_uint32, try_result_into_js,
-        try_to_string,
+        HeapString, IteratorHelper, JsResult, Map, MapIterator, MappedArguments, Module, Number,
+        Numeric, Object, OrdinaryObject, Primitive, PrimitiveObject, Promise, Proxy, SmallBigInt,
+        SmallF64, SmallInteger, SmallString, String, StringIterator, Symbol, TryResult,
+        UnmappedArguments, to_big_int, to_big_int64, to_big_uint64, to_int8, to_int16, to_int32,
+        to_number, to_numeric, to_string, to_uint8, to_uint8_clamp, to_uint16, to_uint32,
+        try_result_into_js, try_to_string,
     },
     engine::{
         Bindable, GcScope, HeapRootData, HeapRootRef, NoGcScope, Rootable, Scoped, bindable_handle,
@@ -384,6 +384,8 @@ pub enum Value<'a> {
     MapIterator(MapIterator<'a>),
     /// ### [22.1.5 String Iterator Objects](https://tc39.es/ecma262/#sec-string-iterator-objects)
     StringIterator(StringIterator<'a>),
+    /// ### [27.1.2 Iterator Helper Objects](https://tc39.es/ecma262/#sec-iterator-helper-objects)
+    IteratorHelper(IteratorHelper<'a>),
     #[cfg(feature = "regexp")]
     /// ### [22.2.9 RegExp String Iterator Objects](https://tc39.es/ecma262/#sec-regexp-string-iterator-objects)
     RegExpStringIterator(RegExpStringIterator<'a>),
@@ -579,6 +581,8 @@ pub(crate) const MAP_ITERATOR_DISCRIMINANT: u8 =
     value_discriminant(Value::MapIterator(MapIterator::_DEF));
 pub(crate) const STRING_ITERATOR_DISCRIMINANT: u8 =
     value_discriminant(Value::StringIterator(StringIterator::_DEF));
+pub(crate) const ITERATOR_HELPER_DISCRIMINANT: u8 =
+    value_discriminant(Value::IteratorHelper(IteratorHelper::_DEF));
 #[cfg(feature = "regexp")]
 pub(crate) const REGEXP_STRING_ITERATOR_DISCRIMINANT: u8 =
     value_discriminant(Value::RegExpStringIterator(RegExpStringIterator::_DEF));
@@ -1218,6 +1222,7 @@ impl Rootable for Value<'_> {
             Self::MapIterator(map_iterator) => Err(HeapRootData::from(map_iterator)),
             Self::Generator(generator) => Err(HeapRootData::from(generator)),
             Self::StringIterator(generator) => Err(HeapRootData::from(generator)),
+            Self::IteratorHelper(helper) => Err(HeapRootData::from(helper)),
             #[cfg(feature = "regexp")]
             Self::RegExpStringIterator(data) => Err(HeapRootData::from(data)),
             Self::Module(module) => Err(HeapRootData::from(module)),
@@ -1352,6 +1357,7 @@ impl Rootable for Value<'_> {
             HeapRootData::SetIterator(set_iterator) => Some(Self::from(set_iterator)),
             HeapRootData::MapIterator(map_iterator) => Some(Self::from(map_iterator)),
             HeapRootData::StringIterator(generator) => Some(Self::from(generator)),
+            HeapRootData::IteratorHelper(helper) => Some(Self::from(helper)),
             #[cfg(feature = "regexp")]
             HeapRootData::RegExpStringIterator(generator) => Some(Self::from(generator)),
             HeapRootData::Generator(generator) => Some(Self::from(generator)),
@@ -1506,6 +1512,7 @@ impl HeapMarkAndSweep for Value<'static> {
             Self::SetIterator(data) => data.mark_values(queues),
             Self::MapIterator(data) => data.mark_values(queues),
             Self::StringIterator(data) => data.mark_values(queues),
+            Self::IteratorHelper(data) => data.mark_values(queues),
             #[cfg(feature = "regexp")]
             Self::RegExpStringIterator(data) => data.mark_values(queues),
             Self::Generator(data) => data.mark_values(queues),
@@ -1629,6 +1636,7 @@ impl HeapMarkAndSweep for Value<'static> {
             Self::SetIterator(data) => data.sweep_values(compactions),
             Self::MapIterator(data) => data.sweep_values(compactions),
             Self::StringIterator(data) => data.sweep_values(compactions),
+            Self::IteratorHelper(data) => data.sweep_values(compactions),
             #[cfg(feature = "regexp")]
             Self::RegExpStringIterator(data) => data.sweep_values(compactions),
             Self::Generator(data) => data.sweep_values(compactions),
@@ -1713,6 +1721,7 @@ fn map_object_to_static_string_repr(value: Value) -> String<'static> {
         | Object::ArrayIterator(_)
         | Object::MapIterator(_)
         | Object::StringIterator(_)
+        | Object::IteratorHelper(_)
         | Object::Generator(_)
         | Object::EmbedderObject(_) => BUILTIN_STRING_MEMORY._object_Object_,
     }

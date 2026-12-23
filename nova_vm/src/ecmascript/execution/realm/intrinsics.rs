@@ -47,12 +47,13 @@ use crate::{
         ErrorConstructor, ErrorPrototype, FinalizationRegistryConstructor,
         FinalizationRegistryPrototype, Function, FunctionConstructor, FunctionPrototype,
         GeneratorFunctionConstructor, GeneratorFunctionPrototype, GeneratorPrototype, GlobalObject,
-        IteratorConstructor, IteratorPrototype, MapConstructor, MapIteratorPrototype, MapPrototype,
-        NativeErrorConstructors, NativeErrorPrototypes, NumberConstructor, NumberPrototype, Object,
-        ObjectConstructor, ObjectPrototype, ObjectRecord, ObjectShape, OrdinaryObject,
-        PrimitiveObject, PrimitiveObjectRecord, PromiseConstructor, PromisePrototype,
-        ProxyConstructor, ReflectObject, StringConstructor, StringIteratorPrototype,
-        StringPrototype, SymbolConstructor, SymbolPrototype,
+        IteratorConstructor, IteratorHelperPrototype, IteratorPrototype, MapConstructor,
+        MapIteratorPrototype, MapPrototype, NativeErrorConstructors, NativeErrorPrototypes,
+        NumberConstructor, NumberPrototype, Object, ObjectConstructor, ObjectPrototype,
+        ObjectRecord, ObjectShape, OrdinaryObject, PrimitiveObject, PrimitiveObjectRecord,
+        PromiseConstructor, PromisePrototype, ProxyConstructor, ReflectObject, StringConstructor,
+        StringIteratorPrototype, StringPrototype, SymbolConstructor, SymbolPrototype,
+        WrapForValidIteratorPrototype,
     },
     engine::NoGcScope,
     heap::{
@@ -463,6 +464,8 @@ impl Intrinsics {
         FinalizationRegistryPrototype::create_intrinsic(agent, realm);
         FinalizationRegistryConstructor::create_intrinsic(agent, realm);
         IteratorPrototype::create_intrinsic(agent, realm);
+        IteratorHelperPrototype::create_intrinsic(agent, realm);
+        WrapForValidIteratorPrototype::create_intrinsic(agent, realm);
         AsyncIteratorPrototype::create_intrinsic(agent, realm);
         PromisePrototype::create_intrinsic(agent, realm);
         PromiseConstructor::create_intrinsic(agent, realm);
@@ -1364,6 +1367,17 @@ impl Intrinsics {
         IntrinsicObjectShapes::String.get_object_shape_index(self.object_shape_base)
     }
 
+    /// %IteratorHelperPrototype%
+    pub(crate) const fn iterator_helper_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::IteratorHelperPrototype.get_backing_object(self.object_index_base)
+    }
+
+    /// %WrapForValidIteratorPrototype%
+    pub(crate) const fn wrap_for_valid_iterator_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::WrapForValidIteratorPrototype
+            .get_backing_object(self.object_index_base)
+    }
+
     /// %StringIteratorPrototype%
     pub(crate) const fn string_iterator_prototype(&self) -> OrdinaryObject<'static> {
         IntrinsicObjectIndexes::StringIteratorPrototype.get_backing_object(self.object_index_base)
@@ -1619,6 +1633,8 @@ impl HeapMarkAndSweep for Intrinsics {
         self.is_finite().mark_values(queues);
         self.is_nan().mark_values(queues);
         self.iterator_prototype().mark_values(queues);
+        self.iterator_helper_prototype().mark_values(queues);
+        self.wrap_for_valid_iterator_prototype().mark_values(queues);
         #[cfg(feature = "json")]
         self.json().mark_values(queues);
         self.map_prototype_entries().mark_values(queues);

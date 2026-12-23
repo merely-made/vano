@@ -53,10 +53,6 @@ arena_vec_access!(
 );
 
 impl<'gc> Map<'gc> {
-    pub(crate) fn len(self, agent: &mut Agent) -> u32 {
-        self.get(agent).size()
-    }
-
     pub(crate) fn entries_len(self, agent: &Agent) -> u32 {
         self.get(agent).entries_len()
     }

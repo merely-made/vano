@@ -64,6 +64,11 @@ fn callable_proxy_tests() {
 }
 
 #[test]
+fn iterator_helper_tests() {
+    run_test_file("iteratorHelpers.test.js");
+}
+
+#[test]
 fn class_private_accessor_tests() {
     run_test_file("classPrivateAccessor.test.js");
 }

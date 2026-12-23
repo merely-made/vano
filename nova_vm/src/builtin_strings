@@ -80,6 +80,7 @@ cause
 #[cfg(feature = "math")]ceil
 charAt
 charCodeAt
+chunks
 #[cfg(feature = "proposal-math-clamp")]clamp
 clear
 #[cfg(feature = "math")]clz32
@@ -109,6 +110,7 @@ description
 #[cfg(feature = "array-buffer")]detached
 done
 #[cfg(feature = "regexp")]dotAll
+drop
 #[cfg(feature="temporal")]Duration
 #[cfg(feature = "math")]E
 encodeURI
@@ -173,6 +175,7 @@ get [Symbol.toStringTag]
 #[cfg(feature = "array-buffer")]get buffer
 #[cfg(feature = "array-buffer")]get byteLength
 #[cfg(feature = "array-buffer")]get byteOffset
+get constructor
 get description
 #[cfg(feature = "array-buffer")]get detached
 #[cfg(feature = "regexp")]get dotAll
@@ -275,6 +278,7 @@ isWellFormed
 #[cfg(feature = "temporal")]Instant
 #[cfg(feature = "temporal")]largestUnit
 Iterator
+Iterator Helper
 iterator
 join
 #[cfg(feature = "json")]JSON
@@ -311,6 +315,7 @@ message
 #[cfg(feature = "temporal")]milliseconds
 #[cfg(feature = "temporal")]minute
 #[cfg(feature = "temporal")]minutes
+mode
 #[cfg(feature = "temporal")]months
 #[cfg(feature = "math")]min
 MIN_SAFE_INTEGER
@@ -336,6 +341,7 @@ of
 #[cfg(feature = "atomics")]ok
 #[cfg(feature = "atomics")]or
 ownKeys
+padding
 padEnd
 padStart
 #[cfg(any(feature = "json", feature = "date"))]parse
@@ -389,6 +395,7 @@ seal
 set
 #[cfg(feature = "set")]Set
 set [Symbol.toStringTag]
+set constructor
 #[cfg(feature = "set")]Set Iterator
 set stack
 #[cfg(feature = "array-buffer")]setBigInt64
@@ -471,6 +478,7 @@ Symbol.toPrimitive
 Symbol.toStringTag
 Symbol.unscopables
 SyntaxError
+take
 #[cfg(feature = "temporal")]Temporal
 #[cfg(feature = "temporal")]Temporal.Duration
 #[cfg(feature = "temporal")]Temporal.Instant
@@ -541,8 +549,11 @@ values
 #[cfg(feature = "weak-refs")]WeakRef
 #[cfg(feature = "weak-refs")]WeakSet
 #[cfg(feature = "temporal")]weeks
+windows
 with
 withResolvers
 writable
 #[cfg(feature = "atomics")]xor
 #[cfg(feature = "temporal")]years
+zip
+zipKeyed

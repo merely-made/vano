@@ -103,6 +103,8 @@ pub(crate) enum IntrinsicObjectIndexes {
 
     // Control abstraction objects
     IteratorPrototype,
+    IteratorHelperPrototype,
+    WrapForValidIteratorPrototype,
     ArrayIteratorPrototype,
     // For-In Iterator objects are never directly accessible to ECMAScript code
     // ForInIteratorPrototype,

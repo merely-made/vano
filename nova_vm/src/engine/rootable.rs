@@ -78,12 +78,13 @@ use crate::{
         ECMAScriptFunction, EMBEDDER_OBJECT_DISCRIMINANT, ERROR_DISCRIMINANT, EmbedderObject,
         Error, FINALIZATION_REGISTRY_DISCRIMINANT, FinalizationRegistry, FunctionEnvironment,
         GENERATOR_DISCRIMINANT, Generator, GlobalEnvironment, HeapBigInt, HeapNumber, HeapString,
-        MAP_DISCRIMINANT, MAP_ITERATOR_DISCRIMINANT, MODULE_DISCRIMINANT, Map, MapIterator, Module,
-        ModuleEnvironment, ModuleRequest, NUMBER_DISCRIMINANT, OBJECT_DISCRIMINANT,
-        ObjectEnvironment, OrdinaryObject, PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT,
-        PrimitiveObject, PrivateEnvironment, Promise, PromiseGroup, PromiseReaction,
-        PropertyLookupCache, Proxy, Realm, STRING_DISCRIMINANT, STRING_ITERATOR_DISCRIMINANT,
-        SYMBOL_DISCRIMINANT, Script, SourceCode, SourceTextModule, StringIterator, Symbol,
+        ITERATOR_HELPER_DISCRIMINANT, IteratorHelper, MAP_DISCRIMINANT, MAP_ITERATOR_DISCRIMINANT,
+        MODULE_DISCRIMINANT, Map, MapIterator, Module, ModuleEnvironment, ModuleRequest,
+        NUMBER_DISCRIMINANT, OBJECT_DISCRIMINANT, ObjectEnvironment, OrdinaryObject,
+        PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT, PrimitiveObject, PrivateEnvironment, Promise,
+        PromiseGroup, PromiseReaction, PropertyLookupCache, Proxy, Realm, STRING_DISCRIMINANT,
+        STRING_ITERATOR_DISCRIMINANT, SYMBOL_DISCRIMINANT, Script, SourceCode, SourceTextModule,
+        StringIterator, Symbol,
     },
     heap::HeapMarkAndSweep,
 };
@@ -412,6 +413,7 @@ pub(crate) enum HeapRootData {
     MapIterator(MapIterator<'static>) = MAP_ITERATOR_DISCRIMINANT,
     Generator(Generator<'static>) = GENERATOR_DISCRIMINANT,
     StringIterator(StringIterator<'static>) = STRING_ITERATOR_DISCRIMINANT,
+    IteratorHelper(IteratorHelper<'static>) = ITERATOR_HELPER_DISCRIMINANT,
     #[cfg(feature = "regexp")]
     RegExpStringIterator(RegExpStringIterator<'static>) = REGEXP_STRING_ITERATOR_DISCRIMINANT,
     Module(Module<'static>) = MODULE_DISCRIMINANT,
@@ -596,6 +598,7 @@ impl HeapMarkAndSweep for HeapRootData {
             Self::SetIterator(set_iterator) => set_iterator.mark_values(queues),
             Self::MapIterator(map_iterator) => map_iterator.mark_values(queues),
             Self::StringIterator(generator) => generator.mark_values(queues),
+            Self::IteratorHelper(helper) => helper.mark_values(queues),
             #[cfg(feature = "regexp")]
             Self::RegExpStringIterator(generator) => generator.mark_values(queues),
             Self::Generator(generator) => generator.mark_values(queues),
@@ -756,6 +759,7 @@ impl HeapMarkAndSweep for HeapRootData {
             Self::SetIterator(set_iterator) => set_iterator.sweep_values(compactions),
             Self::MapIterator(map_iterator) => map_iterator.sweep_values(compactions),
             Self::StringIterator(generator) => generator.sweep_values(compactions),
+            Self::IteratorHelper(helper) => helper.sweep_values(compactions),
             #[cfg(feature = "regexp")]
             Self::RegExpStringIterator(generator) => generator.sweep_values(compactions),
             Self::Generator(generator) => generator.sweep_values(compactions),

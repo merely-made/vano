@@ -26,11 +26,11 @@ use crate::{
         BoundFunction, BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
         BuiltinPromiseResolvingFunction, BuiltinProxyRevokerFunction, DeclarativeEnvironment,
         ECMAScriptFunction, EmbedderObject, Environments, Error, FinalizationRegistry,
-        FunctionEnvironment, Generator, GlobalEnvironment, HeapBigInt, HeapNumber, Map,
-        MapIterator, MappedArguments, Module, ModuleEnvironment, ModuleRequest, ObjectEnvironment,
-        ObjectShape, OrdinaryObject, PrimitiveObject, PrivateEnvironment, Promise, PromiseGroup,
-        PromiseReaction, PropertyLookupCache, Proxy, Realm, Script, SourceCode, SourceTextModule,
-        StringIterator, Symbol,
+        FunctionEnvironment, Generator, GlobalEnvironment, HeapBigInt, HeapNumber, IteratorHelper,
+        Map, MapIterator, MappedArguments, Module, ModuleEnvironment, ModuleRequest,
+        ObjectEnvironment, ObjectShape, OrdinaryObject, PrimitiveObject, PrivateEnvironment,
+        Promise, PromiseGroup, PromiseReaction, PropertyLookupCache, Proxy, Realm, Script,
+        SourceCode, SourceTextModule, StringIterator, Symbol,
     },
     engine::{Bindable, Executable, GcScope},
     heap::{
@@ -132,6 +132,7 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
             shared_array_buffers,
             source_text_module_records,
             string_iterators,
+            iterator_helpers,
             strings: _,
             string_lookup_table: _,
             string_hasher: _,
@@ -889,6 +890,18 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
                 }
             });
         }
+        if !queues.iterator_helpers.is_empty() {
+            let mut iterator_helper_marks: Box<[IteratorHelper]> =
+                queues.iterator_helpers.drain(..).collect();
+            iterator_helper_marks.sort();
+            iterator_helper_marks.iter().for_each(|&idx| {
+                let index = idx.get_index();
+                if bits.iterator_helpers.set_bit(index, &bits.bits) {
+                    // Did mark.
+                    iterator_helpers.get(index).mark_values(&mut queues);
+                }
+            });
+        }
         if !queues.symbols.is_empty() {
             let mut symbol_marks: Box<[Symbol]> = queues.symbols.drain(..).collect();
             symbol_marks.sort();
@@ -1332,6 +1345,7 @@ fn sweep(
         shared_array_buffers,
         source_text_module_records,
         string_iterators,
+        iterator_helpers,
         strings,
         string_lookup_table,
         string_hasher: _,
@@ -2098,6 +2112,16 @@ fn sweep(
                     string_iterators,
                     &compactions,
                     &bits.string_iterators,
+                    &bits.bits,
+                );
+            });
+        }
+        if !iterator_helpers.is_empty() {
+            s.spawn(|| {
+                sweep_heap_vector_values(
+                    iterator_helpers,
+                    &compactions,
+                    &bits.iterator_helpers,
                     &bits.bits,
                 );
             });

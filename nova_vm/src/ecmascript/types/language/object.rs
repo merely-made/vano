@@ -25,9 +25,9 @@ use crate::ecmascript::{
     BUILTIN_PROMISE_FINALLY_FUNCTION_DISCRIMINANT, BUILTIN_PROMISE_RESOLVING_FUNCTION_DISCRIMINANT,
     BUILTIN_PROXY_REVOKER_FUNCTION_DISCRIMINANT, ECMASCRIPT_FUNCTION_DISCRIMINANT,
     EMBEDDER_OBJECT_DISCRIMINANT, ERROR_DISCRIMINANT, FINALIZATION_REGISTRY_DISCRIMINANT, Function,
-    GENERATOR_DISCRIMINANT, MAP_DISCRIMINANT, MAP_ITERATOR_DISCRIMINANT,
-    MAPPED_ARGUMENTS_DISCRIMINANT, MODULE_DISCRIMINANT, MappedArguments, OBJECT_DISCRIMINANT,
-    PRIMITIVE_OBJECT_DISCRIMINANT, PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT,
+    GENERATOR_DISCRIMINANT, ITERATOR_HELPER_DISCRIMINANT, MAP_DISCRIMINANT,
+    MAP_ITERATOR_DISCRIMINANT, MAPPED_ARGUMENTS_DISCRIMINANT, MODULE_DISCRIMINANT, MappedArguments,
+    OBJECT_DISCRIMINANT, PRIMITIVE_OBJECT_DISCRIMINANT, PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT,
     STRING_ITERATOR_DISCRIMINANT, UnmappedArguments, Value,
 };
 #[cfg(feature = "array-buffer")]
@@ -79,10 +79,10 @@ use crate::{
         Agent, ArgumentsList, Array, ArrayIterator, AsyncGenerator, BoundFunction,
         BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
         BuiltinPromiseResolvingFunction, BuiltinProxyRevokerFunction, ECMAScriptFunction,
-        EmbedderObject, Error, FinalizationRegistry, Generator, JsResult, Map, MapIterator, Module,
-        ObjectShape, ObjectShapeRecord, PrimitiveObject, Promise, PropertyDescriptor,
-        PropertyLookupCache, PropertyOffset, ProtoIntrinsics, Proxy, StringIterator, TryResult,
-        ordinary_object_create_with_intrinsics,
+        EmbedderObject, Error, FinalizationRegistry, Generator, IteratorHelper, JsResult, Map,
+        MapIterator, Module, ObjectShape, ObjectShapeRecord, PrimitiveObject, Promise,
+        PropertyDescriptor, PropertyLookupCache, PropertyOffset, ProtoIntrinsics, Proxy,
+        StringIterator, TryResult, ordinary_object_create_with_intrinsics,
     },
     engine::{Bindable, GcScope, HeapRootData, NoGcScope, bindable_handle},
     heap::{
@@ -338,6 +338,8 @@ pub enum Object<'a> {
     MapIterator(MapIterator<'a>) = MAP_ITERATOR_DISCRIMINANT,
     /// ### [22.1.5 String Iterator Objects](https://tc39.es/ecma262/#sec-string-iterator-objects)
     StringIterator(StringIterator<'a>) = STRING_ITERATOR_DISCRIMINANT,
+    /// ### [27.1.2 Iterator Helper Objects](https://tc39.es/ecma262/#sec-iterator-helper-objects)
+    IteratorHelper(IteratorHelper<'a>) = ITERATOR_HELPER_DISCRIMINANT,
     #[cfg(feature = "regexp")]
     /// ### [22.2.9 RegExp String Iterator Objects](https://tc39.es/ecma262/#sec-regexp-string-iterator-objects)
     RegExpStringIterator(RegExpStringIterator<'a>) = REGEXP_STRING_ITERATOR_DISCRIMINANT,
@@ -881,6 +883,7 @@ impl<'a> From<Object<'a>> for Value<'a> {
             Object::SetIterator(data) => Self::SetIterator(data),
             Object::MapIterator(data) => Self::MapIterator(data),
             Object::StringIterator(data) => Self::StringIterator(data),
+            Object::IteratorHelper(data) => Self::IteratorHelper(data),
             #[cfg(feature = "regexp")]
             Object::RegExpStringIterator(data) => Self::RegExpStringIterator(data),
             Object::Generator(data) => Self::Generator(data),
@@ -1021,6 +1024,7 @@ macro_rules! object_delegate {
             Self::SetIterator(data) => data.$method($($arg),+),
             Self::MapIterator(data) => data.$method($($arg),+),
             Self::StringIterator(data) => data.$method($($arg),+),
+            Self::IteratorHelper(data) => data.$method($($arg),+),
             #[cfg(feature = "regexp")]
             Self::RegExpStringIterator(data) => data.$method($($arg),+),
             Self::Generator(data) => data.$method($($arg),+),
@@ -1520,6 +1524,9 @@ impl HeapSweepWeakReference for Object<'static> {
             Self::StringIterator(data) => data
                 .sweep_weak_reference(compactions)
                 .map(Self::StringIterator),
+            Self::IteratorHelper(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::IteratorHelper),
             #[cfg(feature = "regexp")]
             Self::RegExpStringIterator(data) => data
                 .sweep_weak_reference(compactions)
@@ -1661,6 +1668,7 @@ impl From<Object<'_>> for HeapRootData {
             Object::SetIterator(d) => Self::from(d),
             Object::MapIterator(d) => Self::from(d),
             Object::StringIterator(d) => Self::from(d),
+            Object::IteratorHelper(d) => Self::from(d),
             #[cfg(feature = "regexp")]
             Object::RegExpStringIterator(d) => Self::from(d),
             Object::Generator(d) => Self::from(d),
@@ -1780,6 +1788,7 @@ impl TryFrom<HeapRootData> for Object<'_> {
             HeapRootData::SetIterator(o) => Ok(Self::from(o)),
             HeapRootData::MapIterator(o) => Ok(Self::from(o)),
             HeapRootData::StringIterator(o) => Ok(Self::from(o)),
+            HeapRootData::IteratorHelper(o) => Ok(Self::from(o)),
             #[cfg(feature = "regexp")]
             HeapRootData::RegExpStringIterator(o) => Ok(Self::from(o)),
             HeapRootData::Generator(o) => Ok(Self::from(o)),

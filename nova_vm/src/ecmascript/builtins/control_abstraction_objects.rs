@@ -17,5 +17,5 @@ pub use async_generator_objects::*;
 pub(crate) use generator_function_objects::*;
 pub use generator_objects::*;
 pub(crate) use generator_prototype::*;
-pub(crate) use iteration::*;
+pub use iteration::*;
 pub use promise_objects::*;
