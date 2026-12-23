@@ -2420,17 +2420,6 @@ fn copy_data_properties_into_object_slow<'a>(
     Ok(object.get(agent).bind(gc.into_nogc()))
 }
 
-pub(crate) fn throw_no_proxy_private_names<'a>(
-    agent: &mut Agent,
-    gc: NoGcScope<'a, '_>,
-) -> JsError<'a> {
-    agent.throw_exception_with_static_message(
-        ExceptionType::Error,
-        "can't access private field or method: proxy private fields are not supported yet",
-        gc,
-    )
-}
-
 pub(crate) fn throw_no_private_name_error<'a>(
     agent: &mut Agent,
     gc: NoGcScope<'a, '_>,
@@ -2478,9 +2467,6 @@ pub(crate) fn private_get<'a>(
     gc: GcScope<'a, '_>,
 ) -> JsResult<'a, Value<'a>> {
     let o = o.bind(gc.nogc());
-    if o.is_proxy() {
-        return Err(throw_no_proxy_private_names(agent, gc.into_nogc()));
-    }
     // 1. Let entry be PrivateElementFind(O, P).
     match private_element_find(agent, o, p) {
         Some((Some(value), descriptor)) => {
@@ -2522,9 +2508,6 @@ pub(crate) fn try_private_get<'a>(
     gc: NoGcScope<'a, '_>,
 ) -> TryResult<'a, TryGetResult<'a>> {
     let o = o.bind(gc);
-    if o.is_proxy() {
-        return throw_no_proxy_private_names(agent, gc).into();
-    }
     // 1. Let entry be PrivateElementFind(O, P).
     match private_element_find(agent, o, p) {
         Some((Some(value), descriptor)) => {
@@ -2574,9 +2557,6 @@ pub(crate) fn private_set<'a>(
 ) -> JsResult<'a, ()> {
     let o = o.bind(gc.nogc());
     let value = value.bind(gc.nogc());
-    if o.is_proxy() {
-        return Err(throw_no_proxy_private_names(agent, gc.into_nogc()));
-    }
     // 1. Let entry be PrivateElementFind(O, P).
     match o
         .get_backing_object(agent)
@@ -2646,9 +2626,6 @@ pub(crate) fn try_private_set<'gc>(
     value: Value,
     gc: NoGcScope<'gc, '_>,
 ) -> TryResult<'gc, SetResult<'gc>> {
-    if o.is_proxy() {
-        return throw_no_proxy_private_names(agent, gc).into();
-    }
     // 1. Let entry be PrivateElementFind(O, P).
     match o
         .get_backing_object(agent)
@@ -2713,9 +2690,6 @@ pub(crate) fn initialize_instance_elements<'a>(
     constructor: BuiltinConstructorFunction,
     gc: GcScope<'a, '_>,
 ) -> JsResult<'a, ()> {
-    if o.is_proxy() {
-        return Err(throw_no_proxy_private_names(agent, gc.into_nogc()));
-    }
     let o = o.bind(gc.nogc());
     let constructor = constructor.bind(gc.nogc());
     // 1. Let methods be the value of constructor.[[PrivateMethods]].

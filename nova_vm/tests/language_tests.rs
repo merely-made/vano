@@ -117,3 +117,8 @@ fn array_pattern_iterator_tests() {
 fn unsupported_syntax_tests() {
     run_test_file("unsupportedSyntax.test.js");
 }
+
+#[test]
+fn private_names_of_proxies_tests() {
+    run_test_file("privateNamesOfProxies.test.js");
+}

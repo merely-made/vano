@@ -80,27 +80,48 @@ impl Proxy<'_> {
     fn revoke(self, agent: &mut Agent) {
         let callable = self.is_callable(agent);
         let constructor = self.is_constructor(agent);
+        let private_elements = self.get_backing_object(agent);
         *self.get_mut(agent) = ProxyHeapData::Revoked {
             callable,
             constructor,
+            private_elements,
         };
     }
 }
 
+/// ## Notes
+///
+/// A Proxy has no properties, prototype, or extensibility of its own. Its
+/// backing object only holds \[\[PrivateElements]], which every object has.
 impl<'a> InternalSlots<'a> for Proxy<'a> {
     #[inline(always)]
-    fn get_backing_object(self, _: &Agent) -> Option<OrdinaryObject<'static>> {
-        unreachable!()
+    fn get_backing_object(self, agent: &Agent) -> Option<OrdinaryObject<'static>> {
+        match self.get(agent) {
+            ProxyHeapData::NonRevoked {
+                private_elements, ..
+            }
+            | ProxyHeapData::Revoked {
+                private_elements, ..
+            } => private_elements.unbind(),
+        }
     }
 
-    #[inline(always)]
-    fn set_backing_object(self, _: &mut Agent, _: OrdinaryObject<'static>) {
-        unreachable!()
+    fn set_backing_object(self, agent: &mut Agent, backing_object: OrdinaryObject<'static>) {
+        match self.get_mut(agent) {
+            ProxyHeapData::NonRevoked {
+                private_elements, ..
+            }
+            | ProxyHeapData::Revoked {
+                private_elements, ..
+            } => assert!(private_elements.replace(backing_object).is_none()),
+        }
     }
 
-    #[inline(always)]
-    fn create_backing_object(self, _: &mut Agent) -> OrdinaryObject<'static> {
-        unreachable!()
+    fn create_backing_object(self, agent: &mut Agent) -> OrdinaryObject<'static> {
+        let backing_object =
+            OrdinaryObject::create_object(agent, None, &[]).expect("Should perform GC here");
+        self.set_backing_object(agent, backing_object);
+        backing_object
     }
 
     #[inline(always)]
@@ -1985,6 +2006,7 @@ fn proxy_create_with_html_dda<'a>(
         callable,
         constructor,
         is_html_dda,
+        private_elements: None,
     });
     // 4. Set P's essential internal methods, except for [[Call]] and
     // [[Construct]], to the definitions specified in 10.5.
