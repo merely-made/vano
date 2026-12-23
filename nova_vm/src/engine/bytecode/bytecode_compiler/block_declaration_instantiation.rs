@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use oxc_ecmascript::BoundNames;
+use oxc_syntax::symbol::SymbolId;
 
 use crate::engine::bytecode::bytecode_compiler::{
     StatementResult, compile_context::BlockEnvPrep, variable_escapes_scope,
@@ -41,16 +42,27 @@ pub(super) fn instantiation<'s, 'gc>(
     // declarations so that the function objects capture the block's
     // environment even when the bindings that need it come later in the
     // block. The order is not observable otherwise.
-    let mut functions = Vec::new();
+    let mut functions: Vec<&'s oxc_ast::ast::Function<'s>> = Vec::new();
     code.lexically_scoped_declarations(&mut |d| {
-        if let LexicallyScopedDeclaration::Function(_) = d {
-            functions.push(d);
+        if let LexicallyScopedDeclaration::Function(f) = d {
+            // NOTE: Outside of strict mode a block can declare a function more
+            // than once. Section B.3.2.6 gives the binding to the last one of
+            // them, and nothing can see the others.
+            let symbol = f.id.as_ref().map(|id| id.symbol_id());
+            if symbol.is_some_and(|symbol| is_redeclared(ctx, symbol)) {
+                functions.retain(|other| other.id.as_ref().map(|id| id.symbol_id()) != symbol);
+            }
+            functions.push(f);
         } else {
             handle_block_lexically_scoped_declaration(ctx, &mut block_prep, d);
         }
     });
-    for d in functions {
-        handle_block_lexically_scoped_declaration(ctx, &mut block_prep, d);
+    for f in functions {
+        handle_block_lexically_scoped_declaration(
+            ctx,
+            &mut block_prep,
+            LexicallyScopedDeclaration::Function(f),
+        );
     }
 
     // 4. Return unused.
@@ -60,6 +72,11 @@ pub(super) fn instantiation<'s, 'gc>(
         prop.exit(ctx);
     }
     result
+}
+
+fn is_redeclared(ctx: &CompileContext, symbol: SymbolId) -> bool {
+    let scoping = ctx.get_source_code().get_scoping(ctx.get_agent());
+    !scoping.symbol_redeclarations(symbol).is_empty()
 }
 
 fn handle_block_lexically_scoped_declaration<'s>(

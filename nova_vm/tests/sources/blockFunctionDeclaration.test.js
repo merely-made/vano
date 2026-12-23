@@ -62,3 +62,58 @@ switch (1) {
   assertEquals(threw, true, "TDZ before initialisation");
   let y = 1;
 }
+
+// Outside of strict mode a block can declare a function more than once, and
+// the last one stays.
+{
+  assertEquals(twice(), 2, "before both declarations");
+  function twice() {
+    return 1;
+  }
+  function twice() {
+    return 2;
+  }
+  assertEquals(twice(), 2, "after both declarations");
+  twice = 3;
+  assertEquals(twice, 3, "assigned");
+}
+assertEquals(
+  (() => {
+    {
+      function again() {
+        return () => again;
+      }
+      function again() {
+        return () => () => again;
+      }
+      return again()()() === again;
+    }
+  })(),
+  true,
+  "captured by itself",
+);
+switch (1) {
+  case 1:
+    function inCase() {
+      return 1;
+    }
+  default:
+    function inCase() {
+      return 2;
+    }
+    assertEquals(inCase(), 2, "case block");
+}
+for (const source of [
+  "'use strict'; { function f() {} function f() {} }",
+  "{ function f() {} async function f() {} }",
+  "{ function* f() {} function* f() {} }",
+  "{ let f; function f() {} }",
+]) {
+  let error;
+  try {
+    new Function(source);
+  } catch (e) {
+    error = e;
+  }
+  assertEquals(error instanceof SyntaxError, true, source);
+}
