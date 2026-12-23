@@ -13,7 +13,7 @@ use crate::{
         PropertyKey, ProtoIntrinsics, Realm, Set, SetHeapData, String, Value,
         builders::BuiltinFunctionBuilder, call_function, canonicalize_keyed_collection_key, get,
         get_iterator, if_abrupt_close_iterator, is_callable, iterator_step_value,
-        ordinary_create_from_constructor, throw_not_callable,
+        ordinary_create_from_constructor, same_value, throw_not_callable,
     },
     engine::{Bindable, GcScope, Scopable},
     heap::{
@@ -157,7 +157,11 @@ impl SetConstructor {
                         let next_index = values.len() as u32;
                         let entry = set_data.entry(
                             value_hash,
-                            |hash_equal_index| values[*hash_equal_index as usize].unwrap() == value,
+                            |hash_equal_index| {
+                                let found_value = values[*hash_equal_index as usize].unwrap();
+                                found_value == value
+                                    || same_value(&primitive_heap, found_value, value)
+                            },
                             |index_to_hash| hasher(values[*index_to_hash as usize].unwrap()),
                         );
                         match entry {

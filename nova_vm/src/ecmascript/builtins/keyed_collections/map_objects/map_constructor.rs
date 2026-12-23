@@ -358,7 +358,10 @@ pub(crate) fn add_entries_from_iterable_map_constructor<'a>(
                         let next_index = keys.len() as u32;
                         let entry = map_data.entry(
                             key_hash,
-                            |hash_equal_index| keys[*hash_equal_index as usize].unwrap() == key,
+                            |hash_equal_index| {
+                                let found_key = keys[*hash_equal_index as usize].unwrap();
+                                found_key == key || same_value(&primitive_heap, found_key, key)
+                            },
                             |index_to_hash| hasher(keys[*index_to_hash as usize].unwrap()),
                         );
                         match entry {
