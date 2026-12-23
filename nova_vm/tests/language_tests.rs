@@ -112,3 +112,8 @@ fn function_source_text_tests() {
 fn array_pattern_iterator_tests() {
     run_test_file("arrayPatternIterator.test.js");
 }
+
+#[test]
+fn unsupported_syntax_tests() {
+    run_test_file("unsupportedSyntax.test.js");
+}

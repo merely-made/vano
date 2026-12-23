@@ -11,11 +11,11 @@ use core::fmt::Debug;
 use std::sync::Arc;
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast;
+use oxc_ast::{AstKind, ast};
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_parser::{Parser, ParserReturn};
 use oxc_semantic::{AstNodes, Scoping, SemanticBuilder, SemanticBuilderReturn};
-use oxc_span::SourceType;
+use oxc_span::{SourceType, Span};
 
 use crate::{
     ecmascript::{HeapString, String, execution::Agent},
@@ -52,6 +52,44 @@ impl SourceCodeType {
             SourceCodeType::Module => true,
         }
     }
+}
+
+/// The parser accepts decorators, `using` declarations and the class member
+/// modifiers of TypeScript in every script. None of these can be evaluated, and
+/// ignoring them would change the meaning of the script.
+fn find_unsupported_syntax(nodes: &AstNodes, typescript: bool) -> Vec<OxcDiagnostic> {
+    let error =
+        |message: &'static str, span: Span| Some(OxcDiagnostic::error(message).with_label(span));
+    nodes
+        .iter()
+        .filter_map(|node| match node.kind() {
+            AstKind::VariableDeclaration(declaration) if declaration.kind.is_using() => {
+                error("'using' declarations are not supported", declaration.span)
+            }
+            AstKind::Decorator(decorator) => error("Decorators are not supported", decorator.span),
+            AstKind::AccessorProperty(property) => {
+                error("'accessor' fields are not supported", property.span)
+            }
+            AstKind::PropertyDefinition(property)
+                if !typescript
+                    && (property.declare
+                        || property.r#override
+                        || property.optional
+                        || property.definite
+                        || property.readonly
+                        || property.accessibility.is_some()) =>
+            {
+                error("Unexpected modifier", property.span)
+            }
+            AstKind::MethodDefinition(method)
+                if !typescript
+                    && (method.r#override || method.optional || method.accessibility.is_some()) =>
+            {
+                error("Unexpected modifier", method.span)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 #[derive(Debug)]
@@ -230,6 +268,10 @@ impl<'a> SourceCode<'a> {
             return Err(errors);
         }
         let (scoping, nodes) = semantic.into_scoping_and_nodes();
+        let errors = find_unsupported_syntax(&nodes, typescript);
+        if !errors.is_empty() {
+            return Err(errors);
+        }
         let is_strict = source_type.is_strict() || program.has_use_strict_directive();
 
         // SAFETY: Caller guarantees that they will drop the Program before
