@@ -15,7 +15,7 @@ mod host_hooks;
 mod module_map;
 
 pub use child_hooks::CliChildHooks;
-pub use fmt::{exit_with_parse_errors, print_result};
+pub use fmt::{exit_with_parse_errors, exit_with_unresolved_module, print_result};
 pub use host_hooks::{ChildToHostMessage, CliHostHooks, HostToChildMessage};
 pub use module_map::ModuleMap;
 

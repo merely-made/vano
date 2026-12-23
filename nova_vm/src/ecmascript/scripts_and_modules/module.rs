@@ -18,18 +18,19 @@ use crate::{
     engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped, typeof_operator},
 };
 
-/// ### [13.3.10.2 EvaluateImportCall ( specifierExpression \[ , optionsExpression \] )](https://tc39.es/ecma262/#sec-evaluate-import-call)
+/// ### [13.3.10.2 EvaluateImportCall ( specifierExpression, phase \[ , optionsExpression \] )](https://tc39.es/ecma262/#sec-evaluate-import-call)
 ///
-/// The abstract operation EvaluateImportCall takes argument
-/// specifierExpression (a Parse Node) and optional argument optionsExpression
-/// (a Parse Node) and returns either a normal completion containing a Promise
-/// or an abrupt completion.
+/// The abstract operation EvaluateImportCall takes arguments
+/// specifierExpression (a Parse Node) and phase (SOURCE or EVALUATION) and
+/// optional argument optionsExpression (a Parse Node) and returns either a
+/// normal completion containing a Promise or an abrupt completion.
 ///
 /// > NOTE: This method performs steps 1, 2, and 7 onwards. Thus, the arguments
 /// > are already evaluated into Values (optional in the case of options).
 pub(crate) fn evaluate_import_call<'gc>(
     agent: &mut Agent,
     specifier: Value,
+    phase: ImportPhase,
     options: Option<Value>,
     mut gc: GcScope<'gc, '_>,
 ) -> Promise<'gc> {
@@ -189,9 +190,10 @@ pub(crate) fn evaluate_import_call<'gc>(
     };
     // 12. Let moduleRequest be a new ModuleRequest Record {
     let module_request = ModuleRequest::new_dynamic(
-        agent,     // [[Specifier]]: specifierString,
-        specifier, // [[Attributes]]: attributes
-        attributes, gc,
+        agent,      // [[Specifier]]: specifierString,
+        specifier,  // [[Attributes]]: attributes
+        attributes, // [[Phase]]: phase
+        phase, gc,
     );
     // }.
     // 1. Let referrer be GetActiveScriptOrModule().
@@ -271,17 +273,18 @@ fn reject_unsupported_import_attributes<'gc>(
     promise_capability.promise
 }
 
-/// ### [13.3.10.3 ContinueDynamicImport ( promiseCapability, moduleCompletion )](https://tc39.es/ecma262/#sec-ContinueDynamicImport)
+/// ### [13.3.10.3 ContinueDynamicImport ( promiseCapability, phase, moduleCompletion )](https://tc39.es/ecma262/#sec-ContinueDynamicImport)
 ///
 /// The abstract operation ContinueDynamicImport takes arguments
-/// promiseCapability (a PromiseCapability Record) and moduleCompletion (either
-/// a normal completion containing a Module Record or a throw completion) and
-/// returns unused. It completes the process of a dynamic import originally
-/// started by an import() call, resolving or rejecting the promise returned by
-/// that call as appropriate.
+/// promiseCapability (a PromiseCapability Record), phase (SOURCE or
+/// EVALUATION) and moduleCompletion (either a normal completion containing a
+/// Module Record or a throw completion) and returns unused. It completes the
+/// process of a dynamic import originally started by an import() call,
+/// resolving or rejecting the promise returned by that call as appropriate.
 pub(super) fn continue_dynamic_import<'a>(
     agent: &mut Agent,
     promise_capability: PromiseCapability<'a>,
+    module_request: ModuleRequest<'a>,
     module_completion: JsResult<'a, AbstractModule<'a>>,
     gc: NoGcScope<'a, '_>,
 ) {
@@ -297,17 +300,49 @@ pub(super) fn continue_dynamic_import<'a>(
         // 2. Let module be moduleCompletion.[[Value]].
         Ok(module) => module,
     };
-    // 3. Let loadPromise be module.LoadRequestedModules().
+    // 3. If phase is SOURCE, then
+    if module_request.phase(agent) == ImportPhase::Source {
+        // a. Let moduleSource be module.[[ModuleSource]].
+        match module.module_source(agent, gc) {
+            // b. If moduleSource is EMPTY, then
+            None => {
+                // i. Perform ! Call(promiseCapability.[[Reject]], undefined, « a newly created SyntaxError object »).
+                let error = throw_no_module_source(agent, module_request, gc);
+                promise_capability.reject(agent, error.value(), gc);
+            }
+            // c. Else,
+            Some(module_source) => {
+                // i. Perform ! Call(promiseCapability.[[Resolve]], undefined, « moduleSource »).
+                let resolved = promise_capability.try_resolve(agent, module_source.into(), gc);
+                if resolved.is_break() {
+                    // NOTE: Getting the "then" property of the object runs
+                    // script, so it has to happen in a job.
+                    let module_source = Promise::new_resolved(agent, module_source.into());
+                    inner_promise_then(
+                        agent,
+                        module_source,
+                        PromiseReactionHandler::Empty,
+                        PromiseReactionHandler::Empty,
+                        Some(promise_capability),
+                        gc,
+                    );
+                }
+            }
+        }
+        // d. Return unused.
+        return;
+    }
+    // 4. Let loadPromise be module.LoadRequestedModules().
     let load_promise = module.load_requested_modules(agent, None, gc);
-    // 4. Let rejectedClosure be a new Abstract Closure with parameters
+    // 5. Let rejectedClosure be a new Abstract Closure with parameters
     //    (reason) that captures promiseCapability and performs the following
     //    steps when called:
-    // 5. Let onRejected be CreateBuiltinFunction(rejectedClosure, 1, "", « »).
-    // 6. Let linkAndEvaluateClosure be a new Abstract Closure with no
+    // 6. Let onRejected be CreateBuiltinFunction(rejectedClosure, 1, "", « »).
+    // 7. Let linkAndEvaluateClosure be a new Abstract Closure with no
     //    parameters that captures module, promiseCapability, and onRejected
     //    and performs the following steps when called:
-    // 7. Let linkAndEvaluate be CreateBuiltinFunction(linkAndEvaluateClosure, 0, "", « »).
-    // 8. Perform PerformPromiseThen(loadPromise, linkAndEvaluate, onRejected).
+    // 8. Let linkAndEvaluate be CreateBuiltinFunction(linkAndEvaluateClosure, 0, "", « »).
+    // 9. Perform PerformPromiseThen(loadPromise, linkAndEvaluate, onRejected).
     let promise = promise_capability.promise();
     inner_promise_then(
         agent,
@@ -317,10 +352,10 @@ pub(super) fn continue_dynamic_import<'a>(
         None,
         gc,
     );
-    // 9. Return unused.
+    // 10. Return unused.
 }
 
-/// 6. Let linkAndEvaluateClosure be a new Abstract Closure with no
+/// 7. Let linkAndEvaluateClosure be a new Abstract Closure with no
 ///    parameters that captures module, promiseCapability, and onRejected
 ///    and performs the following steps when called:
 pub(crate) fn link_and_evaluate(

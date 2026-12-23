@@ -126,6 +126,7 @@ pub(crate) enum IntrinsicObjectIndexes {
 
     // Reflection
     ReflectObject,
+    AbstractModuleSourcePrototype,
 
     // Errors subtypes
     AggregateErrorPrototype,
@@ -250,6 +251,7 @@ pub(crate) enum IntrinsicConstructorIndexes {
 
     // Reflection
     Proxy,
+    AbstractModuleSource,
 
     // Errors subtypes
     AggregateError,

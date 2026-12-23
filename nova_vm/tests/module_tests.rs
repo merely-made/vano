@@ -14,8 +14,9 @@ use std::{
 use nova_vm::{
     ecmascript::{
         AbstractModule, Agent, AgentOptions, ExceptionType, GcAgent, GraphLoadingStateRecord,
-        HostDefined, HostHooks, Job, ModuleRequest, Referrer, String as JsString,
-        finish_loading_imported_module, parse_module,
+        HostDefined, HostHooks, InternalMethods, Job, ModuleRequest, Object, OrdinaryObject,
+        PropertyDescriptor, PropertyKey, Referrer, String as JsString,
+        finish_loading_imported_module, parse_module, unwrap_try,
     },
     engine::{Bindable, GcScope, Global, NoGcScope},
 };
@@ -24,6 +25,10 @@ use nova_vm::{
 struct ModuleHost {
     sources: HashMap<&'static str, &'static str>,
     loaded: RefCell<HashMap<String, Global<AbstractModule<'static>>>>,
+    /// Modules whose specifier starts with "compiled" have a module source
+    /// object with this prototype.
+    module_source_prototype: RefCell<Option<Global<Object<'static>>>>,
+    module_sources: RefCell<Vec<Global<Object<'static>>>>,
     jobs: RefCell<VecDeque<Job>>,
     requests: RefCell<Vec<String>>,
 }
@@ -49,6 +54,20 @@ impl HostHooks for ModuleHost {
 
     fn get_supported_import_attributes(&self) -> &[&'static str] {
         &["type"]
+    }
+
+    fn get_module_source_kind<'gc>(
+        &self,
+        agent: &mut Agent,
+        object: Object,
+        gc: NoGcScope<'gc, '_>,
+    ) -> Option<JsString<'gc>> {
+        let is_ours = self
+            .module_sources
+            .borrow()
+            .iter()
+            .any(|module_source| module_source.get(agent, gc) == object);
+        is_ours.then(|| JsString::from_static_str(agent, "Compiled", gc))
     }
 
     fn load_imported_module<'gc>(
@@ -96,6 +115,9 @@ impl HostHooks for ModuleHost {
                 match parse_module(agent, source, realm, None, gc) {
                     Ok(module) => {
                         let module: AbstractModule<'gc> = module.into();
+                        if specifier.starts_with("compiled") {
+                            self.define_module_source(agent, module, gc);
+                        }
                         let global = Global::new(agent, module.unbind());
                         self.loaded.borrow_mut().insert(specifier, global);
                         Ok(module)
@@ -109,6 +131,51 @@ impl HostHooks for ModuleHost {
             }
         };
         finish_loading_imported_module(agent, referrer, module_request, payload, result, gc);
+    }
+}
+
+impl ModuleHost {
+    /// Gives script the `AbstractModuleSource` constructor, and the prototype
+    /// of our module source objects as `compiledPrototype`.
+    fn define_module_source_prototype(&self, agent: &mut Agent, mut gc: GcScope) {
+        let realm = agent.current_realm(gc.nogc());
+        let constructor = realm.abstract_module_source(agent);
+        let global = realm.global_object(agent);
+        let key = PropertyKey::from_static_str(agent, "AbstractModuleSource", gc.nogc());
+        let descriptor = PropertyDescriptor::new_prototype_method_descriptor(constructor);
+        unwrap_try(global.try_define_own_property(agent, key, descriptor, None, gc.nogc()));
+        let source = JsString::from_static_str(
+            agent,
+            "globalThis.compiledPrototype = Object.create(AbstractModuleSource.prototype)",
+            gc.nogc(),
+        );
+        let prototype = agent
+            .run_script(source.unbind(), gc.reborrow())
+            .unbind()
+            .expect("script should run")
+            .bind(gc.nogc());
+        let prototype = Object::try_from(prototype).expect("an object");
+        let prototype = Global::new(agent, prototype.unbind());
+        *self.module_source_prototype.borrow_mut() = Some(prototype);
+    }
+
+    fn define_module_source<'gc>(
+        &self,
+        agent: &mut Agent,
+        module: AbstractModule<'gc>,
+        gc: NoGcScope<'gc, '_>,
+    ) {
+        let prototype = self
+            .module_source_prototype
+            .borrow()
+            .as_ref()
+            .map(|prototype| prototype.get(agent, gc));
+        let object: Object = OrdinaryObject::create_object(agent, prototype, &[])
+            .expect("an object")
+            .into();
+        module.set_module_source(agent, object);
+        let object = Global::new(agent, object.unbind());
+        self.module_sources.borrow_mut().push(object);
     }
 }
 
@@ -165,6 +232,7 @@ fn run_with(
             "globalThis.lines = []; globalThis.log = line => { lines.push(String(line)); };",
             gc.reborrow(),
         );
+        host.define_module_source_prototype(agent, gc.reborrow());
         let result = evaluate(agent, script, gc.reborrow());
         assert!(!result.starts_with("threw"), "{result}");
         loop {
@@ -185,6 +253,8 @@ fn run_with(
     });
     let requests = host.requests.borrow().clone();
     host.loaded.borrow_mut().clear();
+    host.module_sources.borrow_mut().clear();
+    host.module_source_prototype.borrow_mut().take();
     agent.remove_realm(realm);
     Run {
         log,
@@ -544,4 +614,240 @@ fn an_exported_then_is_called() {
              .then(() => import('throws')).catch(show);",
     );
     assert_eq!(log, "from then 1 thrown");
+}
+
+#[test]
+fn a_source_import_gives_the_module_source_object() {
+    let log = run(
+        &[
+            (
+                "entry",
+                "import source a from 'compiled-a';
+                 import source from from 'compiled-a';
+                 import source b from 'compiled-b';
+                 log([a === from, a === b, typeof b]);
+                 log(Object.getPrototypeOf(a) === compiledPrototype);
+                 try { a = 1; } catch (error) { log(error.name); }
+                 export { a };",
+            ),
+            ("compiled-a", "log('a ran');"),
+            ("compiled-b", "log('b ran');"),
+        ],
+        "import('entry')
+             .then(ns => import.source('compiled-a').then(a => log(a === ns.a)))
+             .then(() => import.source('missing'))
+             .catch(error => log(error.message));",
+    );
+    assert_eq!(
+        log,
+        "true,false,object true TypeError true no module missing"
+    );
+}
+
+#[test]
+fn a_source_import_can_be_exported_again() {
+    let log = run(
+        &[
+            (
+                "entry",
+                "import { source as named, star } from 'middle';
+                 import * as ns from 'middle';
+                 import source direct from 'compiled';
+                 log([named === direct, star === direct]);
+                 log([ns.source === direct, ns.star === direct]);
+                 log(Object.keys(ns));
+                 log(Object.getOwnPropertyDescriptor(ns, 'star').value === direct);",
+            ),
+            (
+                "middle",
+                "import source source from 'compiled'; export { source }; export * from 'star';",
+            ),
+            (
+                "star",
+                "import source star from 'compiled'; export { star };",
+            ),
+            ("compiled", "log('ran');"),
+        ],
+        "import('entry').catch(log);",
+    );
+    assert_eq!(log, "true,true true,true source,star true");
+}
+
+#[test]
+fn star_exports_of_one_module_source_are_not_ambiguous() {
+    let modules = [
+        ("same", "export * from 'a'; export * from 'b';"),
+        ("different", "export * from 'a'; export * from 'c';"),
+        ("a", "import source x from 'compiled'; export { x };"),
+        ("b", "import source x from 'compiled'; export { x };"),
+        ("c", "import * as x from 'compiled'; export { x };"),
+        ("compiled", ""),
+        ("good", "import { x } from 'same'; log(typeof x);"),
+        ("bad", "import { x } from 'different'; log(typeof x);"),
+    ];
+    let log = run(
+        &modules,
+        "import('good').then(() => import('bad')).catch(error => log(error.message));
+         import('different').then(ns => log(Object.keys(ns).length));",
+    );
+    assert_eq!(
+        log,
+        "object 0 The requested module 'different' has more than one export named 'x'"
+    );
+}
+
+#[test]
+fn a_module_without_a_source_cannot_be_imported_for_it() {
+    let log = run(
+        &[
+            ("entry", "import source a from 'a'; log('ran');"),
+            ("reexport", "import source a from 'a'; export { a };"),
+            ("through", "import { a } from 'reexport'; log('ran');"),
+            ("a", "log('a');"),
+        ],
+        "const report = error => log(error);
+         import('entry').catch(report)
+             .then(() => import('through')).catch(report)
+             .then(() => import.source('a')).catch(report)
+             .then(() => import('a'));",
+    );
+    let error = "SyntaxError: The requested module 'a' cannot be imported as a module source";
+    assert_eq!(log, format!("{error} {error} {error} a"));
+}
+
+#[test]
+fn a_module_imported_for_its_source_is_not_linked_or_run() {
+    let modules = [
+        (
+            "entry",
+            "import source a from 'compiled'; log(typeof a); export { a };",
+        ),
+        (
+            "compiled",
+            "import 'missing'; import { nope } from 'entry'; log('ran');",
+        ),
+    ];
+    let script = "import('entry')
+             .then(() => import.source('compiled')).then(a => log(typeof a))
+             .then(() => import('compiled')).catch(error => log(error.message));";
+    let expected = "object object no module missing";
+    assert_eq!(run(&modules, script), expected);
+    let Run { log, requests, .. } = run_with(&modules, script, |_| false);
+    assert_eq!(log, expected);
+    assert_eq!(
+        requests,
+        ["entry", "compiled", "compiled", "compiled", "missing"]
+    );
+}
+
+#[test]
+fn one_module_can_be_imported_for_its_source_and_run() {
+    let modules = [
+        (
+            "entry",
+            "import source a from 'compiled';
+             import { value } from 'compiled';
+             log(typeof a + value);",
+        ),
+        (
+            "reverse",
+            "import { value } from 'compiled-reverse';
+             import source a from 'compiled-reverse';
+             log(typeof a + value);",
+        ),
+        (
+            "compiled",
+            "import { b } from 'b'; log('ran'); export const value = b;",
+        ),
+        (
+            "compiled-reverse",
+            "import { b } from 'b'; log('ran'); export const value = b + 1;",
+        ),
+        ("b", "export const b = 1;"),
+    ];
+    let script = "import('entry').then(() => import('reverse'));";
+    let expected = "ran object1 ran object2";
+    assert_eq!(run(&modules, script), expected);
+    let Run { log, requests, .. } = run_with(&modules, script, |_| false);
+    assert_eq!(log, expected);
+    assert_eq!(
+        requests,
+        ["entry", "compiled", "b", "reverse", "compiled-reverse", "b"]
+    );
+}
+
+#[test]
+fn a_source_import_with_a_then_property_is_called() {
+    let log = run(
+        &[("compiled", "")],
+        "let then;
+         Object.defineProperty(compiledPrototype, 'then', {
+             get() { log('get'); return then(); }
+         });
+         const show = value => log(typeof value);
+         then = () => undefined;
+         import.source('compiled').then(show)
+             .then(() => {
+                 then = () => resolve => resolve('from then');
+                 return import.source('compiled').then(log);
+             }).then(() => {
+                 then = () => { throw 'thrown'; };
+                 return import.source('compiled').catch(log);
+             });
+         log('sync');",
+    );
+    assert_eq!(log, "sync get object get from then get thrown");
+}
+
+#[test]
+fn an_import_with_a_then_getter_on_all_objects_settles() {
+    let log = run(
+        &[
+            ("a", "export {};"),
+            ("compiled", "import 'a'; export const x = 1;"),
+        ],
+        "let count = 0;
+         Object.defineProperty(Object.prototype, 'then', {
+             configurable: true,
+             get() { count++; return undefined; }
+         });
+         import('compiled').then(ns => {
+             log(ns.x);
+             return import.source('compiled');
+         }).then(source => {
+             log(typeof source);
+             delete Object.prototype.then;
+             log(count > 0);
+         });",
+    );
+    assert_eq!(log, "1 object true");
+}
+
+#[test]
+fn module_source_objects_have_an_abstract_class() {
+    let log = run(
+        &[("compiled", "")],
+        "const { prototype } = AbstractModuleSource;
+         const show = Object.prototype.toString;
+         import.source('compiled').then(source => {
+             log(show.call(source));
+             log(show.call(prototype));
+             log(show.call(Object.create(source)));
+             const { get, set } = Object.getOwnPropertyDescriptor(prototype, Symbol.toStringTag);
+             log([get.call(source), get.call(1), get.call({}), get.name, set]);
+             log(source.constructor === AbstractModuleSource);
+             for (const make of [
+                 () => new AbstractModuleSource(),
+                 () => AbstractModuleSource(),
+                 () => new (class extends AbstractModuleSource {})(),
+             ]) {
+                 try { make(); } catch (error) { log(error.name); }
+             }
+         });",
+    );
+    assert_eq!(
+        log,
+        "[object Compiled] [object Object] [object Object] \
+         Compiled,,,get [Symbol.toStringTag], true TypeError TypeError TypeError"
+    );
 }

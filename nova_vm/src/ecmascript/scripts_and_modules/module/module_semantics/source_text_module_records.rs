@@ -18,18 +18,18 @@ use oxc_ecmascript::BoundNames;
 use crate::{
     ecmascript::{
         AbstractModule, AbstractModuleMethods, AbstractModuleRecord, AbstractModuleSlots, Agent,
-        AsyncEvaluationOrder, AwaitReactionRecord, BUILTIN_STRING_MEMORY, Contains, ContainsSymbol,
-        CyclicModuleMethods, CyclicModuleRecord, CyclicModuleRecordStatus, CyclicModuleSlots,
-        ECMAScriptCodeEvaluationState, ExceptionType, ExecutionContext, GraphLoadingStateRecord,
-        HostDefined, JsError, JsResult, LexicallyScopedDeclaration, LexicallyScopedDeclarations,
-        Module, ModuleEnvironment, ModuleRequest, ModuleRequestRecord, OrdinaryObject, ParseResult,
-        Promise, PromiseCapability, PromiseReactionHandler, Realm, ResolveSetEntry,
-        ResolvedBinding, ScriptOrModule, SourceCode, SourceCodeType, String, Value,
-        VarScopedDeclaration, VarScopedDeclarations, create_import_binding,
-        create_indirect_import_binding, get_imported_module, get_module_namespace,
-        initialize_import_binding, inner_module_evaluation, inner_module_linking,
-        inner_module_loading, inner_promise_then, instantiate_function_object,
-        new_module_environment, unwrap_try,
+        AsyncEvaluationOrder, AwaitReactionRecord, BUILTIN_STRING_MEMORY, BindingName, Contains,
+        ContainsSymbol, CyclicModuleMethods, CyclicModuleRecord, CyclicModuleRecordStatus,
+        CyclicModuleSlots, ECMAScriptCodeEvaluationState, ExceptionType, ExecutionContext,
+        GraphLoadingStateRecord, HostDefined, ImportPhase, JsError, JsResult,
+        LexicallyScopedDeclaration, LexicallyScopedDeclarations, Module, ModuleEnvironment,
+        ModuleRequest, ModuleRequestRecord, Object, OrdinaryObject, ParseResult, Promise,
+        PromiseCapability, PromiseReactionHandler, Realm, ResolveSetEntry, ResolvedBinding,
+        ScriptOrModule, SourceCode, SourceCodeType, String, Value, VarScopedDeclaration,
+        VarScopedDeclarations, create_import_binding, create_indirect_import_binding,
+        get_imported_module, get_module_namespace, initialize_import_binding,
+        inner_module_evaluation, inner_module_linking, inner_module_loading, inner_promise_then,
+        instantiate_function_object, new_module_environment, throw_no_module_source, unwrap_try,
     },
     engine::{
         Bindable, Executable, ExecutionResult, GcScope, GcToken, HeapRootData, NoGcScope, Scopable,
@@ -348,6 +348,22 @@ impl<'m> SourceTextModule<'m> {
             .set_evaluation_error(error)
     }
 
+    /// ### \[\[ModuleSource]]
+    pub(super) fn module_source<'a>(
+        self,
+        agent: &Agent,
+        gc: NoGcScope<'a, '_>,
+    ) -> Option<Object<'a>> {
+        self.get(agent).abstract_fields.module_source().bind(gc)
+    }
+
+    /// Set \[\[ModuleSource]] to module_source.
+    pub(super) fn set_module_source(self, agent: &mut Agent, module_source: Object) {
+        self.get_mut(agent)
+            .abstract_fields
+            .set_module_source(module_source);
+    }
+
     /// Get a reference to the module's source code storage.
     fn source_code(self, agent: &Agent) -> SourceCode<'m> {
         self.get(agent).source_code
@@ -492,11 +508,9 @@ struct ImportEntryRecord<'a> {
     ///
     /// The name under which the desired binding is exported by the module
     /// identified by \[\[ModuleRequest]]. The value namespace-object indicates
-    /// that the import request is for the target module's namespace object.
-    ///
-    /// Note: If the \[\[ImportName]] is NAMESPACE-OBJECT, then the value is
-    /// None.
-    import_name: Option<String<'a>>,
+    /// that the import request is for the target module's namespace object. The
+    /// value source represents an import at the source phase.
+    import_name: BindingName<'a>,
     /// ### \[\[LocalName]]
     ///
     /// The name that is used to locally access the imported value from within
@@ -556,9 +570,11 @@ struct IndirectExportEntryRecord<'a> {
     /// ### \[\[ImportName]]
     ///
     /// The name under which the desired binding is exported by the module
-    /// identified by \[\[ModuleRequest]]. None represents the `all` import name used for
-    /// `export * as ns from "mod"` and re-exports of imported namespace bindings.
-    import_name: Option<String<'a>>,
+    /// identified by \[\[ModuleRequest]]. Namespace represents the `all`
+    /// import name used for `export * as ns from "mod"` and re-exports of
+    /// imported namespace bindings, and source re-exports of source phase
+    /// imports.
+    import_name: BindingName<'a>,
 }
 
 bindable_handle!(IndirectExportEntryRecord);
@@ -638,8 +654,14 @@ impl AbstractModuleMethods for SourceTextModule<'_> {
             host_defined,
         };
         // }.
-        // 4. Perform InnerModuleLoading(state, module).
-        inner_module_loading(agent, &mut state, module.into(), gc);
+        // 4. Perform InnerModuleLoading(state, module, RECURSIVE-LOAD).
+        inner_module_loading(
+            agent,
+            &mut state,
+            module.into(),
+            ImportPhase::Evaluation,
+            gc,
+        );
         // 5. Return pc.[[Promise]].
         state.promise_capability.promise()
     }
@@ -734,10 +756,11 @@ impl AbstractModuleMethods for SourceTextModule<'_> {
     /// If a defining module is found, a ResolvedBinding Record { \[\[Module]],
     /// \[\[BindingName]] } is returned. This record identifies the resolved
     /// binding of the originally requested export, unless this is the export
-    /// of a namespace with no local binding. In this case, \[\[BindingName]]
-    /// will be set to namespace. If no definition was found or the request is
-    /// found to be circular, null is returned. If the request is found to be
-    /// ambiguous, ambiguous is returned.
+    /// of a namespace or of a module source with no local binding. In these
+    /// cases, \[\[BindingName]] will be set to namespace or source. If no
+    /// definition was found or the request is found to be circular, null is
+    /// returned. If the request is found to be ambiguous, ambiguous is
+    /// returned.
     fn resolve_export<'a>(
         self,
         agent: &Agent,
@@ -779,7 +802,7 @@ impl AbstractModuleMethods for SourceTextModule<'_> {
                     // [[Module]]: module,
                     module: module.into(),
                     // [[BindingName]]: e.[[LocalName]]
-                    binding_name: Some(e.local_name),
+                    binding_name: BindingName::Name(e.local_name),
                 });
                 // }.
             }
@@ -792,21 +815,27 @@ impl AbstractModuleMethods for SourceTextModule<'_> {
                 // i. Assert: e.[[ModuleRequest]] is not null.
                 // ii. Let importedModule be GetImportedModule(module, e.[[ModuleRequest]]).
                 let imported_module = get_imported_module(agent, module, e.module_request, gc);
-                // iii. If e.[[ImportName]] is all, then
-                if let Some(import_name) = e.import_name {
-                    // iv. Else,
+                return match e.import_name {
+                    // iii. If e.[[ImportName]] is all, then
+                    // 1. Assert: module does not provide the direct binding for this export.
+                    // 2. Return ResolvedBinding Record { [[Module]]: importedModule, [[BindingName]]: namespace }.
+                    // iv. Else if e.[[ImportName]] is source, then
+                    // 1. Assert: module does not provide the direct binding for this export.
+                    // 2. Return ResolvedBinding Record { [[Module]]: importedModule, [[BindingName]]: source }.
+                    binding_name @ (BindingName::Namespace | BindingName::Source) => {
+                        Some(ResolvedBinding::Resolved {
+                            module: imported_module,
+                            binding_name,
+                        })
+                    }
+                    // v. Else,
                     // 1. Assert: module imports a specific binding for this export.
                     // 2. Assert: e.[[ImportName]] is a String.
                     // 3. Return importedModule.ResolveExport(e.[[ImportName]], resolveSet).
-                    return imported_module.resolve_export(agent, import_name, resolve_set, gc);
-                } else {
-                    // 1. Assert: module does not provide the direct binding for this export.
-                    // 2. Return ResolvedBinding Record { [[Module]]: importedModule, [[BindingName]]: namespace }.
-                    return Some(ResolvedBinding::Resolved {
-                        module: imported_module,
-                        binding_name: None,
-                    });
-                }
+                    BindingName::Name(import_name) => {
+                        imported_module.resolve_export(agent, import_name, resolve_set, gc)
+                    }
+                };
             }
         }
 
@@ -865,24 +894,8 @@ impl AbstractModuleMethods for SourceTextModule<'_> {
                         return Some(ResolvedBinding::Ambiguous);
                     }
                     // 3. If resolution.[[BindingName]] is not
-                    //    starResolution.[[BindingName]] and either
-                    //    resolution.[[BindingName]] or
-                    //    starResolution.[[BindingName]] is namespace, return
-                    //    ambiguous.
-                    if resolution_binding_name != star_resolution_binding_name
-                        && (resolution_binding_name.is_none()
-                            || star_resolution_binding_name.is_none())
-                    {
-                        return Some(ResolvedBinding::Ambiguous);
-                    }
-                    // 4. If resolution.[[BindingName]] is a String,
-                    //    starResolution.[[BindingName]] is a String, and
-                    //    resolution.[[BindingName]] is not
                     //    starResolution.[[BindingName]], return ambiguous.
-                    if resolution_binding_name.is_some()
-                        && star_resolution_binding_name.is_some()
-                        && resolution_binding_name != star_resolution_binding_name
-                    {
+                    if resolution_binding_name != star_resolution_binding_name {
                         return Some(ResolvedBinding::Ambiguous);
                     }
                 }
@@ -1159,7 +1172,10 @@ impl CyclicModuleMethods for SourceTextModule<'_> {
             let resolution = module.resolve_export(agent, e.export_name, &mut vec![], gc);
             // c. If resolution is either null or ambiguous, throw a SyntaxError exception.
             let Some(ResolvedBinding::Resolved { .. }) = resolution else {
-                let name = e.import_name.unwrap_or(e.export_name);
+                let name = match e.import_name {
+                    BindingName::Name(name) => name,
+                    BindingName::Namespace | BindingName::Source => e.export_name,
+                };
                 return Err(throw_unresolved_export(
                     agent,
                     e.module_request,
@@ -1183,71 +1199,85 @@ impl CyclicModuleMethods for SourceTextModule<'_> {
         for r#in in module.import_entries(agent) {
             // a. Let importedModule be GetImportedModule(module, in.[[ModuleRequest]]).
             let imported_module = get_imported_module(agent, module, r#in.module_request, gc);
-            // b. If in.[[ImportName]] is namespace-object, then
-            let Some(import_name) = r#in.import_name else {
-                // i. Let namespace be GetModuleNamespace(importedModule).
-                let namespace = get_module_namespace(agent, imported_module, gc);
-                // ii. Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
-                env.create_immutable_binding(agent, r#in.local_name);
-                // iii. Perform ! env.InitializeBinding(in.[[LocalName]], namespace).
-                env.initialize_binding(agent, r#in.local_name, namespace.into());
-                continue;
+            let (target_module, binding_name) = match r#in.import_name {
+                // b. If in.[[ImportName]] is namespace-object, then
+                // c. Else if in.[[ImportName]] is source, then
+                import_name @ (BindingName::Namespace | BindingName::Source) => {
+                    (imported_module, import_name)
+                }
+                // d. Else,
+                BindingName::Name(import_name) => {
+                    // i. Let resolution be importedModule.ResolveExport(in.[[ImportName]]).
+                    let resolution =
+                        imported_module.resolve_export(agent, import_name, &mut vec![], gc);
+                    // ii. If resolution is either null or ambiguous, throw a SyntaxError exception.
+                    let Some(ResolvedBinding::Resolved {
+                        module,
+                        binding_name,
+                    }) = resolution
+                    else {
+                        return Err(throw_unresolved_export(
+                            agent,
+                            r#in.module_request,
+                            import_name,
+                            resolution.is_some(),
+                            gc,
+                        ));
+                    };
+                    (module, binding_name)
+                }
             };
-            // c. Else,
-            // i. Let resolution be importedModule.ResolveExport(in.[[ImportName]]).
-            let resolution = imported_module.resolve_export(agent, import_name, &mut vec![], gc);
-            // ii. If resolution is either null or ambiguous, throw a SyntaxError exception.
-            let Some(ResolvedBinding::Resolved {
-                module: resolution_module,
-                binding_name: resolution_binding_name,
-            }) = resolution
-            else {
-                return Err(throw_unresolved_export(
-                    agent,
-                    r#in.module_request,
-                    import_name,
-                    resolution.is_some(),
-                    gc,
-                ));
+            let value = match binding_name {
+                // iii. If resolution.[[BindingName]] is namespace, then
+                BindingName::Namespace => {
+                    // 1. Let namespace be GetModuleNamespace(resolution.[[Module]]).
+                    get_module_namespace(agent, target_module, gc).into()
+                }
+                // iv. Else if resolution.[[BindingName]] is source, then
+                BindingName::Source => {
+                    // 1. Let moduleSourceObject be resolution.[[Module]].[[ModuleSource]].
+                    // 2. If moduleSourceObject is empty, throw a SyntaxError exception.
+                    let Some(module_source) = target_module.module_source(agent, gc) else {
+                        return Err(throw_no_module_source(agent, r#in.module_request, gc));
+                    };
+                    module_source.into()
+                }
+                // v. Else,
+                // 1. Perform CreateImportBinding(env, in.[[LocalName]],
+                //    resolution.[[Module]], resolution.[[BindingName]]).
+                BindingName::Name(binding_name) if target_module == module.into() => {
+                    // NOTE: The module environment does not contain any binding
+                    // names whatsoever yet; this means that if we're trying to
+                    // import from the module itself then we'll not find any
+                    // binding to check that the target module will have a direct
+                    // binding for the binding name. We have to just trust that
+                    // that is the case here and create an indirect binding without
+                    // checking.
+                    create_indirect_import_binding(
+                        agent,
+                        env,
+                        r#in.local_name,
+                        target_module,
+                        binding_name,
+                    );
+                    continue;
+                }
+                BindingName::Name(binding_name) => {
+                    create_import_binding(
+                        agent,
+                        env,
+                        r#in.local_name,
+                        target_module,
+                        binding_name,
+                        gc,
+                    );
+                    continue;
+                }
             };
-            // iii. If resolution.[[BindingName]] is namespace, then
-            let Some(resolution_binding_name) = resolution_binding_name else {
-                // 1. Let namespace be GetModuleNamespace(resolution.[[Module]]).
-                let namespace = get_module_namespace(agent, resolution_module, gc);
-                // 2. Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
-                env.create_immutable_binding(agent, r#in.local_name);
-                // 3. Perform ! env.InitializeBinding(in.[[LocalName]], namespace).
-                env.initialize_binding(agent, r#in.local_name, namespace.into());
-                continue;
-            };
-            // iv. Else,
-            // 1. Perform CreateImportBinding(env, in.[[LocalName]],
-            //    resolution.[[Module]], resolution.[[BindingName]]).
-            if resolution_module == module.into() {
-                // NOTE: The module environment does not contain any binding
-                // names whatsoever yet; this means that if we're trying to
-                // import from the module itself then we'll not find any
-                // binding to check that the target module will have a direct
-                // binding for the binding name. We have to just trust that
-                // that is the case here and create an indirect binding without
-                // checking.
-                create_indirect_import_binding(
-                    agent,
-                    env,
-                    r#in.local_name,
-                    resolution_module,
-                    resolution_binding_name,
-                );
-            } else {
-                create_import_binding(
-                    agent,
-                    env,
-                    r#in.local_name,
-                    resolution_module,
-                    resolution_binding_name,
-                    gc,
-                );
-            }
+            // Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
+            env.create_immutable_binding(agent, r#in.local_name);
+            // Perform ! env.InitializeBinding(in.[[LocalName]], namespace or moduleSourceObject).
+            env.initialize_binding(agent, r#in.local_name, value);
         }
         // 8. Let moduleContext be a new ECMAScript code execution context.
         let module_context = ExecutionContext {
@@ -1389,13 +1419,12 @@ impl CyclicModuleMethods for SourceTextModule<'_> {
             // a. Let importedModule be GetImportedModule(module, in.[[ModuleRequest]]).
             let imported_modules = get_imported_module(agent, module, r#in.module_request, gc);
             // b. If in.[[ImportName]] is namespace-object, then
-            let Some(import_name) = r#in.import_name else {
-                // i. Let namespace be GetModuleNamespace(importedModule).
-                // ii. Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
-                // iii. Perform ! env.InitializeBinding(in.[[LocalName]], namespace).
+            // c. Else if in.[[ImportName]] is source, then
+            let BindingName::Name(import_name) = r#in.import_name else {
+                // Note: the binding was initialized when it was created.
                 continue;
             };
-            // c. Else,
+            // d. Else,
             // i. Let resolution be importedModule.ResolveExport(in.[[ImportName]]).
             let resolution = imported_modules.resolve_export(agent, import_name, &mut vec![], gc);
             // ii. If resolution is either null or ambiguous, throw a SyntaxError exception.
@@ -1408,13 +1437,12 @@ impl CyclicModuleMethods for SourceTextModule<'_> {
                 unreachable!();
             };
             // iii. If resolution.[[BindingName]] is namespace, then
-            let Some(binding_name) = binding_name else {
-                // 1. Let namespace be GetModuleNamespace(resolution.[[Module]]).
-                // 2. Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
-                // 3. Perform ! env.InitializeBinding(in.[[LocalName]], namespace).
+            // iv. Else if resolution.[[BindingName]] is source, then
+            let BindingName::Name(binding_name) = binding_name else {
+                // Note: the binding was initialized when it was created.
                 continue;
             };
-            // iv. Else,
+            // v. Else,
             // 1. Perform CreateImportBinding(env, in.[[LocalName]], resolution.[[Module]], resolution.[[BindingName]]).
             initialize_import_binding(agent, env, r#in.local_name, module, binding_name, gc);
         }
@@ -1669,17 +1697,19 @@ fn async_module_start(
 
 /// ### [16.2.1.4 Static Semantics: ModuleRequests](https://tc39.es/ecma262/#sec-static-semantics-modulerequests)
 ///
-/// Get the specifier and the `with` clause of the module that a module item
-/// requests, if it requests one.
+/// Get the specifier, the `with` clause and the phase of the module that a
+/// module item requests, if it requests one.
 fn requested_module<'a>(
     item: &'a ast::Statement<'_>,
-) -> Option<(&'a str, Option<&'a ast::WithClause<'a>>)> {
+) -> Option<(&'a str, Option<&'a ast::WithClause<'a>>, ImportPhase)> {
+    let mut phase = ImportPhase::Evaluation;
     let (source, with_clause) = match item.as_module_declaration()? {
         ast::ModuleDeclaration::ImportDeclaration(item) => {
             #[cfg(feature = "typescript")]
             if item.import_kind.is_type() {
                 return None;
             }
+            phase = item.phase.into();
             (&item.source, &item.with_clause)
         }
         ast::ModuleDeclaration::ExportNamedDeclaration(item) => {
@@ -1700,7 +1730,7 @@ fn requested_module<'a>(
         }
         _ => return None,
     };
-    Some((source.value.as_str(), with_clause.as_deref()))
+    Some((source.value.as_str(), with_clause.as_deref(), phase))
 }
 
 /// ### [16.2.1.7.1 ParseModule ( sourceText, realm, hostDefined )](https://tc39.es/ecma262/#sec-parsemodule)
@@ -1749,12 +1779,13 @@ pub fn parse_module<'a>(
     // 3. Let requestedModules be the ModuleRequests of body.
     let mut requested_modules = vec![];
     let mut module_request_of = |agent: &mut Agent, item: &ast::Statement| {
-        let (source, with_clause) = requested_module(item)?;
+        let (source, with_clause, phase) = requested_module(item)?;
         Some(ModuleRequest::append(
             agent,
             &mut requested_modules,
             source,
             with_clause,
+            phase,
             gc,
         ))
     };
@@ -1796,7 +1827,7 @@ pub fn parse_module<'a>(
                             };
                             import_entries.push(ImportEntryRecord {
                                 module_request,
-                                import_name: Some(import_name),
+                                import_name: BindingName::Name(import_name),
                                 local_name,
                             })
                         }
@@ -1804,9 +1835,17 @@ pub fn parse_module<'a>(
                             let local_name = specifier.local.name.as_str();
                             imported_bound_names.insert(local_name);
                             let local_name = String::from_str(agent, local_name, gc);
+                            // NOTE: The only specifier of `import source x from
+                            // "mod"` is this one.
+                            let import_name = match module_request.phase(agent) {
+                                ImportPhase::Source => BindingName::Source,
+                                ImportPhase::Evaluation => {
+                                    BindingName::Name(BUILTIN_STRING_MEMORY.default)
+                                }
+                            };
                             import_entries.push(ImportEntryRecord {
                                 module_request,
-                                import_name: Some(BUILTIN_STRING_MEMORY.default),
+                                import_name,
                                 local_name,
                             })
                         }
@@ -1816,7 +1855,7 @@ pub fn parse_module<'a>(
                             let local_name = String::from_str(agent, local_name, gc);
                             import_entries.push(ImportEntryRecord {
                                 module_request,
-                                import_name: None,
+                                import_name: BindingName::Namespace,
                                 local_name,
                             })
                         }
@@ -1874,14 +1913,14 @@ pub fn parse_module<'a>(
                                     .find(|element| element.local_name == local_name)
                                     .unwrap();
                                 // 2. If ie.[[ImportName]] is not namespace-object, then
-                                if let Some(import_name) = ie.import_name {
+                                if let BindingName::Name(_) = ie.import_name {
                                     // a. NOTE: This is a re-export of a single name.
                                     // b. Append the ExportEntry Record {
                                     indirect_export_entries.push(IndirectExportEntryRecord {
                                         // [[ModuleRequest]]: ie.[[ModuleRequest]],
                                         module_request: ie.module_request,
                                         // [[ImportName]]: ie.[[ImportName]],
-                                        import_name: Some(import_name),
+                                        import_name: ie.import_name,
                                         // [[ExportName]]: ee.[[ExportName]]
                                         export_name: BUILTIN_STRING_MEMORY.default,
                                         // [[LocalName]]: null,
@@ -1988,7 +2027,7 @@ pub fn parse_module<'a>(
                             // [[ModuleRequest]]: module,
                             module_request,
                             // [[ImportName]]: importName,
-                            import_name: Some(import_name),
+                            import_name: BindingName::Name(import_name),
                             // [[LocalName]]: localName,
                             // [[ExportName]]: export_name
                             export_name,
@@ -2065,9 +2104,10 @@ pub fn parse_module<'a>(
                                 //    ie.[[ModuleRequest]], [[ImportName]]: ie.[[ImportName]],
                                 //    [[LocalName]]: null, [[ExportName]]: ee.[[ExportName]] }
                                 //    to indirectExportEntries.
-                                // NOTE: A namespace import (no import name) is re-exported
-                                // the same way, as `export * as ns from "mod"` would be, so
-                                // that ResolveExport sees one binding and not an ambiguity.
+                                // NOTE: A namespace import is re-exported the same way, as
+                                // `export * as ns from "mod"` would be, so that
+                                // ResolveExport sees one binding and not an ambiguity. The
+                                // same goes for a source phase import.
                                 indirect_export_entries.push(IndirectExportEntryRecord {
                                     module_request: ie.module_request,
                                     import_name: ie.import_name,
@@ -2102,7 +2142,7 @@ pub fn parse_module<'a>(
                     indirect_export_entries.push(IndirectExportEntryRecord {
                         export_name: String::from_str(agent, exported.name().as_str(), gc),
                         module_request,
-                        import_name: None,
+                        import_name: BindingName::Namespace,
                     });
                 } else {
                     // b. Else if ee.[[ImportName]] is all-but-default, then
@@ -2335,6 +2375,7 @@ impl HeapMarkAndSweep for ModuleRequestRecord<'static> {
         let Self {
             specifier,
             attributes,
+            phase: _,
             hash: _,
         } = self;
         specifier.mark_values(queues);
@@ -2350,6 +2391,7 @@ impl HeapMarkAndSweep for ModuleRequestRecord<'static> {
         let Self {
             specifier,
             attributes,
+            phase: _,
             hash: _,
         } = self;
         specifier.sweep_values(compactions);

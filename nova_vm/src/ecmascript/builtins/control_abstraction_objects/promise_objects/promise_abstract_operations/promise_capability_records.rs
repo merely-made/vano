@@ -4,6 +4,8 @@
 
 //! ### [27.2.1.1 PromiseCapability Records](https://tc39.es/ecma262/#sec-promisecapability-records)
 
+use std::ops::ControlFlow;
+
 use crate::ecmascript::InternalSlots;
 use crate::{
     ecmascript::{
@@ -260,9 +262,9 @@ impl<'a> PromiseCapability<'a> {
 
     /// ### [27.2.1.3.2 Promise Resolve Functions](https://tc39.es/ecma262/#sec-promise-resolve-functions)
     ///
-    /// Try resolve the associated [`Promise`] with a given value. Fails if
-    /// resolving would require calling into user-code. Ignored if the
-    /// [`Promise`] is already resolved.
+    /// Try resolve the associated [`Promise`] with a given value. Fails, and
+    /// leaves the [`Promise`] unresolved, if resolving would require calling
+    /// into user-code. Ignored if the [`Promise`] is already resolved.
     ///
     /// [`Promise`]: crate::ecmascript::Promise
     pub fn try_resolve<'gc>(
@@ -279,11 +281,6 @@ impl<'a> PromiseCapability<'a> {
         if self.is_already_resolved(agent) {
             return TryResult::Continue(());
         }
-        // 6. Set alreadyResolved.[[Value]] to true.
-        match &mut self.promise.get_mut(agent).promise_state {
-            PromiseState::Pending { is_resolved, .. } => *is_resolved = true,
-            _ => unreachable!(),
-        };
 
         // 7. If SameValue(resolution, promise) is true, then
         if resolution == self.promise.into() {
@@ -310,21 +307,30 @@ impl<'a> PromiseCapability<'a> {
         };
 
         // 9. Let then be Completion(Get(resolution, "then")).
-        // 10. If then is an abrupt completion, then
-        // a. Perform RejectPromise(promise, then.[[Value]]).
-        // b. Return undefined.
-        // 11. Let thenAction be then.[[Value]].
         let then_action = match try_get(
             agent,
             resolution,
             BUILTIN_STRING_MEMORY.then.into(),
             None,
             gc,
-        )? {
-            TryGetResult::Unset => Value::Undefined,
-            TryGetResult::Value(v) => v,
+        ) {
+            // 11. Let thenAction be then.[[Value]].
+            ControlFlow::Continue(TryGetResult::Unset) => Value::Undefined,
+            ControlFlow::Continue(TryGetResult::Value(v)) => v,
+            // 10. If then is an abrupt completion, then
+            ControlFlow::Break(TryError::Err(err)) => {
+                // a. Perform RejectPromise(promise, then.[[Value]]).
+                self.internal_reject(agent, err.value(), gc);
+                // b. Return undefined.
+                return TryResult::Continue(());
+            }
+            // NOTE: The promise is still unresolved at this point, so the
+            // caller can use resolve instead.
             _ => return TryError::GcError.into(),
         };
+
+        // 6. Set alreadyResolved.[[Value]] to true.
+        self.promise.set_already_resolved(agent);
 
         // 12. If IsCallable(thenAction) is false, then
         // TODO: Callable proxies

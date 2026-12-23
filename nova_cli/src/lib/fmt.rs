@@ -5,7 +5,7 @@
 //! Formatting values and errors.
 
 use nova_vm::{
-    ecmascript::{Agent, JsResult, Value},
+    ecmascript::{Agent, JsError, JsResult, Value},
     engine::{Bindable, GcScope},
 };
 use oxc_diagnostics::OxcDiagnostic;
@@ -30,6 +30,19 @@ pub fn print_result(agent: &mut Agent, result: JsResult<Value>, verbose: bool, g
             std::process::exit(1);
         }
     }
+}
+
+/// Exit the program with the error that loading or linking a module gave.
+pub fn exit_with_unresolved_module(agent: &mut Agent, error: JsError, gc: GcScope) -> ! {
+    eprintln!(
+        "Unresolved: {}",
+        error
+            .value()
+            .unbind()
+            .string_repr(agent, gc)
+            .to_string_lossy(agent)
+    );
+    std::process::exit(1);
 }
 
 /// Exit the program with parse errors.

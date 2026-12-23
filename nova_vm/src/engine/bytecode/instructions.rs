@@ -521,6 +521,9 @@ pub(crate) enum Instruction {
     /// Perform EvaluateImportCall with specifier at the top of the stack, and
     /// options (optionally) in the result register. Pops the stack and places
     /// a dynamic import Promise into the result register.
+    ///
+    /// The immediate boolean is true if the module is imported for its source
+    /// phase.
     ImportCall,
     /// Store `import.meta` object as the result value.
     ImportMeta,
@@ -585,6 +588,7 @@ impl Instruction {
             | Self::EvaluateSuper
             | Self::GetValueWithCache
             | Self::GetValueWithCacheKeepReference
+            | Self::ImportCall
             | Self::InstantiateArrowFunctionExpression
             | Self::InstantiateOrdinaryFunctionExpression
             | Self::LoadConstant

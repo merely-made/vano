@@ -18,7 +18,7 @@ use std::{
 use nova_vm::{
     ecmascript::{
         Agent, ExceptionType, GraphLoadingStateRecord, HostDefined, HostHooks, Job, ModuleRequest,
-        Referrer, SharedDataBlock, String as JsString, finish_loading_imported_module,
+        Object, Referrer, SharedDataBlock, String as JsString, finish_loading_imported_module,
         parse_module,
     },
     engine::{Bindable, Global, NoGcScope},
@@ -148,7 +148,10 @@ impl HostHooks for CliHostHooks {
             .expect("No referrer realm [[HostDefined]] slot")
             .downcast::<super::ModuleMap>()
             .expect("No referrer realm ModuleMap");
-        if let Some(module) = module_map.get(agent, &specifier_target, gc) {
+        let known = module_map.get(agent, &specifier_target, gc).or_else(|| {
+            module_map.get_or_create_module_source(agent, &specifier_target, realm, gc)
+        });
+        if let Some(module) = known {
             finish_loading_imported_module(
                 agent,
                 referrer,
@@ -195,6 +198,22 @@ impl HostHooks for CliHostHooks {
             )
         });
         finish_loading_imported_module(agent, referrer, module_request, payload, result, gc);
+    }
+
+    fn get_module_source_kind<'gc>(
+        &self,
+        agent: &mut Agent,
+        object: Object,
+        gc: NoGcScope<'gc, '_>,
+    ) -> Option<JsString<'gc>> {
+        let module_map = agent
+            .current_realm(gc)
+            .host_defined(agent)?
+            .downcast::<super::ModuleMap>()
+            .ok()?;
+        module_map
+            .is_module_source(agent, object, gc)
+            .then(|| JsString::from_static_str(agent, "Module", gc))
     }
 
     fn get_host_data(&self) -> &dyn std::any::Any {

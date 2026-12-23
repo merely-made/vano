@@ -11,8 +11,9 @@ use super::{
 };
 use crate::{
     ecmascript::{
-        AbstractModule, BUILTIN_STRING_MEMORY, HostDefined, LoadedModules, ModuleRequest, Number,
-        Object, OrdinaryObject, PropertyDescriptor, PropertyKey, Value, define_property_or_throw,
+        AbstractModule, BUILTIN_STRING_MEMORY, BuiltinFunction, HostDefined, LoadedModules,
+        ModuleRequest, Number, Object, OrdinaryObject, PropertyDescriptor, PropertyKey, Value,
+        define_property_or_throw,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, bindable_handle},
     heap::{
@@ -75,6 +76,15 @@ impl<'r> Realm<'r> {
     /// ### \[\[GlobalObject]]
     pub fn global_object(self, agent: &mut Agent) -> Object<'r> {
         self.get(agent).global_object
+    }
+
+    /// ### %AbstractModuleSource%
+    ///
+    /// The constructor whose prototype the prototypes of all module source
+    /// objects inherit from. It has no global name, so a host that defines a
+    /// kind of module source gets it from here.
+    pub fn abstract_module_source(self, agent: &Agent) -> BuiltinFunction<'r> {
+        self.get(agent).intrinsics().abstract_module_source()
     }
 
     /// Finishes this realm's global `this` initialization, installing

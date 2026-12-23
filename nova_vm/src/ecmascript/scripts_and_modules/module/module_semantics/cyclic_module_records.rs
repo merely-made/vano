@@ -6,10 +6,10 @@
 
 use crate::{
     ecmascript::{
-        AbstractModule, AbstractModuleMethods, Agent, ExceptionType, HostDefined, JsError,
-        JsResult, LoadedModules, ModuleRequest, ModuleRequestRecord, Promise, PromiseCapability,
-        PromiseReactionHandler, SourceTextModule, Value, all_import_attributes_supported,
-        get_imported_module, inner_promise_then, unwrap_try,
+        AbstractModule, AbstractModuleMethods, Agent, ExceptionType, HostDefined, ImportPhase,
+        JsError, JsResult, LoadedModules, ModuleRequest, ModuleRequestRecord, Promise,
+        PromiseCapability, PromiseReactionHandler, SourceTextModule, Value,
+        all_import_attributes_supported, get_imported_module, inner_promise_then, unwrap_try,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped, bindable_handle},
     heap::{CompactionLists, HeapMarkAndSweep, WorkQueues},
@@ -523,22 +523,28 @@ impl<'a> GraphLoadingStateRecord<'a> {
     }
 }
 
-/// ### [16.2.1.6.1.1.1 InnerModuleLoading ( state, module )](https://tc39.es/ecma262/#sec-InnerModuleLoading)
+/// ### [16.2.1.6.1.1.1 InnerModuleLoading ( state, module, loadType )](https://tc39.es/ecma262/#sec-InnerModuleLoading)
 ///
 /// The abstract operation InnerModuleLoading takes arguments state (a
-/// GraphLoadingState Record) and module (a Module Record) and returns unused.
-/// It is used by LoadRequestedModules to recursively perform the actual
-/// loading process for module's dependency graph.
+/// GraphLoadingState Record), module (a Module Record) and loadType (SINGLE or
+/// RECURSIVE-LOAD) and returns unused. It is used by LoadRequestedModules to
+/// recursively perform the actual loading process for module's dependency
+/// graph.
+///
+/// > NOTE: loadType is SINGLE if the phase is SOURCE, and RECURSIVE-LOAD
+/// > otherwise.
 pub(crate) fn inner_module_loading<'a>(
     agent: &mut Agent,
     state: &mut GraphLoadingStateRecord<'a>,
     module: AbstractModule<'a>,
+    phase: ImportPhase,
     gc: NoGcScope<'a, '_>,
 ) {
     // 1. Assert: state.[[IsLoading]] is true.
     debug_assert!(state.is_loading);
-    // 2. If module is a Cyclic Module Record, module.[[Status]] is new, and state.[[Visited]] does not contain module, then
-    if let Some(module) = module.as_source_text_module()
+    // 2. If loadType is RECURSIVE-LOAD, module is a Cyclic Module Record, module.[[Status]] is new, and state.[[Visited]] does not contain module, then
+    if phase != ImportPhase::Source
+        && let Some(module) = module.as_source_text_module()
         && matches!(module.status(agent), CyclicModuleRecordStatus::New)
         && !state.visited.contains(&module)
     {
@@ -560,13 +566,14 @@ pub(crate) fn inner_module_loading<'a>(
                     "Unsupported import attributes",
                     gc,
                 );
-                // 2. Perform ContinueModuleLoading(state, error).
-                continue_module_loading(agent, state, Err(error), gc);
+                // 2. Perform ContinueModuleLoading(state, request.[[Phase]], error).
+                continue_module_loading(agent, state, request.phase(agent), Err(error), gc);
             } else if let Some(loaded) = module.get_loaded_module(agent, *request) {
                 // ii. Else if module.[[LoadedModules]] contains a LoadedModuleRequest Record
                 //     record such that ModuleRequestsEqual(record, request) is true, then
-                // 1. Perform InnerModuleLoading(state, record.[[Module]]).
-                inner_module_loading(agent, state, loaded, gc);
+                // 1. If request.[[Phase]] is SOURCE, let innerLoadType be SINGLE; else let innerLoadType be RECURSIVE-LOAD.
+                // 2. Perform InnerModuleLoading(state, record.[[Module]], innerLoadType).
+                inner_module_loading(agent, state, loaded, request.phase(agent), gc);
             } else {
                 // iii. Else,
                 // 1. Perform HostLoadImportedModule(module, request, state.[[HostDefined]], state).
@@ -667,6 +674,10 @@ pub(crate) fn inner_module_linking<'a>(
     // 9. For each ModuleRequest Record request of module.[[RequestedModules]], do
     // SAFETY: module is currently rooted.
     for request in unsafe { module.get_requested_modules(agent) } {
+        // NOTE: A module imported for its source phase is not linked.
+        if request.phase(agent) == ImportPhase::Source {
+            continue;
+        }
         // a. Let requiredModule be GetImportedModule(module, request).
         let required_module = get_imported_module(agent, module, *request, gc);
         // b. Set index to ? InnerModuleLinking(requiredModule, stack, index).
@@ -797,6 +808,10 @@ pub(crate) fn inner_module_evaluation<'a, 'b>(
     // 11. For each ModuleRequest Record request of module.[[RequestedModules]], do
     // SAFETY: module is currently rooted.
     for request in scoped_module.get_requested_modules(agent) {
+        // NOTE: A module imported for its source phase is not evaluated.
+        if request.phase(agent) == ImportPhase::Source {
+            continue;
+        }
         // a. Let requiredModule be GetImportedModule(module, request).
         let required_module = get_imported_module(agent, module, request, gc.nogc());
 
@@ -1216,16 +1231,17 @@ fn gather_available_ancestors<'a>(
     // 2. Return unused.
 }
 
-/// ### [16.2.1.6.1.1.2 ContinueModuleLoading ( state, moduleCompletion )](https://tc39.es/ecma262/#sec-ContinueModuleLoading)
+/// ### [16.2.1.6.1.1.2 ContinueModuleLoading ( state, phase, moduleCompletion )](https://tc39.es/ecma262/#sec-ContinueModuleLoading)
 ///
 /// The abstract operation ContinueModuleLoading takes arguments state (a
-/// GraphLoadingState Record) and moduleCompletion (either a normal completion
-/// containing a Module Record or a throw completion) and returns unused. It is
-/// used to re-enter the loading process after a call to
-/// HostLoadImportedModule.
+/// GraphLoadingState Record), phase (SOURCE or EVALUATION) and
+/// moduleCompletion (either a normal completion containing a Module Record or
+/// a throw completion) and returns unused. It is used to re-enter the loading
+/// process after a call to HostLoadImportedModule.
 pub(super) fn continue_module_loading<'a>(
     agent: &mut Agent,
     state: &mut GraphLoadingStateRecord<'a>,
+    phase: ImportPhase,
     module_completion: JsResult<AbstractModule<'a>>,
     gc: NoGcScope<'a, '_>,
 ) {
@@ -1237,8 +1253,9 @@ pub(super) fn continue_module_loading<'a>(
     // 2. If moduleCompletion is a normal completion, then
     match module_completion {
         Ok(value) => {
-            // a. Perform InnerModuleLoading(state, moduleCompletion.[[Value]]).
-            inner_module_loading(agent, state, value, gc);
+            // a. If phase is SOURCE, let loadType be SINGLE; else let loadType be RECURSIVE-LOAD.
+            // b. Perform InnerModuleLoading(state, moduleCompletion.[[Value]], loadType).
+            inner_module_loading(agent, state, value, phase, gc);
         }
         Err(value) => {
             // 3. Else,

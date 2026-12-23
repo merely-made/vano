@@ -20,8 +20,8 @@ use std::hash::{Hash, Hasher};
 
 use crate::{
     ecmascript::{
-        Agent, HostDefined, JsResult, Module, Realm, Script, ScriptOrModule,
-        module_namespace_create, types::String,
+        Agent, ExceptionType, HostDefined, JsError, JsResult, Module, Realm, Script,
+        ScriptOrModule, module_namespace_create, types::String,
     },
     engine::{Bindable, HeapRootData, HeapRootRef, NoGcScope, Rootable, bindable_handle},
     heap::{
@@ -29,6 +29,48 @@ use crate::{
         arena_vec_access,
     },
 };
+
+/// The phase up to which a module is imported.
+///
+/// See the [Source Phase Imports](https://tc39.es/proposal-source-phase-imports/)
+/// proposal.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ImportPhase {
+    /// `import source x from "mod"` and `import.source("mod")`.
+    ///
+    /// The module is loaded but its own requests are not, and it is neither
+    /// linked nor evaluated. The value is its module source object.
+    Source,
+    /// Every other import.
+    #[default]
+    Evaluation,
+}
+
+impl From<Option<ast::ImportPhase>> for ImportPhase {
+    fn from(value: Option<ast::ImportPhase>) -> Self {
+        match value {
+            Some(ast::ImportPhase::Source) => Self::Source,
+            // NOTE: Deferred evaluation is not supported. The module is
+            // evaluated right away.
+            Some(ast::ImportPhase::Defer) | None => Self::Evaluation,
+        }
+    }
+}
+
+/// What an import or an export of another module's contents stands for: the
+/// value of \[\[ImportName]] in ImportEntry and ExportEntry Records, and of
+/// \[\[BindingName]] in ResolvedBinding Records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindingName<'a> {
+    /// A binding with this name.
+    Name(String<'a>),
+    /// NAMESPACE-OBJECT, ALL or NAMESPACE: the module namespace object.
+    Namespace,
+    /// SOURCE: the module source object.
+    Source,
+}
+
+bindable_handle!(BindingName);
 
 /// ### [16.2.1.3 ModuleRequest Records](https://tc39.es/ecma262/#sec-modulerequest-record)
 ///
@@ -51,6 +93,10 @@ pub(crate) struct ModuleRequestRecord<'a> {
     /// > NOTE: The attributes are sorted by key in a stable, deterministic,
     /// > but undetermined order.
     attributes: Option<Box<[ImportAttributeRecord<'a>]>>,
+    /// ### \[\[Phase]]
+    ///
+    /// The target import phase
+    phase: ImportPhase,
     /// Precomputed hash of the ModuleRequest specifier and attributes.
     hash: u64,
 }
@@ -87,13 +133,14 @@ bindable_handle!(ModuleRequest);
 arena_vec_access!(ModuleRequest, 'a, ModuleRequestRecord, module_request_records);
 
 impl<'r> ModuleRequest<'r> {
-    /// Append a ModuleRequest for a specifier string and a `with` clause to
-    /// the requests, or find the one that is equal to it.
+    /// Append a ModuleRequest for a specifier string, a `with` clause and a
+    /// phase to the requests, or find the one that is equal to it.
     pub(super) fn append(
         agent: &mut Agent,
         requests: &mut Vec<ModuleRequest<'r>>,
         specifier: &str,
         with_clause: Option<&ast::WithClause>,
+        phase: ImportPhase,
         gc: NoGcScope<'r, '_>,
     ) -> Self {
         let mut state = AHasher::default();
@@ -131,12 +178,13 @@ impl<'r> ModuleRequest<'r> {
         let record = ModuleRequestRecord {
             specifier,
             attributes,
+            phase,
             hash,
         };
-        if let Some(request) = requests
-            .iter()
-            .find(|request| module_requests_equal(request.get(agent), &record))
-        {
+        if let Some(request) = requests.iter().find(|request| {
+            let request = request.get(agent);
+            request.phase == phase && module_requests_equal(request, &record)
+        }) {
             return *request;
         }
         let index = agent.heap.module_request_records.len() as u32;
@@ -146,12 +194,13 @@ impl<'r> ModuleRequest<'r> {
         request
     }
 
-    /// Create a new ModuleRequest from a specifier String and a list of
-    /// import attribute records.
+    /// Create a new ModuleRequest from a specifier String, a list of import
+    /// attribute records and a phase.
     pub(super) fn new_dynamic(
         agent: &mut Agent,
         specifier: String,
         attributes: Box<[ImportAttributeRecord]>,
+        phase: ImportPhase,
         gc: NoGcScope<'r, '_>,
     ) -> Self {
         let mut state = AHasher::default();
@@ -166,6 +215,7 @@ impl<'r> ModuleRequest<'r> {
             ModuleRequestRecord {
                 specifier,
                 attributes: Some(attributes),
+                phase,
                 hash,
             }
             .unbind(),
@@ -181,6 +231,13 @@ impl<'r> ModuleRequest<'r> {
     /// Get the ModuleRequest's \[\[Attributes]] list.
     pub fn attributes(self, agent: &Agent) -> &[ImportAttributeRecord<'r>] {
         self.get(agent).attributes()
+    }
+
+    /// Get the ModuleRequest's \[\[Phase]].
+    ///
+    /// Which module a host loads for a request must not depend on it.
+    pub fn phase(self, agent: &Agent) -> ImportPhase {
+        self.get(agent).phase
     }
 }
 
@@ -547,14 +604,33 @@ pub fn finish_loading_imported_module<'a>(
     if payload.pending_modules_count > 0 {
         // HACK: [[PendingModulesCount]] is being used as a marker between
         // static and dynamic import. Static import always has non-zero count.
-        // a. Perform ContinueModuleLoading(payload, result).
-        continue_module_loading(agent, payload, result, gc);
+        // a. Perform ContinueModuleLoading(payload, moduleRequest.[[Phase]], result).
+        let phase = module_request.phase(agent);
+        continue_module_loading(agent, payload, phase, result, gc);
     } else {
         // 3. Else,
-        // a. Perform ContinueDynamicImport(payload, result).
-        continue_dynamic_import(agent, payload.promise_capability.clone(), result, gc);
+        // a. Perform ContinueDynamicImport(payload, moduleRequest.[[Phase]], result).
+        let promise_capability = payload.promise_capability.clone();
+        continue_dynamic_import(agent, promise_capability, module_request, result, gc);
     }
     // 4. Return unused.
+}
+
+/// Throw the SyntaxError for a source phase import of a module that has no
+/// module source object.
+#[cold]
+#[inline(never)]
+pub(crate) fn throw_no_module_source<'a>(
+    agent: &mut Agent,
+    request: ModuleRequest,
+    gc: NoGcScope<'a, '_>,
+) -> JsError<'a> {
+    let specifier = request.specifier(agent);
+    let message = format!(
+        "The requested module '{}' cannot be imported as a module source",
+        specifier.to_string_lossy_(agent)
+    );
+    agent.throw_exception(ExceptionType::SyntaxError, message, gc)
 }
 
 /// ### [16.2.1.12 AllImportAttributesSupported ( attributes )](https://tc39.es/ecma262/#sec-AllImportAttributesSupported)
@@ -674,5 +750,21 @@ impl HeapMarkAndSweep for LoadedModuleRequestRecord<'static> {
         } = self;
         module_request.sweep_values(compactions);
         module.sweep_values(compactions);
+    }
+}
+
+impl HeapMarkAndSweep for BindingName<'static> {
+    fn mark_values(&self, queues: &mut WorkQueues) {
+        match self {
+            Self::Name(name) => name.mark_values(queues),
+            Self::Namespace | Self::Source => {}
+        }
+    }
+
+    fn sweep_values(&mut self, compactions: &CompactionLists) {
+        match self {
+            Self::Name(name) => name.sweep_values(compactions),
+            Self::Namespace | Self::Source => {}
+        }
     }
 }

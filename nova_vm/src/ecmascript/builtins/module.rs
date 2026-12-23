@@ -11,10 +11,10 @@ use std::ops::ControlFlow;
 use crate::{
     ecmascript::{
         AbstractModule, AbstractModuleMethods, AbstractModuleSlots, Agent, BUILTIN_STRING_MEMORY,
-        ExceptionType, InternalMethods, InternalSlots, JsResult, Object, OrdinaryObject,
-        PropertyDescriptor, PropertyKey, ResolvedBinding, SetResult, String, TryError,
-        TryGetResult, TryHasResult, TryResult, Value, get_module_namespace, object_handle,
-        same_value, throw_uninitialized_binding, to_property_key_simple,
+        BindingName, ExceptionType, InternalMethods, InternalSlots, JsResult, Object,
+        OrdinaryObject, PropertyDescriptor, PropertyKey, ResolvedBinding, SetResult, String,
+        TryError, TryGetResult, TryHasResult, TryResult, Value, get_module_namespace,
+        object_handle, same_value, throw_uninitialized_binding, to_property_key_simple,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::{
@@ -65,6 +65,23 @@ fn export_name<'gc>(
         PropertyKey::String(data) => String::String(data),
         PropertyKey::Integer(data) => String::from_string(agent, data.into_i64().to_string(), gc),
         PropertyKey::Symbol(_) | PropertyKey::PrivateName(_) => unreachable!(),
+    }
+}
+
+/// Get the module source object of a module whose source phase import is
+/// re-exported. It is only missing if the re-exporting module did not link.
+fn module_source<'gc>(
+    agent: &mut Agent,
+    module: AbstractModule,
+    gc: NoGcScope<'gc, '_>,
+) -> JsResult<'gc, Value<'gc>> {
+    match module.module_source(agent, gc) {
+        Some(module_source) => Ok(module_source.into()),
+        None => Err(agent.throw_exception_with_static_message(
+            ExceptionType::ReferenceError,
+            "Attempted to access unlinked module's source",
+            gc,
+        )),
     }
 }
 
@@ -488,13 +505,24 @@ impl<'a> InternalMethods<'a> for Module<'a> {
                     else {
                         unreachable!();
                     };
-                    // 9. If binding.[[BindingName]] is NAMESPACE, then
-                    let Some(binding_name) = binding_name else {
-                        // a. Return GetModuleNamespace(targetModule).
-                        return TryGetResult::Value(
-                            get_module_namespace(agent, target_module.unbind(), gc).into(),
-                        )
-                        .into();
+                    let binding_name = match binding_name {
+                        BindingName::Name(binding_name) => binding_name,
+                        // 9. If binding.[[BindingName]] is NAMESPACE, then
+                        BindingName::Namespace => {
+                            // a. Return GetModuleNamespace(targetModule).
+                            return TryGetResult::Value(
+                                get_module_namespace(agent, target_module.unbind(), gc).into(),
+                            )
+                            .into();
+                        }
+                        // If binding.[[BindingName]] is SOURCE, then
+                        BindingName::Source => {
+                            // a. Return targetModule.[[ModuleSource]].
+                            return match module_source(agent, target_module.unbind(), gc) {
+                                Ok(module_source) => TryGetResult::Value(module_source).into(),
+                                Err(err) => err.into(),
+                            };
+                        }
                     };
                     // 10. Let targetEnv be targetModule.[[Environment]].
                     let target_env = target_module.environment(agent, gc);
@@ -572,10 +600,20 @@ impl<'a> InternalMethods<'a> for Module<'a> {
                     else {
                         unreachable!();
                     };
-                    // 9. If binding.[[BindingName]] is NAMESPACE, then
-                    let Some(binding_name) = binding_name else {
-                        // a. Return GetModuleNamespace(targetModule).
-                        return Ok(get_module_namespace(agent, target_module.unbind(), gc).into());
+                    let binding_name = match binding_name {
+                        BindingName::Name(binding_name) => binding_name,
+                        // 9. If binding.[[BindingName]] is NAMESPACE, then
+                        BindingName::Namespace => {
+                            // a. Return GetModuleNamespace(targetModule).
+                            return Ok(
+                                get_module_namespace(agent, target_module.unbind(), gc).into()
+                            );
+                        }
+                        // If binding.[[BindingName]] is SOURCE, then
+                        BindingName::Source => {
+                            // a. Return targetModule.[[ModuleSource]].
+                            return module_source(agent, target_module.unbind(), gc);
+                        }
                     };
                     // 10. Let targetEnv be targetModule.[[Environment]].
                     let target_env = target_module.environment(agent, gc);

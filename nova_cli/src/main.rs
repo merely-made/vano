@@ -10,7 +10,10 @@ use clap::{Parser as ClapParser, Subcommand};
 use cliclack::{input, intro, set_theme};
 use nova_cli::{self as lib, Instance, InstanceConfig, ModuleMap};
 use nova_vm::{
-    ecmascript::{String as JsString, parse_module, parse_script, script_evaluation},
+    ecmascript::{
+        ModuleRunOutcome, ModuleRunPhase, String as JsString, Value, parse_module, parse_script,
+        script_evaluation,
+    },
     engine::{Bindable, Global, Scopable},
     register_probes,
 };
@@ -153,10 +156,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         };
                         let module_map: Rc<ModuleMap> = lib::get_module_map(agent, gc.nogc());
                         module_map.add(absolute_path, Global::new(agent, module.unbind().into()));
-                        agent
-                            .run_module(module.unbind(), Some(module_map.clone()), gc.reborrow())
-                            .unbind()
-                            .bind(gc.nogc())
+                        match agent.run_module_observed(
+                            module.unbind(),
+                            Some(module_map.clone()),
+                            gc.reborrow(),
+                        ) {
+                            ModuleRunOutcome::Completed(value) => {
+                                Ok(value.unbind().bind(gc.nogc()))
+                            }
+                            ModuleRunOutcome::Failed {
+                                phase: ModuleRunPhase::Evaluate,
+                                error,
+                            } => Err(error.unbind().bind(gc.nogc())),
+                            ModuleRunOutcome::Failed { error, .. } => {
+                                lib::exit_with_unresolved_module(agent, error.unbind(), gc)
+                            }
+                            // Top-level await.
+                            ModuleRunOutcome::Pending { .. } => Ok(Value::Undefined),
+                        }
                     } else {
                         let script = match parse_script(
                             agent,

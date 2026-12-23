@@ -789,7 +789,7 @@ impl Vm {
                 let _ = vm.pop_iterator(gc.into_nogc());
             }
             Instruction::GetNewTarget => execute_get_new_target(agent, vm, gc.into_nogc()),
-            Instruction::ImportCall => execute_import_call(agent, vm, gc),
+            Instruction::ImportCall => execute_import_call(agent, vm, instr, gc),
             Instruction::ImportMeta => execute_import_meta(agent, vm, gc.into_nogc()),
             Instruction::VerifyIsObject => {
                 execute_verify_is_object(agent, vm, executable, instr, gc.into_nogc())?

@@ -28,7 +28,8 @@ use crate::ecmascript::{
 use crate::{ecmascript::ObjectShapeRecord, heap::CreateHeapData};
 use crate::{
     ecmascript::{
-        Agent, ExceptionType, ObjectShape, Primitive, PropertyKey, to_property_key_simple,
+        Agent, ExceptionType, ImportPhase, ObjectShape, Primitive, PropertyKey,
+        to_property_key_simple,
     },
     engine::{Bindable, NoGcScope},
 };
@@ -2195,16 +2196,22 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Import
     /// ```text
     /// ImportCall : import ( AssignmentExpression , (opt) )
     ///
-    /// 1. Return ? EvaluateImportCall(AssignmentExpression).
+    /// 1. Return ? EvaluateImportCall(AssignmentExpression, EVALUATION).
     /// ```
     ///
     /// ```text
     /// ImportCall : import ( AssignmentExpression , AssignmentExpression , (opt) )
     ///
-    /// 1. Return ? EvaluateImportCall(the first AssignmentExpression, the second AssignmentExpression).
+    /// 1. Return ? EvaluateImportCall(the first AssignmentExpression, EVALUATION, the second AssignmentExpression).
     /// ```
     ///
-    /// ### [13.3.10.2 EvaluateImportCall ( specifierExpression \[ , optionsExpression \] )](https://tc39.es/ecma262/#sec-evaluate-import-call)
+    /// ```text
+    /// ImportCall : import . source ( AssignmentExpression , (opt) )
+    ///
+    /// 1. Return ? EvaluateImportCall(AssignmentExpression, SOURCE).
+    /// ```
+    ///
+    /// ### [13.3.10.2 EvaluateImportCall ( specifierExpression, phase \[ , optionsExpression \] )](https://tc39.es/ecma262/#sec-evaluate-import-call)
     fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
         // Note: referrer cannot change dynamically, so we don't need to get it
         // right here and now; we'll defer that to after all the other steps.
@@ -2229,7 +2236,8 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Import
         // a. Let options be undefined.
         // Note: we don't store an undefined constant; the ImportCall
         // instruction can take care of that.
-        ctx.add_instruction(Instruction::ImportCall);
+        let is_source_phase = ImportPhase::from(self.phase) == ImportPhase::Source;
+        ctx.add_instruction_with_immediate(Instruction::ImportCall, is_source_phase.into());
         Ok(ValueOutput::Value)
     }
 }

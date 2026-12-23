@@ -658,6 +658,27 @@ pub trait HostHooks: core::fmt::Debug {
     ) {
     }
 
+    /// ### [16.2.1.11 HostGetModuleSourceModuleRecord ( specifier )](https://tc39.es/proposal-source-phase-imports/#sec-hostgetmodulesourcemodulerecord)
+    ///
+    /// The host-defined abstract operation HostGetModuleSourceModuleRecord
+    /// allows hosts to provide the concrete Module Record for a module source
+    /// object of theirs. In Nova it gives the result of that Module Record's
+    /// GetModuleSourceKind method: the string that the `Symbol.toStringTag`
+    /// getter of %AbstractModuleSource%.prototype returns for the object.
+    ///
+    /// It must return `None` for every object that is not a module source
+    /// object that the host defined, which is all that the default
+    /// implementation does.
+    #[allow(unused_variables)]
+    fn get_module_source_kind<'gc>(
+        &self,
+        agent: &mut Agent,
+        object: Object,
+        gc: NoGcScope<'gc, '_>,
+    ) -> Option<String<'gc>> {
+        None
+    }
+
     /// ### [25.2.2.3 HostGrowSharedArrayBuffer ( buffer, newByteLength )](tc39.es/ecma262/#sec-hostgrowsharedarraybuffer)
     ///
     /// The host-defined abstract operation HostGrowSharedArrayBuffer takes

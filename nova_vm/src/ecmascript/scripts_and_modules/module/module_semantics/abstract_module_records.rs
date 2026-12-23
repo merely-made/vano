@@ -5,7 +5,10 @@
 //! ### [16.2.1.5 Abstract Module Records](https://tc39.es/ecma262/#sec-abstract-module-records)
 
 use crate::{
-    ecmascript::{Agent, HostDefined, JsResult, Module, ModuleEnvironment, Promise, Realm, String},
+    ecmascript::{
+        Agent, BindingName, HostDefined, JsResult, Module, ModuleEnvironment, Object, Promise,
+        Realm, String,
+    },
     engine::{Bindable, GcScope, HeapRootData, HeapRootRef, NoGcScope, Rootable, bindable_handle},
     heap::{CompactionLists, HeapMarkAndSweep, WorkQueues},
 };
@@ -29,6 +32,12 @@ pub(crate) struct AbstractModuleRecord<'a> {
     /// The Module Namespace Object (28.3) if one has been created for this
     /// module.
     namespace: Option<Module<'a>>,
+    /// ### \[\[ModuleSource]]
+    ///
+    /// The Module Source Object corresponding to this Module Record's source
+    /// phase, if it is available for this module kind. Source text modules do
+    /// not have one of their own; hosts set it for the kinds they define.
+    module_source: Option<Object<'a>>,
     /// ### \[\[HostDefined]]
     ///
     /// Field reserved for use by host environments that need to associate
@@ -44,6 +53,7 @@ impl<'m> AbstractModuleRecord<'m> {
             realm,
             environment: None,
             namespace: None,
+            module_source: None,
             host_defined,
         }
     }
@@ -71,6 +81,19 @@ impl<'m> AbstractModuleRecord<'m> {
         assert!(
             self.namespace.replace(namespace.unbind()).is_none(),
             "Attempted to set module namespace twice"
+        );
+    }
+
+    /// ### \[\[ModuleSource]]
+    pub(super) fn module_source(&self) -> Option<Object<'m>> {
+        self.module_source
+    }
+
+    /// Set \[\[ModuleSource]] to module_source.
+    pub(super) fn set_module_source(&mut self, module_source: Object) {
+        assert!(
+            self.module_source.replace(module_source.unbind()).is_none(),
+            "Attempted to set module source twice"
         );
     }
 
@@ -117,6 +140,27 @@ impl<'m> AbstractModule<'m> {
     pub(super) fn as_source_text_module(self) -> Option<SourceTextModule<'m>> {
         match self.0 {
             InnerAbstractModule::SourceTextModule(m) => Some(m),
+        }
+    }
+
+    /// ### \[\[ModuleSource]]
+    ///
+    /// The object that a source phase import of this module gives.
+    pub fn module_source<'a>(self, agent: &Agent, gc: NoGcScope<'a, '_>) -> Option<Object<'a>> {
+        match self.0 {
+            InnerAbstractModule::SourceTextModule(m) => m.module_source(agent, gc),
+        }
+    }
+
+    /// Set the \[\[ModuleSource]] of a module that the host defined. Without
+    /// one, a source phase import of the module is a SyntaxError.
+    ///
+    /// ## Panics
+    ///
+    /// Panics if the module already has a module source object.
+    pub fn set_module_source(self, agent: &mut Agent, module_source: Object) {
+        match self.0 {
+            InnerAbstractModule::SourceTextModule(m) => m.set_module_source(agent, module_source),
         }
     }
 }
@@ -183,7 +227,7 @@ pub(crate) enum ResolvedBinding<'a> {
         /// \[\[Module]]
         module: AbstractModule<'a>,
         /// \[\[BindingName]]
-        binding_name: Option<String<'a>>,
+        binding_name: BindingName<'a>,
     },
 }
 
@@ -247,10 +291,12 @@ pub(crate) trait AbstractModuleMethods: AbstractModuleSlots {
     ///
     /// Return the binding of a name exported by this module. Bindings are
     /// represented by a ResolvedBinding Record, of the form `{ [[Module]]:
-    /// Module Record, [[BindingName]]: String | namespace }`. If the export is
-    /// a Module Namespace Object without a direct binding in any module,
-    /// `[[BindingName]]` will be set to namespace. Return null if the name
-    /// cannot be resolved, or ambiguous if multiple bindings were found.
+    /// Module Record, [[BindingName]]: String | namespace | source }`. If the
+    /// export is a Module Namespace Object without a direct binding in any
+    /// module, `[[BindingName]]` will be set to namespace. If the export is a
+    /// Module Source Object without a direct binding in any module,
+    /// `[[BindingName]]` will be set to source. Return null if the name cannot
+    /// be resolved, or ambiguous if multiple bindings were found.
     ///
     /// Each time this operation is called with a specific exportName,
     /// resolveSet pair as arguments it must return the same result.
@@ -403,11 +449,13 @@ impl HeapMarkAndSweep for AbstractModuleRecord<'static> {
             realm,
             environment,
             namespace,
+            module_source,
             host_defined: _,
         } = self;
         realm.mark_values(queues);
         environment.mark_values(queues);
         namespace.mark_values(queues);
+        module_source.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -415,10 +463,12 @@ impl HeapMarkAndSweep for AbstractModuleRecord<'static> {
             realm,
             environment,
             namespace,
+            module_source,
             host_defined: _,
         } = self;
         realm.sweep_values(compactions);
         environment.sweep_values(compactions);
         namespace.sweep_values(compactions);
+        module_source.sweep_values(compactions);
     }
 }

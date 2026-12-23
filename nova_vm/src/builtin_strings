@@ -29,6 +29,7 @@ __proto__
 #[cfg(feature = "math")]acos
 #[cfg(feature = "math")]acosh
 #[cfg(any(feature = "atomics", feature = "set", feature = "weak-refs", feature = "temporal"))]add
+AbstractModuleSource
 AggregateError
 all
 allSettled

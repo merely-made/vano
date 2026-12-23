@@ -25,6 +25,7 @@ const buildHarness = (global) => {
   delete global.__nova__;
 
   global.$262 = global.Object();
+  global.$262.AbstractModuleSource = novaObj.AbstractModuleSource;
   global.$262.createRealm = () => buildHarness(novaObj.createRealm());
   global.$262.detachArrayBuffer = novaObj.detachArrayBuffer;
   global.$262.evalScript = global.eval;

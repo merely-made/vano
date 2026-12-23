@@ -8,15 +8,16 @@ use oxc_span::Span;
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, BigInt, BuiltinConstructorArgs,
-        ConstructorStatus, Environment, ExceptionType, Function, FunctionAstRef, InternalMethods,
-        InternalSlots, JsResult, Number, Numeric, Object, OrdinaryFunctionCreateParams,
-        OrdinaryObject, Primitive, PrivateMethod, Promise, PropertyDescriptor, PropertyKey,
-        PropertyKeySet, PropertyLookupCache, ProtoIntrinsics, Reference, ScriptOrModule,
-        SetFunctionNamePrefix, SetResult, String, TryError, TryGetValueContinue, TryHasResult,
-        TryResult, Value, array_create, call, call_function, call_proxy_set, construct,
-        copy_data_properties, copy_data_properties_into_object, create_builtin_constructor,
-        create_data_property_or_throw, create_unmapped_arguments_object, define_property_or_throw,
-        evaluate_import_call, get_this_environment, get_this_value, get_value, has_property,
+        ConstructorStatus, Environment, ExceptionType, Function, FunctionAstRef, ImportPhase,
+        InternalMethods, InternalSlots, JsResult, Number, Numeric, Object,
+        OrdinaryFunctionCreateParams, OrdinaryObject, Primitive, PrivateMethod, Promise,
+        PropertyDescriptor, PropertyKey, PropertyKeySet, PropertyLookupCache, ProtoIntrinsics,
+        Reference, ScriptOrModule, SetFunctionNamePrefix, SetResult, String, TryError,
+        TryGetValueContinue, TryHasResult, TryResult, Value, array_create, call, call_function,
+        call_proxy_set, construct, copy_data_properties, copy_data_properties_into_object,
+        create_builtin_constructor, create_data_property_or_throw,
+        create_unmapped_arguments_object, define_property_or_throw, evaluate_import_call,
+        get_this_environment, get_this_value, get_value, has_property,
         initialize_ecmascript_function_class_field_initializers, is_callable, is_constructor,
         is_less_than, is_loosely_equal, is_private_reference, is_property_reference,
         is_strictly_equal, is_super_reference, is_unresolvable_reference, iterator_complete,
@@ -3009,7 +3010,12 @@ pub(super) fn execute_get_new_target(agent: &mut Agent, vm: &mut Vm, gc: NoGcSco
     );
 }
 
-pub(super) fn execute_import_call(agent: &mut Agent, vm: &mut Vm, gc: GcScope) {
+pub(super) fn execute_import_call(agent: &mut Agent, vm: &mut Vm, instr: Instr, gc: GcScope) {
+    let phase = if instr.get_first_bool() {
+        ImportPhase::Source
+    } else {
+        ImportPhase::Evaluation
+    };
     let specifier = vm.stack.pop().unwrap().bind(gc.nogc());
     let options = vm.result.take().bind(gc.nogc());
     vm.result = {
@@ -3019,7 +3025,7 @@ pub(super) fn execute_import_call(agent: &mut Agent, vm: &mut Vm, gc: GcScope) {
             with_vm_gc(
                 agent,
                 vm,
-                |agent, gc| evaluate_import_call(agent, specifier, options, gc),
+                |agent, gc| evaluate_import_call(agent, specifier, phase, options, gc),
                 gc,
             )
             .unbind()

@@ -38,7 +38,8 @@ use crate::ecmascript::{
 use crate::ecmascript::{WeakRefConstructor, WeakRefPrototype};
 use crate::{
     ecmascript::{
-        Agent, AggregateErrorConstructor, AggregateErrorPrototype, Array, ArrayConstructor,
+        AbstractModuleSourceConstructor, AbstractModuleSourcePrototype, Agent,
+        AggregateErrorConstructor, AggregateErrorPrototype, Array, ArrayConstructor,
         ArrayIteratorPrototype, ArrayPrototype, AsyncFunctionConstructor, AsyncFunctionPrototype,
         AsyncGeneratorFunctionConstructor, AsyncGeneratorFunctionPrototype,
         AsyncGeneratorPrototype, AsyncIteratorPrototype, BigIntConstructor, BigIntPrototype,
@@ -475,6 +476,8 @@ impl Intrinsics {
         AsyncFunctionConstructor::create_intrinsic(agent, realm);
         ReflectObject::create_intrinsic(agent, realm);
         ProxyConstructor::create_intrinsic(agent, realm);
+        AbstractModuleSourcePrototype::create_intrinsic(agent, realm);
+        AbstractModuleSourceConstructor::create_intrinsic(agent, realm);
         IteratorConstructor::create_intrinsic(agent, realm);
     }
 
@@ -700,6 +703,18 @@ impl Intrinsics {
         index: IntrinsicConstructorIndexes,
     ) -> OrdinaryObject<'static> {
         index.get_backing_object(self.object_index_base)
+    }
+
+    /// %AbstractModuleSource.prototype%
+    pub(crate) const fn abstract_module_source_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::AbstractModuleSourcePrototype
+            .get_backing_object(self.object_index_base)
+    }
+
+    /// %AbstractModuleSource%
+    pub(crate) const fn abstract_module_source(&self) -> BuiltinFunction<'static> {
+        IntrinsicConstructorIndexes::AbstractModuleSource
+            .get_builtin_function(self.builtin_function_index_base)
     }
 
     /// %AggregateError.prototype%
@@ -1516,6 +1531,8 @@ impl Intrinsics {
 
 impl HeapMarkAndSweep for Intrinsics {
     fn mark_values(&self, queues: &mut WorkQueues) {
+        self.abstract_module_source_prototype().mark_values(queues);
+        self.abstract_module_source().mark_values(queues);
         self.aggregate_error_prototype().mark_values(queues);
         self.aggregate_error().mark_values(queues);
         self.array_prototype_sort().mark_values(queues);
