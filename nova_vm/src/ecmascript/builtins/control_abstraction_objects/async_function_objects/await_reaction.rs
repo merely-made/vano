@@ -79,6 +79,12 @@ impl AwaitReaction<'_> {
                 //       i. Perform ! Call(promiseCapability.[[Resolve]], undefined, « undefined »).
                 //    f. Else if result is a return completion, then
                 //       i. Perform ! Call(promiseCapability.[[Resolve]], undefined, « result.[[Value]] »).
+                // NOTE: A module cannot contain a return statement, and the
+                // value of its last statement is not used.
+                let result = match reaction.get(agent).async_executable {
+                    Some(AsyncExecutable::AsyncModule(_)) => Value::Undefined,
+                    _ => result,
+                };
                 reaction
                     .get(agent)
                     .return_promise_capability

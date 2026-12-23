@@ -6,7 +6,6 @@ use crate::{
     ecmascript::{
         Agent, ECMAScriptFunction, ExceptionType, JsError, JsResult, Promise, PromiseCapability,
         PromiseReactionHandler, Realm, Value, create_iter_result_object, inner_promise_then,
-        unwrap_try,
     },
     engine::{Bindable, ExecutionResult, GcScope, NoGcScope, Scopable, Scoped, SuspendedVm},
     heap::ArenaAccessMut,
@@ -76,14 +75,16 @@ fn async_generator_complete_step(
     completion: AsyncGeneratorRequestCompletion,
     done: bool,
     realm: Option<Realm>,
-    gc: NoGcScope,
+    gc: GcScope,
 ) {
-    let completion = completion.bind(gc);
+    let nogc = gc.nogc();
+    let generator = generator.bind(nogc);
+    let completion = completion.bind(nogc);
     // 1. Assert: generator.[[AsyncGeneratorQueue]] is not empty.
     assert!(!generator.queue_is_empty(agent));
     // 2. Let next be the first element of generator.[[AsyncGeneratorQueue]].
     // 3. Remove the first element from generator.[[AsyncGeneratorQueue]].
-    let next = generator.pop_first(agent, gc);
+    let next = generator.pop_first(agent, nogc);
     // 4. Let promiseCapability be next.[[Capability]].
     let promise_capability = next.capability;
     // 5. Let value be completion.[[Value]].
@@ -92,7 +93,7 @@ fn async_generator_complete_step(
         // 6. If completion is a throw completion, then
         // a. Perform ! Call(promiseCapability.[[Reject]], undefined, « value »).
         AsyncGeneratorRequestCompletion::Err(err) => {
-            promise_capability.reject(agent, err.value(), gc);
+            promise_capability.reject(agent, err.value(), nogc);
             // 8. Return unused.
             return;
         }
@@ -103,7 +104,7 @@ fn async_generator_complete_step(
     // b. If realm is present, then
     let iterator_result = if let Some(realm) = realm {
         // i. Let oldRealm be the running execution context's Realm.
-        let old_realm = agent.current_realm(gc);
+        let old_realm = agent.current_realm(nogc);
         let set_realm = realm != old_realm;
         // ii. Set the running execution context's Realm to realm.
         if set_realm {
@@ -111,7 +112,7 @@ fn async_generator_complete_step(
         }
         // iii. Let iteratorResult be CreateIteratorResultObject(value, done).
         let iterator_result =
-            create_iter_result_object(agent, value, done, gc).expect("Should perform GC here");
+            create_iter_result_object(agent, value, done, nogc).expect("Should perform GC here");
         // iv. Set the running execution context's Realm to oldRealm.
         if set_realm {
             agent.set_current_realm(old_realm);
@@ -120,10 +121,12 @@ fn async_generator_complete_step(
     } else {
         // c. Else,
         // i. Let iteratorResult be CreateIteratorResultObject(value, done).
-        create_iter_result_object(agent, value, done, gc).expect("Should perform GC here")
+        create_iter_result_object(agent, value, done, nogc).expect("Should perform GC here")
     };
     // d. Perform ! Call(promiseCapability.[[Resolve]], undefined, « iteratorResult »).
-    unwrap_try(promise_capability.try_resolve(agent, iterator_result.into(), gc));
+    promise_capability
+        .unbind()
+        .resolve(agent, iterator_result.unbind().into(), gc);
     // 8. Return unused.
 }
 
@@ -200,7 +203,7 @@ pub(super) fn resume_handle_result(
                 AsyncGeneratorRequestCompletion::Ok(result),
                 true,
                 None,
-                gc.nogc(),
+                gc.reborrow(),
             );
             // k. Perform AsyncGeneratorDrainQueue(acGenerator).
             async_generator_drain_queue(agent, scoped_generator, gc.reborrow());
@@ -220,7 +223,7 @@ pub(super) fn resume_handle_result(
                 AsyncGeneratorRequestCompletion::Err(err),
                 true,
                 None,
-                gc.nogc(),
+                gc.reborrow(),
             );
             // k. Perform AsyncGeneratorDrainQueue(acGenerator).
             async_generator_drain_queue(agent, scoped_generator, gc.reborrow());
@@ -318,8 +321,8 @@ pub(super) fn async_generator_yield(
     agent: &mut Agent,
     value: Value,
     generator: Scoped<AsyncGenerator>,
-    vm: SuspendedVm,
-    gc: GcScope,
+    mut vm: SuspendedVm,
+    mut gc: GcScope,
 ) {
     // 1. Let genContext be the running execution context.
     let gen_context = agent.running_execution_context();
@@ -334,15 +337,21 @@ pub(super) fn async_generator_yield(
     // 6. Assert: The execution context stack has at least two elements.
     // 7. Let previousContext be the second to top element of the execution context stack.
     // 8. Let previousRealm be previousContext's Realm.
-    let previous_realm = agent.get_previous_context_realm(gc.nogc());
+    let previous_realm = agent.get_previous_context_realm(gc.nogc()).unbind();
     // 9. Perform AsyncGeneratorCompleteStep(generator, completion, false, previousRealm).
-    async_generator_complete_step(
+    vm.keep_alive(
         agent,
-        generator.get(agent),
-        completion,
-        false,
-        Some(previous_realm),
-        gc.nogc(),
+        |agent, gc| {
+            async_generator_complete_step(
+                agent,
+                generator.get(agent),
+                completion,
+                false,
+                Some(previous_realm),
+                gc,
+            )
+        },
+        gc.reborrow(),
     );
     // 10. Let queue be generator.[[AsyncGeneratorQueue]].
     // 11. If queue is not empty, then
@@ -417,7 +426,7 @@ pub(crate) fn async_generator_await_return(
                 AsyncGeneratorRequestCompletion::Err(promise_completion.unbind()),
                 true,
                 None,
-                gc.nogc(),
+                gc.reborrow(),
             );
             // b. Perform AsyncGeneratorDrainQueue(generator).
             async_generator_drain_queue(agent, scoped_generator, gc);
@@ -446,7 +455,7 @@ pub(crate) fn async_generator_await_return_on_fulfilled(
     agent: &mut Agent,
     generator: AsyncGenerator,
     value: Value,
-    gc: GcScope,
+    mut gc: GcScope,
 ) {
     let generator = generator.bind(gc.nogc());
     let value = value.bind(gc.nogc());
@@ -461,10 +470,10 @@ pub(crate) fn async_generator_await_return_on_fulfilled(
     async_generator_complete_step(
         agent,
         generator.unbind(),
-        AsyncGeneratorRequestCompletion::Ok(value),
+        AsyncGeneratorRequestCompletion::Ok(value.unbind()),
         true,
         None,
-        gc.nogc(),
+        gc.reborrow(),
     );
     // d. Perform AsyncGeneratorDrainQueue(generator).
     async_generator_drain_queue(agent, scoped_generator, gc);
@@ -475,7 +484,7 @@ pub(crate) fn async_generator_await_return_on_rejected(
     agent: &mut Agent,
     generator: AsyncGenerator,
     value: Value,
-    gc: GcScope,
+    mut gc: GcScope,
 ) {
     let generator = generator.bind(gc.nogc());
     let value = value.bind(gc.nogc());
@@ -493,7 +502,7 @@ pub(crate) fn async_generator_await_return_on_rejected(
         AsyncGeneratorRequestCompletion::Err(JsError::new(value.unbind())),
         true,
         None,
-        gc.nogc(),
+        gc.reborrow(),
     );
     // d. Perform AsyncGeneratorDrainQueue(generator).
     async_generator_drain_queue(agent, scoped_generator, gc);
@@ -530,6 +539,7 @@ fn async_generator_drain_queue(
     // 4. Let done be false.
     // 5. Repeat, while done is false,
     loop {
+        let generator = scoped_generator.get(agent).bind(gc.nogc());
         // a. Let next be the first element of queue.
         let next = generator.peek_first(agent, gc.nogc());
         // b. Let completion be Completion(next.[[Completion]]).
@@ -550,8 +560,15 @@ fn async_generator_drain_queue(
                 completion
             };
             // ii. Perform AsyncGeneratorCompleteStep(generator, completion, true).
-            async_generator_complete_step(agent, generator, completion, true, None, gc.nogc());
-            let data = generator.get_mut(agent);
+            async_generator_complete_step(
+                agent,
+                generator.unbind(),
+                completion.unbind(),
+                true,
+                None,
+                gc.reborrow(),
+            );
+            let data = scoped_generator.get(agent).bind(gc.nogc()).get_mut(agent);
             // iii. If queue is empty, then
             let Some(AsyncGeneratorState::DrainingQueue(queue)) = &mut data.async_generator_state
             else {

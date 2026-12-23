@@ -218,9 +218,12 @@ impl<'a> VmIteratorRecord<'a> {
             VmIteratorRecord::ArrayValues(_) => {
                 array_iterator_record_requires_return_call(agent, gc)
             }
+            // NOTE: %AsyncFromSyncIteratorPrototype%.return always exists. If
+            // the sync iterator has no return method, the promise that it
+            // gives still has to be awaited.
+            VmIteratorRecord::AsyncFromSyncGenericIterator(_) => true,
             VmIteratorRecord::InvalidIterator { iterator }
-            | VmIteratorRecord::GenericIterator(IteratorRecord { iterator, .. })
-            | VmIteratorRecord::AsyncFromSyncGenericIterator(IteratorRecord { iterator, .. }) => {
+            | VmIteratorRecord::GenericIterator(IteratorRecord { iterator, .. }) => {
                 generic_iterator_record_requires_return_call(agent, *iterator, gc)
             }
         }

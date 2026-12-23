@@ -285,6 +285,18 @@ pub(crate) fn evaluate_async_function_body<'a>(
         gc.reborrow(),
     )
     .unbind();
+    if let ExecutionResult::Return(result) = result {
+        let promise_capability =
+            PromiseCapability::from_promise(promise.get(agent), must_be_unresolved);
+        // [27.7.5.2 AsyncBlockStart ( promiseCapability, asyncBody, asyncContext )](https://tc39.es/ecma262/#sec-asyncblockstart)
+        // 2. e. If result is a normal completion, then
+        //       i. Perform ! Call(promiseCapability.[[Resolve]], undefined, « undefined »).
+        //    f. Else if result is a return completion, then
+        //       i. Perform ! Call(promiseCapability.[[Resolve]], undefined, « result.[[Value]] »).
+        promise_capability.resolve(agent, result, gc.reborrow());
+        // SAFETY: not shared.
+        return unsafe { promise.take(agent) }.bind(gc.into_nogc());
+    }
     let gc = gc.into_nogc();
     let result = result.bind(gc);
     // SAFETY: not shared.
@@ -292,15 +304,8 @@ pub(crate) fn evaluate_async_function_body<'a>(
     // AsyncFunctionStart will run the function until it returns, throws or gets
     // suspended with an await.
     match result {
-        ExecutionResult::Return(result) => {
-            let promise_capability = PromiseCapability::from_promise(promise, must_be_unresolved);
-            // [27.7.5.2 AsyncBlockStart ( promiseCapability, asyncBody, asyncContext )](https://tc39.es/ecma262/#sec-asyncblockstart)
-            // 2. e. If result is a normal completion, then
-            //       i. Perform ! Call(promiseCapability.[[Resolve]], undefined, « undefined »).
-            //    f. Else if result is a return completion, then
-            //       i. Perform ! Call(promiseCapability.[[Resolve]], undefined, « result.[[Value]] »).
-            unwrap_try(promise_capability.try_resolve(agent, result, gc));
-        }
+        // NOTE: Handled above, as it can run script.
+        ExecutionResult::Return(_) => unreachable!(),
         ExecutionResult::Throw(err) => {
             let promise_capability = PromiseCapability::from_promise(promise, must_be_unresolved);
             // [27.7.5.2 AsyncBlockStart ( promiseCapability, asyncBody, asyncContext )](https://tc39.es/ecma262/#sec-asyncblockstart)

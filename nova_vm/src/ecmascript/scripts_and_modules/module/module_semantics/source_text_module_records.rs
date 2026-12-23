@@ -1617,7 +1617,7 @@ fn async_module_start(
     // AsyncBlockStart will run the module until it returns, throws or
     // gets suspended with an await.
     match result {
-        ExecutionResult::Return(result) => {
+        ExecutionResult::Return(_) => {
             let _ = agent.pop_execution_context().unwrap();
             // SAFETY: not shared.
             let promise = unsafe {
@@ -1626,14 +1626,13 @@ fn async_module_start(
                 let _ = scoped_module.take(agent);
                 promise
             };
-            let result = result.unbind().bind(gc.nogc());
             let promise_capability = PromiseCapability::from_promise(promise, true);
             // [27.7.5.2 AsyncBlockStart ( promiseCapability, asyncBody, asyncContext )](https://tc39.es/ecma262/#sec-asyncblockstart)
             // 2. e. If result is a normal completion, then
             //       i. Perform ! Call(promiseCapability.[[Resolve]], undefined, « undefined »).
-            //    f. Else if result is a return completion, then
-            //       i. Perform ! Call(promiseCapability.[[Resolve]], undefined, « result.[[Value]] »).
-            unwrap_try(promise_capability.try_resolve(agent, result, gc.nogc()));
+            // NOTE: A module cannot contain a return statement, and the value
+            // of its last statement is not used.
+            unwrap_try(promise_capability.try_resolve(agent, Value::Undefined, gc.nogc()));
         }
         ExecutionResult::Throw(err) => {
             let _ = agent.pop_execution_context().unwrap();

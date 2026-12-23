@@ -94,7 +94,7 @@ pub(crate) struct Vm {
     reference: Option<Reference<'static>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SuspendedVm {
     ip: usize,
     /// Note: Stack is empty only if the code contains no local variables
@@ -115,6 +115,20 @@ pub(crate) struct SuspendedVm {
 }
 
 impl SuspendedVm {
+    /// Does work that may run script or collect garbage, while the values of
+    /// this Vm are kept alive and up to date.
+    pub(crate) fn keep_alive<'a, 'b>(
+        &mut self,
+        agent: &mut Agent,
+        work: impl FnOnce(&mut Agent, GcScope<'a, 'b>),
+        gc: GcScope<'a, 'b>,
+    ) {
+        // NOTE: Neither conversion copies the stacks.
+        let mut vm = Vm::from_suspended(core::mem::take(self));
+        with_vm_gc(agent, &mut vm, work, gc);
+        *self = vm.suspend();
+    }
+
     pub(crate) fn resume<'gc>(
         self,
         agent: &mut Agent,

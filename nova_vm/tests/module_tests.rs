@@ -851,3 +851,27 @@ fn module_source_objects_have_an_abstract_class() {
          Compiled,,,get [Symbol.toStringTag], true TypeError TypeError TypeError"
     );
 }
+
+#[test]
+fn the_value_of_the_last_statement_of_a_module_is_not_used() {
+    assert_eq!(
+        run(
+            &[
+                (
+                    "waited",
+                    "await 0; ({ then() { log('then of waited'); } });",
+                ),
+                (
+                    "asynchronous",
+                    "if (false) await 0; ({ then() { log('then of asynchronous'); } });",
+                ),
+                (
+                    "importer",
+                    "import 'waited'; import 'asynchronous'; log('ran');"
+                ),
+            ],
+            "import('importer').then(() => log('loaded'));",
+        ),
+        "ran loaded"
+    );
+}
