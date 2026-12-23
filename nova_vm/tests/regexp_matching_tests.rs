@@ -130,3 +130,17 @@ fn expressions_with_one_pattern_keep_their_own_state() {
         "#,
     );
 }
+
+#[test]
+fn flags_lists_every_flag_in_order() {
+    assert_script(
+        r#"
+        /a/dgimsuy.flags === "dgimsuy"
+            && /a/dgimsvy.flags === "dgimsvy"
+            && /a/ms.flags === "ms"
+            && /a/.flags === ""
+            && "xay".split(/a/uy).join() === "x,y"
+            && "xAy".split(/a/gimsuy).join() === "x,y";
+        "#,
+    );
+}

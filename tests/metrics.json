@@ -1,8 +1,8 @@
 {
   "results": {
     "crash": 157,
-    "fail": 7129,
-    "pass": 41499,
+    "fail": 7122,
+    "pass": 41506,
     "skip": 5177,
     "timeout": 4,
     "unresolved": 33
