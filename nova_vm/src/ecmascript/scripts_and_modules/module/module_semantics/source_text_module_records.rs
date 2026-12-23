@@ -918,9 +918,11 @@ impl AbstractModuleMethods for SourceTextModule<'_> {
         // 4. If result is an abrupt completion, then
         if let Err(result) = result {
             // a. For each Cyclic Module Record m of stack, do
-            //         i. Assert: m.[[Status]] is linking.
-            //         ii. Set m.[[Status]] to unlinked.
-            module.set_unlinked(agent);
+            for m in stack {
+                // i. Assert: m.[[Status]] is linking.
+                // ii. Set m.[[Status]] to unlinked.
+                m.set_unlinked(agent);
+            }
             // b. Assert: module.[[Status]] is unlinked.
             debug_assert!(matches!(
                 module.status(agent),
@@ -966,13 +968,21 @@ impl AbstractModuleMethods for SourceTextModule<'_> {
                 | CyclicModuleRecordStatus::EvaluatingAsync
                 | CyclicModuleRecordStatus::Evaluated
         ));
-        // 3. If module.[[Status]] is either evaluating-async or evaluated,
+        // 3. If module.[[Status]] is either evaluating-async or evaluated, then
         if matches!(
             module.status(agent),
             CyclicModuleRecordStatus::EvaluatingAsync | CyclicModuleRecordStatus::Evaluated
         ) {
-            // set module to module.[[CycleRoot]].
-            module = module.get_cycle_root(agent).unwrap();
+            // a. If module.[[CycleRoot]] is not empty, then
+            if let Some(cycle_root) = module.get_cycle_root(agent) {
+                // i. Set module to module.[[CycleRoot]].
+                module = cycle_root;
+            } else {
+                // b. Else,
+                // i. Assert: module.[[Status]] is evaluated and
+                //    module.[[EvaluationError]] is a throw completion.
+                assert!(module.evaluation_error(agent, gc.nogc()).is_err());
+            }
         }
         // 4. If module.[[TopLevelCapability]] is not empty, then
         if let Some(top_level_capability) = module.top_level_capability(agent) {
@@ -1148,15 +1158,17 @@ impl CyclicModuleMethods for SourceTextModule<'_> {
             // b. Let resolution be module.ResolveExport(e.[[ExportName]]).
             let resolution = module.resolve_export(agent, e.export_name, &mut vec![], gc);
             // c. If resolution is either null or ambiguous, throw a SyntaxError exception.
-            if matches!(resolution, None | Some(ResolvedBinding::Ambiguous)) {
-                return Err(agent.throw_exception_with_static_message(
-                    ExceptionType::SyntaxError,
-                    "ambiguous imports",
+            let Some(ResolvedBinding::Resolved { .. }) = resolution else {
+                let name = e.import_name.unwrap_or(e.export_name);
+                return Err(throw_unresolved_export(
+                    agent,
+                    e.module_request,
+                    name,
+                    resolution.is_some(),
                     gc,
                 ));
-            }
+            };
             // d. Assert: resolution is a ResolvedBinding Record.
-            debug_assert!(matches!(resolution, Some(ResolvedBinding::Resolved { .. })));
         }
         // 2. Assert: All named exports from module are resolvable.
         // 3. Let realm be module.[[Realm]].
@@ -1190,9 +1202,11 @@ impl CyclicModuleMethods for SourceTextModule<'_> {
                 binding_name: resolution_binding_name,
             }) = resolution
             else {
-                return Err(agent.throw_exception_with_static_message(
-                    ExceptionType::SyntaxError,
-                    "resolution is null or ambiguous",
+                return Err(throw_unresolved_export(
+                    agent,
+                    r#in.module_request,
+                    import_name,
+                    resolution.is_some(),
                     gc,
                 ));
             };
@@ -1495,6 +1509,28 @@ impl CyclicModuleMethods for SourceTextModule<'_> {
         // 11. Return unused.
         result
     }
+}
+
+/// Throw the SyntaxError for an imported or re-exported name that `request`
+/// does not provide, or provides more than once.
+#[cold]
+#[inline(never)]
+fn throw_unresolved_export<'a>(
+    agent: &mut Agent,
+    request: ModuleRequest,
+    name: String,
+    ambiguous: bool,
+    gc: NoGcScope<'a, '_>,
+) -> JsError<'a> {
+    let name = name.to_string_lossy_(agent);
+    let specifier = request.specifier(agent);
+    let specifier = specifier.to_string_lossy_(agent);
+    let message = if ambiguous {
+        format!("The requested module '{specifier}' has more than one export named '{name}'")
+    } else {
+        format!("The requested module '{specifier}' does not provide an export named '{name}'")
+    };
+    agent.throw_exception(ExceptionType::SyntaxError, message, gc)
 }
 
 #[inline(never)]
@@ -2140,7 +2176,7 @@ impl HeapMarkAndSweep for SourceTextModuleRecord<'static> {
             import_entries,
             local_export_entries,
             indirect_export_entries,
-            star_export_entries: _,
+            star_export_entries,
             source_code,
         } = self;
         abstract_fields.mark_values(queues);
@@ -2151,6 +2187,7 @@ impl HeapMarkAndSweep for SourceTextModuleRecord<'static> {
         import_entries.mark_values(queues);
         local_export_entries.mark_values(queues);
         indirect_export_entries.mark_values(queues);
+        star_export_entries.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -2164,7 +2201,7 @@ impl HeapMarkAndSweep for SourceTextModuleRecord<'static> {
             import_entries,
             local_export_entries,
             indirect_export_entries,
-            star_export_entries: _,
+            star_export_entries,
             source_code,
         } = self;
         abstract_fields.sweep_values(compactions);
@@ -2175,26 +2212,29 @@ impl HeapMarkAndSweep for SourceTextModuleRecord<'static> {
         import_entries.sweep_values(compactions);
         local_export_entries.sweep_values(compactions);
         indirect_export_entries.sweep_values(compactions);
+        star_export_entries.sweep_values(compactions);
     }
 }
 
 impl HeapMarkAndSweep for ImportEntryRecord<'static> {
     fn mark_values(&self, queues: &mut WorkQueues) {
         let Self {
-            module_request: _,
+            module_request,
             import_name,
             local_name,
         } = self;
+        module_request.mark_values(queues);
         import_name.mark_values(queues);
         local_name.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         let Self {
-            module_request: _,
+            module_request,
             import_name,
             local_name,
         } = self;
+        module_request.sweep_values(compactions);
         import_name.sweep_values(compactions);
         local_name.sweep_values(compactions);
     }
@@ -2224,20 +2264,22 @@ impl HeapMarkAndSweep for IndirectExportEntryRecord<'static> {
     fn mark_values(&self, queues: &mut WorkQueues) {
         let Self {
             export_name,
-            module_request: _,
+            module_request,
             import_name,
         } = self;
         export_name.mark_values(queues);
+        module_request.mark_values(queues);
         import_name.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         let Self {
             export_name,
-            module_request: _,
+            module_request,
             import_name,
         } = self;
         export_name.sweep_values(compactions);
+        module_request.sweep_values(compactions);
         import_name.sweep_values(compactions);
     }
 }

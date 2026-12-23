@@ -228,6 +228,18 @@ pub struct ImportAttributeRecord<'a> {
 }
 bindable_handle!(ImportAttributeRecord);
 
+impl<'a> ImportAttributeRecord<'a> {
+    /// ### \[\[Key]]
+    pub fn key(&self) -> String<'a> {
+        self.key
+    }
+
+    /// ### \[\[Value]]
+    pub fn value(&self) -> String<'a> {
+        self.value
+    }
+}
+
 /// ### \[\[LoadedModules]]
 ///
 /// a List of LoadedModuleRequest Records

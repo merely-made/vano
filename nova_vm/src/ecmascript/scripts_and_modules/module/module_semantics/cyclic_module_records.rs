@@ -6,10 +6,10 @@
 
 use crate::{
     ecmascript::{
-        AbstractModule, AbstractModuleMethods, Agent, HostDefined, JsError, JsResult,
-        LoadedModules, ModuleRequest, ModuleRequestRecord, Promise, PromiseCapability,
-        PromiseReactionHandler, SourceTextModule, Value, get_imported_module, inner_promise_then,
-        unwrap_try,
+        AbstractModule, AbstractModuleMethods, Agent, ExceptionType, HostDefined, JsError,
+        JsResult, LoadedModules, ModuleRequest, ModuleRequestRecord, Promise, PromiseCapability,
+        PromiseReactionHandler, SourceTextModule, Value, all_import_attributes_supported,
+        get_imported_module, inner_promise_then, unwrap_try,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped, bindable_handle},
     heap::{CompactionLists, HeapMarkAndSweep, WorkQueues},
@@ -299,13 +299,13 @@ impl<'m> CyclicModuleRecord<'m> {
             .expect("Attempted to get [[DFSAncestorIndex]] of new module")
     }
 
-    /// Set \[\[DFSAncestorIndex]] to value if it is larger than before.
+    /// Set \[\[DFSAncestorIndex]] to value if it is smaller than before.
     pub(super) fn set_dfs_ancestor_index(&mut self, value: u32) {
         let dfs_ancestor_index = self
             .dfs_ancestor_index
             .as_mut()
             .expect("Attempted to set [[DFSAncestorIndex]] of new module");
-        *dfs_ancestor_index = (*dfs_ancestor_index).max(value);
+        *dfs_ancestor_index = (*dfs_ancestor_index).min(value);
     }
 
     /// ### \[\[DFSIndex]]
@@ -552,24 +552,35 @@ pub(crate) fn inner_module_loading<'a>(
         state.pending_modules_count += requested_module_count;
         // d. For each ModuleRequest Record request of module.[[RequestedModules]], do
         for request in requested_modules {
-            // i. If AllImportAttributesSupported(request.[[Attributes]]) is false, then
-            //         1. Let error be ThrowCompletion(a newly created SyntaxError object).
-            //         2. Perform ContinueModuleLoading(state, error).
-            // ii. Else if module.[[LoadedModules]] contains a LoadedModuleRequest Record
-            //     record such that ModuleRequestsEqual(record, request) is true, then
-            //         1. Perform InnerModuleLoading(state, record.[[Module]]).
-            // iii. Else,
-            // 1. Perform HostLoadImportedModule(module, request, state.[[HostDefined]], state).
-            agent.host_hooks.load_imported_module(
-                agent,
-                module.into(),
-                *request,
-                state.host_defined.clone(),
-                state,
-                gc,
-            );
-            // 2. NOTE: HostLoadImportedModule will call FinishLoadingImportedModule,
-            //    which re-enters the graph loading process through ContinueModuleLoading.
+            if !all_import_attributes_supported(agent, request.attributes(agent)) {
+                // i. If AllImportAttributesSupported(request.[[Attributes]]) is false, then
+                // 1. Let error be ThrowCompletion(a newly created SyntaxError object).
+                let error = agent.throw_exception_with_static_message(
+                    ExceptionType::SyntaxError,
+                    "Unsupported import attributes",
+                    gc,
+                );
+                // 2. Perform ContinueModuleLoading(state, error).
+                continue_module_loading(agent, state, Err(error), gc);
+            } else if let Some(loaded) = module.get_loaded_module(agent, *request) {
+                // ii. Else if module.[[LoadedModules]] contains a LoadedModuleRequest Record
+                //     record such that ModuleRequestsEqual(record, request) is true, then
+                // 1. Perform InnerModuleLoading(state, record.[[Module]]).
+                inner_module_loading(agent, state, loaded, gc);
+            } else {
+                // iii. Else,
+                // 1. Perform HostLoadImportedModule(module, request, state.[[HostDefined]], state).
+                agent.host_hooks.load_imported_module(
+                    agent,
+                    module.into(),
+                    *request,
+                    state.host_defined.clone(),
+                    state,
+                    gc,
+                );
+                // 2. NOTE: HostLoadImportedModule will call FinishLoadingImportedModule,
+                //    which re-enters the graph loading process through ContinueModuleLoading.
+            }
             // iv. If state.[[IsLoading]] is false,
             if !state.is_loading {
                 // return unused.
@@ -1029,7 +1040,7 @@ pub(crate) fn async_module_execution_fulfilled(
             // SAFETY: scoped_m is not shared.
             let _ = unsafe { scoped_m.take(agent).bind(gc.nogc()) };
             // i. Assert: m.[[EvaluationError]] is not empty.
-            assert!(m.evaluation_error(agent, gc.nogc()).is_ok());
+            assert!(m.evaluation_error(agent, gc.nogc()).is_err());
         } else if m.has_tla(agent) {
             // SAFETY: scoped_m is not shared.
             let _ = unsafe { scoped_m.take(agent).bind(gc.nogc()) };
@@ -1117,7 +1128,15 @@ pub(crate) fn async_module_execution_rejected(
     //    when its [[EvaluationError]] internal slot is not empty.
     module.set_async_evaluation_done(agent);
 
-    // 9. For each Cyclic Module Record m of module.[[AsyncParentModules]], do
+    // 9. If module.[[TopLevelCapability]] is not empty, then
+    if let Some(top_level_capability) = module.top_level_capability(agent) {
+        let top_level_capability = top_level_capability.bind(gc);
+        // a. Assert: module.[[CycleRoot]] and module are the same Module Record.
+        assert_eq!(module.get_cycle_root(agent), Some(module));
+        // b. Perform ! Call(module.[[TopLevelCapability]].[[Reject]], undefined, « error »).
+        top_level_capability.reject(agent, error.value(), gc);
+    }
+    // 10. For each Cyclic Module Record m of module.[[AsyncParentModules]], do
     let async_parent_modules = module.get_async_parent_modules(agent);
     // SAFETY: [[AsyncParentModules]] cannot be dropped without GC. It can be
     // appended to in InnerModuleEvaluation, but this function does NOT
@@ -1128,14 +1147,6 @@ pub(crate) fn async_module_execution_rejected(
     for m in async_parent_modules {
         // a. Perform AsyncModuleExecutionRejected(m, error).
         async_module_execution_rejected(agent, *m, error, gc);
-    }
-    // 10. If module.[[TopLevelCapability]] is not empty, then
-    if let Some(top_level_capability) = module.top_level_capability(agent) {
-        let top_level_capability = top_level_capability.bind(gc);
-        // a. Assert: module.[[CycleRoot]] and module are the same Module Record.
-        assert_eq!(module.get_cycle_root(agent), Some(module));
-        // b. Perform ! Call(module.[[TopLevelCapability]].[[Reject]], undefined, « error »).
-        top_level_capability.reject(agent, error.value(), gc);
     }
     // 11. Return unused.
 }
@@ -1169,10 +1180,10 @@ fn gather_available_ancestors<'a>(
     // 1. For each Cyclic Module Record m of module.[[AsyncParentModules]], do
     for m in async_parent_modules {
         // a. If execList does not contain m and m.[[CycleRoot]].[[EvaluationError]] is empty, then
+        // NOTE: A module that failed while it was still being traversed never
+        // got a [[CycleRoot]]. It has its own [[EvaluationError]].
         if m.get_cycle_root(agent)
-            .unwrap()
-            .evaluation_error(agent, gc)
-            .is_ok()
+            .is_some_and(|root| root.evaluation_error(agent, gc).is_ok())
             && !exec_list.contains(m)
         {
             // i. Assert: m.[[Status]] is evaluating-async.
@@ -1249,17 +1260,19 @@ impl HeapMarkAndSweep for CyclicModuleRecord<'static> {
             dfs_ancestor_index: _,
             requested_modules,
             loaded_modules,
-            cycle_root: _,
+            cycle_root,
             has_tla: _,
             async_evaluation_order: _,
             top_level_capability,
-            async_parent_modules: _,
+            async_parent_modules,
             pending_async_dependencies: _,
         } = self;
         evaluation_error.mark_values(queues);
         requested_modules.mark_values(queues);
         loaded_modules.mark_values(queues);
+        cycle_root.mark_values(queues);
         top_level_capability.mark_values(queues);
+        async_parent_modules.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -1270,16 +1283,18 @@ impl HeapMarkAndSweep for CyclicModuleRecord<'static> {
             dfs_ancestor_index: _,
             requested_modules,
             loaded_modules,
-            cycle_root: _,
+            cycle_root,
             has_tla: _,
             async_evaluation_order: _,
             top_level_capability,
-            async_parent_modules: _,
+            async_parent_modules,
             pending_async_dependencies: _,
         } = self;
         evaluation_error.sweep_values(compactions);
         requested_modules.sweep_values(compactions);
         loaded_modules.sweep_values(compactions);
+        cycle_root.sweep_values(compactions);
         top_level_capability.sweep_values(compactions);
+        async_parent_modules.sweep_values(compactions);
     }
 }

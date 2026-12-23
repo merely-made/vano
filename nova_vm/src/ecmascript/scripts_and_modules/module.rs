@@ -142,7 +142,7 @@ pub(crate) fn evaluate_import_call<'gc>(
                 // 1. Let key be ! Get(entry, "0").
                 let key = entry[0].unwrap();
                 // 2. Let value be ! Get(entry, "1").
-                let value = entry[0].unwrap();
+                let value = entry[1].unwrap();
                 // 3. If key is a String, then
                 if let Ok(key) = String::try_from(key) {
                     // a. If value is not a String, then

@@ -54,11 +54,11 @@ impl<'m> AbstractModuleRecord<'m> {
     }
 
     /// Set \[\[Environment]] to env.
+    ///
+    /// > NOTE: A module whose linking failed gets a new environment when it is
+    /// > linked again.
     pub(super) fn set_environment(&mut self, env: ModuleEnvironment) {
-        assert!(
-            self.environment.replace(env.unbind()).is_none(),
-            "Attempted to set module environment twice"
-        );
+        self.environment = Some(env.unbind());
     }
 
     /// ### \[\[Namespace]]

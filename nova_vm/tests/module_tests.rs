@@ -1,0 +1,420 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Loading, linking and evaluating module graphs through a host with an
+//! in-memory module map.
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    fmt,
+};
+
+use nova_vm::{
+    ecmascript::{
+        AbstractModule, Agent, AgentOptions, ExceptionType, GcAgent, GraphLoadingStateRecord,
+        HostDefined, HostHooks, Job, ModuleRequest, Referrer, String as JsString,
+        finish_loading_imported_module, parse_module,
+    },
+    engine::{Bindable, GcScope, Global, NoGcScope},
+};
+
+#[derive(Default)]
+struct ModuleHost {
+    sources: HashMap<&'static str, &'static str>,
+    loaded: RefCell<HashMap<String, Global<AbstractModule<'static>>>>,
+    jobs: RefCell<VecDeque<Job>>,
+    requests: RefCell<Vec<String>>,
+}
+
+impl fmt::Debug for ModuleHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModuleHost").finish_non_exhaustive()
+    }
+}
+
+impl HostHooks for ModuleHost {
+    fn enqueue_generic_job(&self, job: Job) {
+        self.jobs.borrow_mut().push_back(job);
+    }
+
+    fn enqueue_promise_job(&self, job: Job) {
+        self.jobs.borrow_mut().push_back(job);
+    }
+
+    fn enqueue_timeout_job(&self, job: Job, _milliseconds: u64) {
+        self.jobs.borrow_mut().push_back(job);
+    }
+
+    fn get_supported_import_attributes(&self) -> &[&'static str] {
+        &["type"]
+    }
+
+    fn load_imported_module<'gc>(
+        &self,
+        agent: &mut Agent,
+        referrer: Referrer<'gc>,
+        module_request: ModuleRequest<'gc>,
+        _host_defined: Option<HostDefined>,
+        payload: &mut GraphLoadingStateRecord<'gc>,
+        gc: NoGcScope<'gc, '_>,
+    ) {
+        let specifier = module_request
+            .specifier(agent)
+            .to_string_lossy(agent)
+            .into_owned();
+        let attributes: String = module_request
+            .attributes(agent)
+            .iter()
+            .map(|attribute| {
+                format!(
+                    ";{}={}",
+                    attribute.key().to_string_lossy(agent),
+                    attribute.value().to_string_lossy(agent)
+                )
+            })
+            .collect();
+        self.requests
+            .borrow_mut()
+            .push(format!("{specifier}{attributes}"));
+        let known = self
+            .loaded
+            .borrow()
+            .get(&specifier)
+            .map(|module| module.get(agent, gc));
+        let result = match (known, self.sources.get(specifier.as_str())) {
+            (Some(module), _) => Ok(module),
+            (None, None) => Err(agent.throw_exception(
+                ExceptionType::Error,
+                format!("no module {specifier}"),
+                gc,
+            )),
+            (None, Some(source)) => {
+                let source = JsString::from_static_str(agent, source, gc);
+                let realm = referrer.realm(agent, gc);
+                match parse_module(agent, source, realm, None, gc) {
+                    Ok(module) => {
+                        let module: AbstractModule<'gc> = module.into();
+                        let global = Global::new(agent, module.unbind());
+                        self.loaded.borrow_mut().insert(specifier, global);
+                        Ok(module)
+                    }
+                    Err(errors) => Err(agent.throw_exception(
+                        ExceptionType::SyntaxError,
+                        errors[0].to_string(),
+                        gc,
+                    )),
+                }
+            }
+        };
+        finish_loading_imported_module(agent, referrer, module_request, payload, result, gc);
+    }
+}
+
+fn evaluate(agent: &mut Agent, source: &str, mut gc: GcScope) -> String {
+    let source = JsString::from_string(agent, source.to_owned(), gc.nogc()).unbind();
+    match agent.run_script(source, gc.reborrow()) {
+        Ok(value) => {
+            let value = value.unbind();
+            value
+                .string_repr(agent, gc)
+                .to_string_lossy(agent)
+                .into_owned()
+        }
+        Err(error) => {
+            let error = error.unbind();
+            format!(
+                "threw {}",
+                error.to_string(agent, gc).to_string_lossy(agent)
+            )
+        }
+    }
+}
+
+struct Run {
+    log: String,
+    requests: Vec<String>,
+    jobs: usize,
+}
+
+/// Runs `script` with the given modules importable and `log` writing to a
+/// list, then every job. `collect` says before which jobs the garbage collector
+/// runs. The first collection drops modules that were parsed before all others,
+/// which moves every module that is in use.
+fn run_with(
+    sources: &[(&'static str, &'static str)],
+    script: &str,
+    collect: impl Fn(usize) -> bool,
+) -> Run {
+    let host: &'static ModuleHost = Box::leak(Box::new(ModuleHost {
+        sources: sources.iter().copied().collect(),
+        ..Default::default()
+    }));
+    let mut agent = GcAgent::new(AgentOptions::default(), host);
+    let realm = agent.create_default_realm();
+    let mut jobs = 0;
+    let log = agent.run_in_realm(&realm, |agent, mut gc| {
+        for _ in 0..3 {
+            let source = JsString::from_static_str(agent, "import 'unused';", gc.nogc());
+            let realm = agent.current_realm(gc.nogc());
+            parse_module(agent, source, realm, None, gc.nogc()).expect("module should parse");
+        }
+        evaluate(
+            agent,
+            "globalThis.lines = []; globalThis.log = line => { lines.push(String(line)); };",
+            gc.reborrow(),
+        );
+        let result = evaluate(agent, script, gc.reborrow());
+        assert!(!result.starts_with("threw"), "{result}");
+        loop {
+            let Some(job) = host.jobs.borrow_mut().pop_front() else {
+                break;
+            };
+            if collect(jobs) {
+                agent.gc(gc.reborrow());
+            }
+            jobs += 1;
+            if let Err(error) = job.run(agent, gc.reborrow()) {
+                let error = error.unbind();
+                let error = error.to_string(agent, gc.reborrow()).unbind();
+                panic!("job threw {}", error.to_string_lossy(agent));
+            }
+        }
+        evaluate(agent, "lines.join(' ')", gc)
+    });
+    let requests = host.requests.borrow().clone();
+    host.loaded.borrow_mut().clear();
+    agent.remove_realm(realm);
+    Run {
+        log,
+        requests,
+        jobs,
+    }
+}
+
+/// Runs without a collection, then with one before every job, then once for
+/// each job with a collection only there. All of them must log the same.
+fn run(sources: &[(&'static str, &'static str)], script: &str) -> String {
+    let Run { log, jobs, .. } = run_with(sources, script, |_| false);
+    let collected = run_with(sources, script, |_| true).log;
+    assert_eq!(log, collected, "collections before every job");
+    for at in 0..jobs {
+        let collected = run_with(sources, script, |job| job == at).log;
+        assert_eq!(log, collected, "a collection before job {at}");
+    }
+    log
+}
+
+#[test]
+fn import_attributes_reach_the_host_with_their_values() {
+    let Run { log, requests, .. } = run_with(
+        &[
+            ("a", "export default 1;"),
+            ("b", "import 'a' with { type: 'json' }; export default 2;"),
+        ],
+        "import('a', { with: { type: 'css' } }).then(ns => log(ns.default));
+         import('b').then(ns => log(ns.default));",
+        |_| false,
+    );
+    assert_eq!(log, "1 2");
+    assert_eq!(requests, ["a;type=css", "b", "a;type=json"]);
+}
+
+#[test]
+fn unsupported_attributes_of_a_static_import_are_a_syntax_error() {
+    let Run { log, requests, .. } = run_with(
+        &[
+            ("entry", "import 'a' with { kind: 'x' }; log('ran');"),
+            ("a", "log('a');"),
+        ],
+        "import('entry').then(() => log('loaded'), error => log(error.name));",
+        |_| false,
+    );
+    assert_eq!(log, "SyntaxError");
+    assert_eq!(requests, ["entry"]);
+}
+
+#[test]
+fn a_loaded_request_is_not_asked_for_again() {
+    let Run { log, requests, .. } = run_with(
+        &[
+            ("entry", "import 'a'; import 'missing'; log('ran');"),
+            ("a", "log('a');"),
+        ],
+        "import('entry').catch(error => {
+             log(error.message);
+             return import('entry');
+         }).catch(error => log(error.message));",
+        |_| false,
+    );
+    assert_eq!(log, "no module missing no module missing");
+    assert_eq!(
+        requests,
+        ["entry", "a", "missing", "entry", "missing"],
+        "a was loaded the first time"
+    );
+}
+
+#[test]
+fn an_importer_waits_for_the_root_of_an_asynchronous_cycle() {
+    let log = run(
+        &[
+            ("entry", "import 'a'; import 'c'; log('entry');"),
+            (
+                "a",
+                "import 'b'; log('a-start'); await null; await null; log('a-end');",
+            ),
+            ("b", "import 'a'; await null; log('b');"),
+            ("c", "import 'b'; log('c');"),
+        ],
+        "import('entry').then(() => log('done'));",
+    );
+    assert_eq!(log, "b a-start a-end c entry done");
+}
+
+#[test]
+fn a_link_error_leaves_the_whole_cycle_unlinked() {
+    let log = run(
+        &[
+            ("a", "import 'b'; import { missing } from 'c'; log('a');"),
+            ("b", "import 'a'; log('b');"),
+            ("c", "log('c');"),
+        ],
+        "import('a').catch(error => {
+             log(error.name);
+             return import('b');
+         }).then(() => log('linked'), error => log(error.name));",
+    );
+    assert_eq!(log, "SyntaxError SyntaxError");
+}
+
+#[test]
+fn a_failed_graph_rejects_each_of_its_modules() {
+    let log = run(
+        &[
+            ("entry", "import 'a'; log('entry');"),
+            ("a", "import 'b'; log('a');"),
+            ("b", "import 'a'; throw new Error('b failed');"),
+        ],
+        "const report = error => log(error.message);
+         import('entry').catch(report)
+             .then(() => import('b')).catch(report)
+             .then(() => import('a')).catch(report)
+             .then(() => import('entry')).catch(report);",
+    );
+    assert_eq!(log, "b failed b failed b failed b failed");
+}
+
+#[test]
+fn a_dependency_can_settle_after_its_importer_failed() {
+    let log = run(
+        &[
+            ("entry", "import 'slow'; import 'broken'; log('entry');"),
+            (
+                "slow",
+                "log('slow-start'); await null; await null; log('slow-end');",
+            ),
+            ("broken", "throw new Error('broken');"),
+        ],
+        "import('entry').catch(error => log(error.message));
+         import('slow').then(() => log('slow-loaded'));",
+    );
+    assert_eq!(log, "slow-start broken slow-end slow-loaded");
+}
+
+#[test]
+fn an_asynchronous_failure_rejects_dependencies_before_importers() {
+    let log = run(
+        &[
+            ("b", "import 'a'; log('b');"),
+            ("a", "await null; throw new Error('a failed');"),
+        ],
+        "import('b').catch(() => log('b-rejected'));
+         import('a').catch(() => log('a-rejected'));",
+    );
+    assert_eq!(log, "a-rejected b-rejected");
+}
+
+#[test]
+fn modules_can_run_in_another_order_than_they_were_linked_in() {
+    let log = run(
+        &[
+            ("entry", "import 'broken'; import 'a'; log('entry');"),
+            ("broken", "throw new Error('broken');"),
+            (
+                "a",
+                "import { value } from 'b';
+                 try { value; } catch (error) { log(error.name); }
+                 export const read = () => value;",
+            ),
+            (
+                "b",
+                "import { read } from 'a';
+                 export const value = 'b-value';
+                 log(read());",
+            ),
+        ],
+        "import('entry').catch(error => {
+             log(error.message);
+             return import('b');
+         }).then(() => log('done'));",
+    );
+    assert_eq!(log, "broken ReferenceError b-value done");
+}
+
+#[test]
+fn import_bindings_survive_the_collection_of_other_requests() {
+    let log = run(
+        &[
+            ("x", "export default 'x';"),
+            (
+                "entry",
+                "import first from 'x';
+                 import { default as second } from 'y';
+                 export { default as third } from 'z';
+                 export * from 'star';
+                 log(first + second);
+                 await import('x');
+                 await null;",
+            ),
+            ("y", "await null; export default 'y';"),
+            ("z", "export default 'z';"),
+            ("star", "export const star = 'star';"),
+        ],
+        "import('x');
+         import('x');
+         import('x');
+         import('entry').then(ns => log([ns.third, ns.star, Object.keys(ns)]));",
+    );
+    assert_eq!(log, "xy z,star,star,third");
+}
+
+#[test]
+fn a_link_error_names_the_module_and_the_export() {
+    let modules = [
+        ("missing", "import { gone } from 'a';"),
+        ("reexport", "export { gone as here } from 'a';"),
+        ("twice", "import { same } from 'both';"),
+        ("both", "export * from 'a'; export * from 'b';"),
+        ("a", "export const same = 1;"),
+        ("b", "export const same = 2;"),
+    ];
+    for (entry, expected) in [
+        (
+            "missing",
+            "The requested module 'a' does not provide an export named 'gone'",
+        ),
+        (
+            "reexport",
+            "The requested module 'a' does not provide an export named 'gone'",
+        ),
+        (
+            "twice",
+            "The requested module 'both' has more than one export named 'same'",
+        ),
+    ] {
+        let script = format!("import('{entry}').catch(error => log(error));");
+        assert_eq!(run(&modules, &script), format!("SyntaxError: {expected}"));
+    }
+}

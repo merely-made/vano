@@ -313,13 +313,13 @@ pub(crate) fn create_import_binding(
     let can_be_direct_binding = if let Some(m_environment) = m_environment {
         // 2. Assert: When M.[[Environment]] is instantiated, it will have a
         //    direct binding for N2.
+        // NOTE: An environment left over from a failed link can lack it. The
+        // module gets a new environment later in this link.
         let m_decl_env = m_environment.get_declarative_env(envs);
         let m_decl_env = envs.get_declarative_environment_mut(m_decl_env);
-        let m_direct_binding = m_decl_env.get_binding(n2);
-        let Some(m_direct_binding) = m_direct_binding else {
-            unreachable!();
-        };
-        !m_direct_binding.mutable
+        m_decl_env
+            .get_binding(n2)
+            .is_some_and(|m_direct_binding| !m_direct_binding.mutable)
     } else {
         // We enter this path when the target module is our current module's
         // parent, ie. this is a circular import. All circular bindings are
@@ -390,6 +390,8 @@ pub(crate) fn create_indirect_import_binding(
 /// ### [9.1.1.5.5 CreateImportBinding ( envRec, N, M, N2 )](https://tc39.es/ecma262/#sec-createimportbinding)
 ///
 /// > NOTE: Performs the initializing of a previously created import binding.
+/// > If the target is not initialized yet, which happens when a cycle runs in
+/// > another order than it was linked in, the binding becomes indirect.
 pub(crate) fn initialize_import_binding(
     agent: &mut Agent,
     env_rec: ModuleEnvironment,
@@ -413,12 +415,26 @@ pub(crate) fn initialize_import_binding(
         .get_declarative_env(agent)
         .get_binding(agent, n2)
         .expect("Direct binding target did not exist")
-        .value
-        .expect("Attempted to access uninitialized binding");
-    // SAFETY: m.environment, get_declarative_env and get_binding both perform
-    // no mutation on module environments; the direct_binding_value pointer
-    // still points to valid memory and has not been trampled with.
-    unsafe { *direct_binding_value = Some(value) };
+        .value;
+    if let Some(value) = value {
+        // SAFETY: m.environment, get_declarative_env and get_binding both
+        // perform no mutation on module environments; the direct_binding_value
+        // pointer still points to valid memory and has not been trampled with.
+        unsafe { *direct_binding_value = Some(value) };
+    } else {
+        agent
+            .heap
+            .environments
+            .get_module_environment_mut(env_rec)
+            .indirect_bindings
+            .insert(
+                n.unbind(),
+                IndirectBinding {
+                    m: m.unbind(),
+                    n2: n2.unbind(),
+                },
+            );
+    }
     // 4. Return unused.
 }
 
