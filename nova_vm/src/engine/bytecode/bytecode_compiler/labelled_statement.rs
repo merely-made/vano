@@ -2,7 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use crate::engine::bytecode::bytecode_compiler::StatementResult;
+use std::ops::ControlFlow;
+
+use crate::engine::bytecode::bytecode_compiler::{StatementContinue, StatementResult};
 
 use super::{CompileContext, CompileEvaluation, CompileLabelledEvaluation};
 
@@ -36,6 +38,14 @@ impl<'a, 's, 'gc, 'scope> CompileLabelledEvaluation<'a, 's, 'gc, 'scope>
             _ => self.body.compile(ctx),
         };
         st.exit(ctx);
+        // 4. If stmtResult is a break completion and stmtResult.[[Target]] is
+        //    label, return stmtResult.[[Value]].
+        if result.is_break() && !ctx.is_unreachable() {
+            // Note: a break statement ended up here, so the statements that
+            // follow are reachable even though the body never runs to its end.
+            return ControlFlow::Continue(StatementContinue::Value);
+        }
+        // 5. Return ? stmtResult.
         result
     }
 }

@@ -57,3 +57,8 @@ fn class_private_accessor_tests() {
 fn uncallable_callee_tests() {
     run_test_file("uncallableCallee.test.js");
 }
+
+#[test]
+fn labelled_statement_tests() {
+    run_test_file("labelledStatement.test.js");
+}
