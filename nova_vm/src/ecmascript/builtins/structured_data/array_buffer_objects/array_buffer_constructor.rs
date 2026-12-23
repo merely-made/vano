@@ -106,7 +106,7 @@ impl ArrayBufferConstructor {
         // 4. Return ? AllocateArrayBuffer(NewTarget, byteLength, requestedMaxByteLength).
         allocate_array_buffer(
             agent,
-            Function::try_from(new_target).unwrap().unbind(),
+            Function::from_new_target(new_target).unbind(),
             byte_length,
             requested_max_byte_length,
             gc,

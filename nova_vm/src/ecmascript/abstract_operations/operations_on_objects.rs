@@ -559,7 +559,7 @@ fn get_method_internal<'a>(
         return Ok(None);
     }
     // 3. If IsCallable(func) is false, throw a TypeError exception.
-    let func = is_callable(func, gc);
+    let func = is_callable(agent, func, gc);
     if func.is_none() {
         return Err(agent.throw_exception_with_static_message(
             ExceptionType::TypeError,
@@ -669,15 +669,7 @@ pub(crate) fn call<'gc>(
 ) -> JsResult<'gc, Value<'gc>> {
     // 2. If IsCallable(F) is false, throw a TypeError exception.
     // 3. Return ? F.[[Call]](V, argumentsList).
-    if let Value::Proxy(proxy) = f {
-        if !proxy.is_callable(agent, gc.nogc()) {
-            return Err(throw_not_callable(agent, gc.into_nogc()).unbind());
-        }
-        let current_stack_size = agent.stack_refs.borrow().len();
-        let result = proxy.internal_call(agent, v, arguments_list.unwrap_or_default(), gc);
-        agent.stack_refs.borrow_mut().truncate(current_stack_size);
-        result
-    } else if let Some(f) = is_callable(f, gc.nogc()) {
+    if let Some(f) = is_callable(agent, f, gc.nogc()) {
         call_function(agent, f.unbind(), v, arguments_list, gc)
     } else {
         Err(throw_not_callable(agent, gc.into_nogc()).unbind())
@@ -1307,12 +1299,12 @@ pub(crate) fn invoke<'a>(
 /// object inheritance path provided by C.
 pub(crate) fn ordinary_has_instance<'a, 'b>(
     agent: &mut Agent,
-    c: impl TryInto<Function<'b>>,
+    c: impl Into<Value<'b>>,
     o: impl Into<Value<'b>>,
     mut gc: GcScope<'a, '_>,
 ) -> JsResult<'a, bool> {
     // 1. If IsCallable(C) is false, return false.
-    let Some(c) = is_callable(c, gc.nogc()) else {
+    let Some(c) = is_callable(agent, c, gc.nogc()) else {
         return Ok(false);
     };
     // 2. If C has a [[BoundTargetFunction]] internal slot, then
@@ -2888,7 +2880,7 @@ pub(crate) fn group_by_property<'gc>(
         .bind(gc.nogc());
 
     // 2. If IsCallable(callback) is false, throw a TypeError exception.
-    let Some(callback_fn) = is_callable(callback_fn, gc.nogc()) else {
+    let Some(callback_fn) = is_callable(agent, callback_fn, gc.nogc()) else {
         return Err(agent.throw_exception_with_static_message(
             ExceptionType::TypeError,
             "Callback is not callable",
@@ -3022,7 +3014,7 @@ pub(crate) fn group_by_collection<'gc>(
         .bind(gc.nogc());
 
     // 2. If IsCallable(callback) is false, throw a TypeError exception.
-    let Some(callback_fn) = is_callable(callback_fn, gc.nogc()) else {
+    let Some(callback_fn) = is_callable(agent, callback_fn, gc.nogc()) else {
         return Err(agent.throw_exception_with_static_message(
             ExceptionType::TypeError,
             "Callback is not callable",

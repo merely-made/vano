@@ -24,13 +24,13 @@ use crate::{
     ecmascript::{
         Agent, Array, ArrayIterator, AsyncGenerator, AwaitReaction, BUILTIN_STRINGS_LIST,
         BoundFunction, BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
-        BuiltinPromiseResolvingFunction, DeclarativeEnvironment, ECMAScriptFunction,
-        EmbedderObject, Environments, Error, FinalizationRegistry, FunctionEnvironment, Generator,
-        GlobalEnvironment, HeapBigInt, HeapNumber, Map, MapIterator, MappedArguments, Module,
-        ModuleEnvironment, ModuleRequest, ObjectEnvironment, ObjectShape, OrdinaryObject,
-        PrimitiveObject, PrivateEnvironment, Promise, PromiseGroup, PromiseReaction,
-        PropertyLookupCache, Proxy, Realm, Script, SourceCode, SourceTextModule, StringIterator,
-        Symbol,
+        BuiltinPromiseResolvingFunction, BuiltinProxyRevokerFunction, DeclarativeEnvironment,
+        ECMAScriptFunction, EmbedderObject, Environments, Error, FinalizationRegistry,
+        FunctionEnvironment, Generator, GlobalEnvironment, HeapBigInt, HeapNumber, Map,
+        MapIterator, MappedArguments, Module, ModuleEnvironment, ModuleRequest, ObjectEnvironment,
+        ObjectShape, OrdinaryObject, PrimitiveObject, PrivateEnvironment, Promise, PromiseGroup,
+        PromiseReaction, PropertyLookupCache, Proxy, Realm, Script, SourceCode, SourceTextModule,
+        StringIterator, Symbol,
     },
     engine::{Bindable, Executable, GcScope},
     heap::{
@@ -115,6 +115,7 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
             promises,
             promise_group_records,
             proxies,
+            proxy_revoker_functions,
             realms,
             #[cfg(feature = "regexp")]
             regexps,
@@ -697,6 +698,18 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
                 if bits.proxies.set_bit(index, &bits.bits) {
                     // Did mark.
                     proxies.get(index).mark_values(&mut queues);
+                }
+            });
+        }
+        if !queues.proxy_revoker_functions.is_empty() {
+            let mut proxy_revoker_function_marks: Box<[BuiltinProxyRevokerFunction]> =
+                queues.proxy_revoker_functions.drain(..).collect();
+            proxy_revoker_function_marks.sort();
+            proxy_revoker_function_marks.iter().for_each(|&idx| {
+                let index = idx.get_index();
+                if bits.proxy_revoker_functions.set_bit(index, &bits.bits) {
+                    // Did mark.
+                    proxy_revoker_functions.get(index).mark_values(&mut queues);
                 }
             });
         }
@@ -1302,6 +1315,7 @@ fn sweep(
         promises,
         promise_group_records,
         proxies,
+        proxy_revoker_functions,
         realms,
         #[cfg(feature = "regexp")]
         regexps,
@@ -1991,6 +2005,16 @@ fn sweep(
         if !proxies.is_empty() {
             s.spawn(|| {
                 sweep_heap_vector_values(proxies, &compactions, &bits.proxies, &bits.bits);
+            });
+        }
+        if !proxy_revoker_functions.is_empty() {
+            s.spawn(|| {
+                sweep_heap_vector_values(
+                    proxy_revoker_functions,
+                    &compactions,
+                    &bits.proxy_revoker_functions,
+                    &bits.bits,
+                );
             });
         }
         if !realms.is_empty() {

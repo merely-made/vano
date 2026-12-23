@@ -59,7 +59,7 @@ pub(crate) fn get_iterator_direct<'gc>(
     .unbind()?;
     let gc = gc.into_nogc();
 
-    let Some(next_method) = is_callable(next_method, gc) else {
+    let Some(next_method) = is_callable(agent, next_method, gc) else {
         return Ok(None);
     };
 
@@ -156,7 +156,7 @@ pub(crate) fn get_iterator_from_method<'a>(
     // SAFETY: not shared.
     let iterator = unsafe { scoped_iterator.take(agent).bind(gc) };
 
-    let next_method = is_callable(next_method, gc);
+    let next_method = is_callable(agent, next_method, gc);
 
     // 4. Let iteratorRecord be the Iterator Record { [[Iterator]]: iterator, [[NextMethod]]: nextMethod, [[Done]]: false }.
     // 5. Return iteratorRecord.

@@ -49,7 +49,7 @@ impl IteratorConstructor {
         // 2. Return ? OrdinaryCreateFromConstructor(NewTarget, "%Iterator.prototype%").
         ordinary_create_from_constructor(
             agent,
-            Function::try_from(new_target.unbind()).unwrap(),
+            Function::from_new_target(new_target.unbind()),
             ProtoIntrinsics::Iterator,
             gc,
         )

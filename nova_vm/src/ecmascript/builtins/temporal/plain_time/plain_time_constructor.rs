@@ -52,9 +52,7 @@ impl TemporalPlainTimeConstructor {
             ));
         };
 
-        let Ok(new_target) = Function::try_from(new_target) else {
-            unreachable!()
-        };
+        let new_target = Function::from_new_target(new_target);
         let new_target = new_target.scope(agent, gc.nogc());
 
         // 2. If hour is undefined, set hour to 0; else set hour to ? ToIntegerWithTruncation(hour).

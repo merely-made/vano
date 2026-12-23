@@ -45,16 +45,10 @@ impl FinalizationRegistryConstructor {
                 gc.into_nogc(),
             ));
         };
-        let Ok(new_target) = Function::try_from(new_target) else {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::TypeError,
-                "Function Proxies not yet supported",
-                gc.into_nogc(),
-            ));
-        };
+        let new_target = Function::from_new_target(new_target);
         // 2. If IsCallable(cleanupCallback) is false, throw a TypeError
         //    exception.
-        let Some(cleanup_callback) = is_callable(cleanup_callback, gc.nogc()) else {
+        let Some(cleanup_callback) = is_callable(agent, cleanup_callback, gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "cleanupCallback is not a function",
@@ -98,7 +92,10 @@ impl FinalizationRegistryConstructor {
             Function::BuiltinPromiseFinallyFunction(_) => {
                 unreachable!("builtin promise finally function constructing FinalizationRegistry")
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(_) => {
+                unreachable!("builtin proxy revoker function constructing FinalizationRegistry")
+            }
+            Function::Proxy(_) => unreachable!("Proxy constructing FinalizationRegistry"),
         };
         // 6. Set finalizationRegistry.[[CleanupCallback]] to
         //    HostMakeJobCallback(cleanupCallback).

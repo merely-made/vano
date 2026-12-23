@@ -857,7 +857,7 @@ pub(super) fn execute_typeof<'gc>(
     } else {
         vm.result.unwrap().bind(gc.nogc())
     };
-    vm.result = Some(typeof_operator(agent, val, gc.nogc()).into());
+    vm.result = Some(typeof_operator(agent, val).into());
     Ok(())
 }
 
@@ -1642,8 +1642,7 @@ pub(super) fn execute_evaluate_call<'gc>(
     let func = vm.stack.pop().unwrap().unbind();
     let this_value = this_value.unbind();
     if let Some(reference) = &reference
-        && !matches!(func, Value::Proxy(_))
-        && is_callable(func, gc.nogc()).is_none()
+        && is_callable(agent, func, gc.nogc()).is_none()
     {
         return Err(throw_callee_not_callable(agent, reference, gc.into_nogc()));
     }
@@ -1726,9 +1725,7 @@ pub(super) fn execute_evaluate_super<'gc>(
         let new_target = this_env.get_new_target(agent);
         let function_object = this_env.get_function_object(agent);
         (
-            Function::try_from(new_target.unwrap())
-                .unwrap()
-                .bind(gc.nogc()),
+            Function::from_new_target(new_target.unwrap()).bind(gc.nogc()),
             unwrap_try(function_object.try_get_prototype_of(agent, gc.nogc())),
         )
     };
@@ -2226,12 +2223,7 @@ pub(super) fn execute_is_loosely_equal<'gc>(
 #[inline(always)]
 pub(super) fn execute_is_constructor(agent: &Agent, vm: &mut Vm) {
     let val = vm.result.take().unwrap();
-    let result = if let Ok(val) = Function::try_from(val) {
-        val.is_constructor(agent)
-    } else {
-        false
-    };
-    vm.result = Some(result.into());
+    vm.result = Some(is_constructor(agent, val).is_some().into());
 }
 
 #[inline(always)]

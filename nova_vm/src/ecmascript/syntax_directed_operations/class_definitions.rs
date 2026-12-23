@@ -31,7 +31,7 @@ pub(crate) fn base_class_default_constructor<'a>(
     // 2. Let result be ? OrdinaryCreateFromConstructor(NewTarget, "%Object.prototype%").
     let result = ordinary_create_from_constructor(
         agent,
-        Function::try_from(new_target.unbind()).unwrap(),
+        Function::from_new_target(new_target.unbind()),
         ProtoIntrinsics::Object,
         gc.reborrow(),
     )
@@ -81,7 +81,7 @@ pub(crate) fn derived_class_default_constructor<'a>(
         agent,
         func.unbind(),
         Some(args),
-        Some(Function::try_from(new_target.unbind()).unwrap()),
+        Some(Function::from_new_target(new_target.unbind())),
         gc.reborrow(),
     )
     .unbind()?

@@ -172,7 +172,7 @@ pub(crate) fn ordinary_to_primitive<'gc>(
             .unbind()?
             .bind(gc.nogc());
         // b. If IsCallable(method) is true, then
-        if let Some(method) = is_callable(method, gc.nogc()) {
+        if let Some(method) = is_callable(agent, method, gc.nogc()) {
             // i. Let result be ? Call(method, O).
             let result: Value = call_function(
                 agent,

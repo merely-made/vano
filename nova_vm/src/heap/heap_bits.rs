@@ -37,13 +37,13 @@ use crate::{
     ecmascript::{
         Array, ArrayIterator, AsyncGenerator, AwaitReaction, BoundFunction,
         BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
-        BuiltinPromiseResolvingFunction, DeclarativeEnvironment, ECMAScriptFunction,
-        EmbedderObject, Error, FinalizationRegistry, FunctionEnvironment, Generator,
-        GlobalEnvironment, HeapBigInt, HeapNumber, HeapString, Map, MapIterator, MappedArguments,
-        Module, ModuleEnvironment, ModuleRequest, ObjectEnvironment, ObjectShape, OrdinaryObject,
-        PrimitiveObject, PrivateEnvironment, Promise, PromiseGroup, PromiseReaction,
-        PropertyLookupCache, Proxy, Realm, Script, SourceCode, SourceTextModule, StringIterator,
-        Symbol, Value, WeakKey,
+        BuiltinPromiseResolvingFunction, BuiltinProxyRevokerFunction, DeclarativeEnvironment,
+        ECMAScriptFunction, EmbedderObject, Error, FinalizationRegistry, FunctionEnvironment,
+        Generator, GlobalEnvironment, HeapBigInt, HeapNumber, HeapString, Map, MapIterator,
+        MappedArguments, Module, ModuleEnvironment, ModuleRequest, ObjectEnvironment, ObjectShape,
+        OrdinaryObject, PrimitiveObject, PrivateEnvironment, Promise, PromiseGroup,
+        PromiseReaction, PropertyLookupCache, Proxy, Realm, Script, SourceCode, SourceTextModule,
+        StringIterator, Symbol, Value, WeakKey,
     },
     engine::Executable,
     heap::{
@@ -451,6 +451,7 @@ pub(crate) struct HeapBits {
     pub(super) promises: BitRange,
     pub(super) promise_group_records: BitRange,
     pub(super) proxies: BitRange,
+    pub(super) proxy_revoker_functions: BitRange,
     pub(super) realms: BitRange,
     #[cfg(feature = "regexp")]
     pub(super) regexps: BitRange,
@@ -556,6 +557,7 @@ pub(crate) struct WorkQueues<'a> {
     pub(crate) promise_finally_functions: Vec<BuiltinPromiseFinallyFunction<'static>>,
     pub(crate) promise_group_records: Vec<PromiseGroup<'static>>,
     pub(crate) proxies: Vec<Proxy<'static>>,
+    pub(crate) proxy_revoker_functions: Vec<BuiltinProxyRevokerFunction<'static>>,
     pub(crate) realms: Vec<Realm<'static>>,
     #[cfg(feature = "regexp")]
     pub(crate) regexps: Vec<RegExp<'static>>,
@@ -712,6 +714,8 @@ impl HeapBits {
         let promise_group_records =
             BitRange::from_bit_count_and_len(&mut bit_count, heap.promise_group_records.len());
         let proxies = BitRange::from_bit_count_and_len(&mut bit_count, heap.proxies.len());
+        let proxy_revoker_functions =
+            BitRange::from_bit_count_and_len(&mut bit_count, heap.proxy_revoker_functions.len());
         let realms = BitRange::from_bit_count_and_len(&mut bit_count, heap.realms.len());
         #[cfg(feature = "regexp")]
         let regexps = BitRange::from_bit_count_and_len(&mut bit_count, heap.regexps.len());
@@ -826,6 +830,7 @@ impl HeapBits {
             promises,
             promise_group_records,
             proxies,
+            proxy_revoker_functions,
             realms,
             #[cfg(feature = "regexp")]
             regexps,
@@ -877,9 +882,9 @@ impl HeapBits {
             WeakKey::BuiltinPromiseFinallyFunction(d) => self
                 .promise_finally_functions
                 .get_bit(d.get_index(), &self.bits),
-            WeakKey::BuiltinProxyRevokerFunction => {
-                unreachable!()
-            }
+            WeakKey::BuiltinProxyRevokerFunction(d) => self
+                .proxy_revoker_functions
+                .get_bit(d.get_index(), &self.bits),
             WeakKey::PrimitiveObject(d) => {
                 self.primitive_objects.get_bit(d.get_index(), &self.bits)
             }
@@ -1091,6 +1096,7 @@ impl<'a> WorkQueues<'a> {
             promises: Vec::with_capacity(heap.promises.len() / 4),
             promise_group_records: Vec::with_capacity(heap.promise_group_records.len() / 4),
             proxies: Vec::with_capacity(heap.proxies.len() / 4),
+            proxy_revoker_functions: Vec::with_capacity(heap.proxy_revoker_functions.len() / 4),
             realms: Vec::with_capacity(heap.realms.len() / 4),
             #[cfg(feature = "regexp")]
             regexps: Vec::with_capacity(heap.regexps.len() / 4),
@@ -1211,6 +1217,7 @@ impl<'a> WorkQueues<'a> {
             promise_finally_functions,
             promise_group_records,
             proxies,
+            proxy_revoker_functions,
             realms,
             #[cfg(feature = "regexp")]
             regexps,
@@ -1339,6 +1346,7 @@ impl<'a> WorkQueues<'a> {
             && promise_group_records.is_empty()
             && promises.is_empty()
             && proxies.is_empty()
+            && proxy_revoker_functions.is_empty()
             && realms.is_empty()
             && regexps.is_empty()
             && regexp_string_iterators.is_empty()
@@ -1706,6 +1714,7 @@ pub(crate) struct CompactionLists {
     pub(crate) promises: CompactionList,
     pub(crate) promise_group_records: CompactionList,
     pub(crate) proxies: CompactionList,
+    pub(crate) proxy_revoker_functions: CompactionList,
     pub(crate) realms: CompactionList,
     #[cfg(feature = "regexp")]
     pub(crate) regexps: CompactionList,
@@ -1852,6 +1861,10 @@ impl CompactionLists {
                 &bits.bits,
             ),
             promises: CompactionList::from_mark_bits(&bits.promises, &bits.bits),
+            proxy_revoker_functions: CompactionList::from_mark_bits(
+                &bits.proxy_revoker_functions,
+                &bits.bits,
+            ),
             promise_group_records: CompactionList::from_mark_bits(
                 &bits.promise_group_records,
                 &bits.bits,

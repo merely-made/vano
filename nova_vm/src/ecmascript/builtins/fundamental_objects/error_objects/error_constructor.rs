@@ -68,7 +68,7 @@ impl ErrorConstructor {
         //    object; else let newTarget be NewTarget.
         let new_target = new_target.map_or_else(
             || agent.running_execution_context().function.unwrap(),
-            |new_target| Function::try_from(new_target).unwrap(),
+            Function::from_new_target,
         );
         // 2. Let O be ? OrdinaryCreateFromConstructor(newTarget, "%NativeError.prototype%", « [[ErrorData]] »).
         let o = agent

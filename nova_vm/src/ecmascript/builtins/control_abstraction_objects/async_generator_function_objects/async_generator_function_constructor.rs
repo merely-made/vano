@@ -40,7 +40,7 @@ impl AsyncGeneratorFunctionConstructor {
             (others, *last)
         };
         let constructor = if let Some(new_target) = new_target {
-            Function::try_from(new_target).unwrap()
+            Function::from_new_target(new_target)
         } else {
             agent.running_execution_context().function.unwrap()
         };

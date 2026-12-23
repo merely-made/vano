@@ -126,7 +126,7 @@ impl JSONObject {
 
         // 11. If IsCallable(reviver) is true, then
         let reviver = reviver.get(agent).bind(gc.nogc());
-        if let Some(reviver) = is_callable(reviver, gc.nogc()) {
+        if let Some(reviver) = is_callable(agent, reviver, gc.nogc()) {
             let reviver = reviver.bind(gc.nogc());
             // a. Let root be OrdinaryObjectCreate(%Object.prototype%).
             let Object::Object(root) = ordinary_object_create_with_intrinsics(
@@ -245,7 +245,7 @@ impl JSONObject {
 
         // 4. Let ReplacerFunction be undefined.
         // a. If IsCallable(replacer) is true, then
-        let replacer_function = if let Some(replacer) = is_callable(replacer, gc.nogc()) {
+        let replacer_function = if let Some(replacer) = is_callable(agent, replacer, gc.nogc()) {
             // i. Set ReplacerFunction to replacer.
             Some(replacer.scope(agent, gc.nogc()))
         } else if let Ok(replacer) = Object::try_from(replacer) {
@@ -687,7 +687,7 @@ fn get_serializable_json_property_value<'a>(
         .unbind()?
         .bind(gc.nogc());
         // b. If IsCallable(toJSON) is true, then
-        if let Some(to_json) = is_callable(to_json, gc.nogc()) {
+        if let Some(to_json) = is_callable(agent, to_json, gc.nogc()) {
             // i. Set value to ? Call(toJSON, value, « key »).
             let key = key
                 .get_key(agent, gc.nogc())
@@ -771,7 +771,7 @@ fn get_serializable_json_property_value<'a>(
         ))
     } else if value.is_undefined() || value.is_symbol() {
         Ok(None)
-    } else if is_callable(value, gc.nogc()).is_some() {
+    } else if is_callable(agent, value, gc.nogc()).is_some() {
         // 11. If value is an Object and IsCallable(value) is false, then
         Ok(None)
     } else {
@@ -826,7 +826,7 @@ fn serialize_json_property_value<'a, 'b>(
             // Note: All non-Object and callable values should've returned
             // None from get_serializable_json_property_value.
             let value = Object::try_from(value).unwrap();
-            debug_assert!(is_callable(value, gc.nogc()).is_none());
+            debug_assert!(is_callable(agent, value, gc.nogc()).is_none());
             // a. Let isArray be ? IsArray(value).
             // b. If isArray is true, return ? SerializeJSONArray(state, value).
             if is_array(agent, value, gc.nogc()).unbind()? {

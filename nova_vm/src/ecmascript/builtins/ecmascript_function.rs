@@ -991,7 +991,8 @@ pub(crate) fn make_constructor<'a>(
         Function::BuiltinConstructorFunction(_)
         | Function::BuiltinPromiseResolvingFunction(_)
         | Function::BuiltinPromiseFinallyFunction(_)
-        | Function::BuiltinProxyRevokerFunction => unreachable!(),
+        | Function::BuiltinProxyRevokerFunction(_)
+        | Function::Proxy(_) => unreachable!(),
     }
     // 5. If prototype is not present, then
     let prototype = prototype.unwrap_or_else(|| {
@@ -1206,7 +1207,8 @@ pub(crate) fn set_function_name<'a>(
         Function::BuiltinConstructorFunction(_)
         | Function::BuiltinPromiseResolvingFunction(_)
         | Function::BuiltinPromiseFinallyFunction(_)
-        | Function::BuiltinProxyRevokerFunction => unreachable!(),
+        | Function::BuiltinProxyRevokerFunction(_)
+        | Function::Proxy(_) => unreachable!(),
     }
 }
 

@@ -108,7 +108,7 @@ impl TypedArrayIntrinsicObject {
         } else {
             // 3. Else,
             //  a. If IsCallable(mapper) is false, throw a TypeError exception.
-            let Some(mapper) = is_callable(mapper, gc.nogc()) else {
+            let Some(mapper) = is_callable(agent, mapper, gc.nogc()) else {
                 return Err(agent.throw_exception_with_static_message(
                     ExceptionType::TypeError,
                     "The map function of Array.from is not callable",
@@ -892,7 +892,7 @@ impl TypedArrayPrototype {
         // 3. Let len be TypedArrayLength(taRecord).
         let len = ta_record.typed_array_length(agent);
         // 4. If IsCallable(callback) is false, throw a TypeError exception.
-        let Some(callback) = is_callable(callback, nogc) else {
+        let Some(callback) = is_callable(agent, callback, nogc) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback is not callable",
@@ -1123,7 +1123,7 @@ impl TypedArrayPrototype {
             .bind(gc.nogc());
         let o = ta_record.object;
         // 4. If IsCallable(callback) is false, throw a TypeError exception.
-        let Some(callback) = is_callable(callback, gc.nogc()) else {
+        let Some(callback) = is_callable(agent, callback, gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback is not callable",
@@ -1275,7 +1275,7 @@ impl TypedArrayPrototype {
         let mut o = ta_record.object;
         let scoped_o = o.scope(agent, nogc);
         // 4. If IsCallable(callback) is false, throw a TypeError exception.
-        let Some(callback) = is_callable(callback, nogc) else {
+        let Some(callback) = is_callable(agent, callback, nogc) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback is not callable",
@@ -1743,7 +1743,7 @@ impl TypedArrayPrototype {
         let len = ta_record.typed_array_length(agent);
 
         // 4. If IsCallable(callback) is false, throw a TypeError exception.
-        let Some(callback_fn) = is_callable(callback_fn, gc.nogc()) else {
+        let Some(callback_fn) = is_callable(agent, callback_fn, gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback is not callable",
@@ -1784,7 +1784,7 @@ impl TypedArrayPrototype {
         let o = ta_record.object;
 
         // 4. If IsCallable(callback) is false, throw a TypeError exception.
-        let Some(callback) = is_callable(callback, gc.nogc()) else {
+        let Some(callback) = is_callable(agent, callback, gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback is not callable",
@@ -1883,7 +1883,7 @@ impl TypedArrayPrototype {
         let len = ta_record.typed_array_length(agent);
 
         // 4. If IsCallable(callback) is false, throw a TypeError exception.
-        let Some(callback) = is_callable(callback, gc.nogc()) else {
+        let Some(callback) = is_callable(agent, callback, gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback is not callable",
@@ -2388,7 +2388,7 @@ impl TypedArrayPrototype {
 
         let mut o = ta_record.object;
         // 4. If IsCallable(callback) is false, throw a TypeError exception.
-        let Some(callback) = is_callable(callback, nogc) else {
+        let Some(callback) = is_callable(agent, callback, nogc) else {
             return Err(throw_not_callable(agent, gc.into_nogc()));
         };
         let callback = callback.scope(agent, nogc);
@@ -2455,7 +2455,7 @@ impl TypedArrayPrototype {
         // 1. If comparator is not undefined and IsCallable(comparator) is false, throw a TypeError exception.
         let comparator = if comparator.is_undefined() {
             None
-        } else if let Some(comparator) = is_callable(comparator, nogc) {
+        } else if let Some(comparator) = is_callable(agent, comparator, nogc) {
             Some(comparator.scope(agent, nogc))
         } else {
             return Err(agent.throw_exception_with_static_message(
@@ -2781,7 +2781,7 @@ impl TypedArrayPrototype {
         // 1. If comparator is not undefined and IsCallable(comparator) is false, throw a TypeError exception.
         let comparator = if comparator.is_undefined() {
             None
-        } else if let Some(comparator) = is_callable(comparator, gc.nogc()) {
+        } else if let Some(comparator) = is_callable(agent, comparator, gc.nogc()) {
             Some(comparator.scope(agent, gc.nogc()))
         } else {
             return Err(agent.throw_exception_with_static_message(

@@ -45,9 +45,7 @@ impl DataViewConstructor {
                 gc.into_nogc(),
             ));
         };
-        let new_target = Function::try_from(new_target)
-            .unwrap()
-            .scope(agent, gc.nogc());
+        let new_target = Function::from_new_target(new_target).scope(agent, gc.nogc());
 
         let buffer = arguments.get(0).bind(gc.nogc());
         let byte_offset = arguments.get(1).bind(gc.nogc());

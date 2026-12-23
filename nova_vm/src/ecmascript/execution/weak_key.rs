@@ -65,9 +65,10 @@ use crate::{
         ASYNC_GENERATOR_DISCRIMINANT, Array, ArrayIterator, AsyncGenerator,
         BOUND_FUNCTION_DISCRIMINANT, BUILTIN_CONSTRUCTOR_FUNCTION_DISCRIMINANT,
         BUILTIN_FUNCTION_DISCRIMINANT, BUILTIN_PROMISE_FINALLY_FUNCTION_DISCRIMINANT,
-        BUILTIN_PROMISE_RESOLVING_FUNCTION_DISCRIMINANT, BUILTIN_PROXY_REVOKER_FUNCTION,
-        BoundFunction, BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
-        BuiltinPromiseResolvingFunction, ECMASCRIPT_FUNCTION_DISCRIMINANT, ECMAScriptFunction,
+        BUILTIN_PROMISE_RESOLVING_FUNCTION_DISCRIMINANT,
+        BUILTIN_PROXY_REVOKER_FUNCTION_DISCRIMINANT, BoundFunction, BuiltinConstructorFunction,
+        BuiltinFunction, BuiltinPromiseFinallyFunction, BuiltinPromiseResolvingFunction,
+        BuiltinProxyRevokerFunction, ECMASCRIPT_FUNCTION_DISCRIMINANT, ECMAScriptFunction,
         EMBEDDER_OBJECT_DISCRIMINANT, ERROR_DISCRIMINANT, EmbedderObject, Error,
         FINALIZATION_REGISTRY_DISCRIMINANT, FinalizationRegistry, GENERATOR_DISCRIMINANT,
         Generator, MAP_DISCRIMINANT, MAP_ITERATOR_DISCRIMINANT, MODULE_DISCRIMINANT, Map,
@@ -97,7 +98,8 @@ pub(crate) enum WeakKey<'a> {
         BUILTIN_PROMISE_RESOLVING_FUNCTION_DISCRIMINANT,
     BuiltinPromiseFinallyFunction(BuiltinPromiseFinallyFunction<'a>) =
         BUILTIN_PROMISE_FINALLY_FUNCTION_DISCRIMINANT,
-    BuiltinProxyRevokerFunction = BUILTIN_PROXY_REVOKER_FUNCTION,
+    BuiltinProxyRevokerFunction(BuiltinProxyRevokerFunction<'a>) =
+        BUILTIN_PROXY_REVOKER_FUNCTION_DISCRIMINANT,
     PrimitiveObject(PrimitiveObject<'a>) = PRIMITIVE_OBJECT_DISCRIMINANT,
     Arguments(UnmappedArguments<'a>) = ARGUMENTS_DISCRIMINANT,
     MappedArguments(MappedArguments<'a>) = MAPPED_ARGUMENTS_DISCRIMINANT,
@@ -217,7 +219,7 @@ impl<'a> From<WeakKey<'a>> for Value<'a> {
             WeakKey::BuiltinConstructorFunction(d) => Self::BuiltinConstructorFunction(d),
             WeakKey::BuiltinPromiseResolvingFunction(d) => Self::BuiltinPromiseResolvingFunction(d),
             WeakKey::BuiltinPromiseFinallyFunction(d) => Self::BuiltinPromiseFinallyFunction(d),
-            WeakKey::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
+            WeakKey::BuiltinProxyRevokerFunction(d) => Self::BuiltinProxyRevokerFunction(d),
             WeakKey::PrimitiveObject(d) => Self::PrimitiveObject(d),
             WeakKey::Arguments(d) => Self::Arguments(d),
             WeakKey::MappedArguments(d) => Self::MappedArguments(d),
@@ -330,7 +332,7 @@ impl<'a> From<Object<'a>> for WeakKey<'a> {
             Object::BuiltinConstructorFunction(d) => Self::BuiltinConstructorFunction(d),
             Object::BuiltinPromiseResolvingFunction(d) => Self::BuiltinPromiseResolvingFunction(d),
             Object::BuiltinPromiseFinallyFunction(d) => Self::BuiltinPromiseFinallyFunction(d),
-            Object::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
+            Object::BuiltinProxyRevokerFunction(d) => Self::BuiltinProxyRevokerFunction(d),
             Object::PrimitiveObject(d) => Self::PrimitiveObject(d),
             Object::Arguments(d) => Self::Arguments(d),
             Object::MappedArguments(d) => Self::MappedArguments(d),
@@ -447,7 +449,7 @@ impl<'a> TryFrom<WeakKey<'a>> for Object<'a> {
                 Ok(Self::BuiltinPromiseResolvingFunction(d))
             }
             WeakKey::BuiltinPromiseFinallyFunction(d) => Ok(Self::BuiltinPromiseFinallyFunction(d)),
-            WeakKey::BuiltinProxyRevokerFunction => Ok(Self::BuiltinProxyRevokerFunction),
+            WeakKey::BuiltinProxyRevokerFunction(d) => Ok(Self::BuiltinProxyRevokerFunction(d)),
             WeakKey::PrimitiveObject(d) => Ok(Self::PrimitiveObject(d)),
             WeakKey::Arguments(d) => Ok(Self::Arguments(d)),
             WeakKey::MappedArguments(d) => Ok(Self::MappedArguments(d)),
@@ -611,7 +613,7 @@ impl HeapMarkAndSweep for WeakKey<'static> {
             Self::BuiltinConstructorFunction(d) => d.mark_values(queues),
             Self::BuiltinPromiseResolvingFunction(d) => d.mark_values(queues),
             Self::BuiltinPromiseFinallyFunction(d) => d.mark_values(queues),
-            Self::BuiltinProxyRevokerFunction => {}
+            Self::BuiltinProxyRevokerFunction(d) => d.mark_values(queues),
             Self::PrimitiveObject(d) => d.mark_values(queues),
             Self::Arguments(d) => d.mark_values(queues),
             Self::MappedArguments(d) => d.mark_values(queues),
@@ -722,7 +724,7 @@ impl HeapMarkAndSweep for WeakKey<'static> {
             Self::BuiltinConstructorFunction(d) => d.sweep_values(compactions),
             Self::BuiltinPromiseResolvingFunction(d) => d.sweep_values(compactions),
             Self::BuiltinPromiseFinallyFunction(d) => d.sweep_values(compactions),
-            Self::BuiltinProxyRevokerFunction => {}
+            Self::BuiltinProxyRevokerFunction(d) => d.sweep_values(compactions),
             Self::PrimitiveObject(d) => d.sweep_values(compactions),
             Self::Arguments(d) => d.sweep_values(compactions),
             Self::MappedArguments(d) => d.sweep_values(compactions),
@@ -847,7 +849,9 @@ impl HeapSweepWeakReference for WeakKey<'static> {
             Self::BuiltinPromiseFinallyFunction(data) => data
                 .sweep_weak_reference(compactions)
                 .map(Self::BuiltinPromiseFinallyFunction),
-            Self::BuiltinProxyRevokerFunction => Some(Self::BuiltinProxyRevokerFunction),
+            Self::BuiltinProxyRevokerFunction(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::BuiltinProxyRevokerFunction),
             Self::PrimitiveObject(data) => data
                 .sweep_weak_reference(compactions)
                 .map(Self::PrimitiveObject),

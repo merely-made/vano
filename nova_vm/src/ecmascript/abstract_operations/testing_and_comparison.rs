@@ -80,27 +80,19 @@ pub(crate) fn is_array<'a, 'gc>(
 /// callable function with a [[Call]] internal method.
 ///
 /// > #### Note
-/// > This variant narrows the argument to a `Function`. Use `is_callable_value`
-/// > where the caller can accept proxy objects as well.
+/// > Nova breaks with the specification to narrow the types automatically, and
+/// > returns an `Option<Function>`.
 pub(crate) fn is_callable<'a, 'b>(
-    argument: impl TryInto<Function<'b>>,
-    _: NoGcScope<'a, '_>,
+    agent: &Agent,
+    argument: impl Into<Value<'b>>,
+    gc: NoGcScope<'a, '_>,
 ) -> Option<Function<'a>> {
     // 1. If argument is not an Object, return false.
     // 2. If argument has a [[Call]] internal method, return true.
     // 3. Return false.
-    if let Ok(f) = argument.try_into() {
-        Some(f.unbind())
-    } else {
-        None
-    }
-}
-
-/// Tests for a [[Call]] internal method, including on proxy objects.
-pub(crate) fn is_callable_value(agent: &Agent, argument: Value, gc: NoGcScope) -> bool {
-    match argument {
-        Value::Proxy(proxy) => proxy.is_callable(agent, gc),
-        _ => is_callable(argument, gc).is_some(),
+    match argument.into().bind(gc) {
+        Value::Proxy(proxy) => proxy.is_callable(agent).then_some(Function::Proxy(proxy)),
+        argument => Function::try_from(argument).ok(),
     }
 }
 
@@ -112,17 +104,15 @@ pub(crate) fn is_callable_value(agent: &Agent, argument: Value, gc: NoGcScope) -
 ///
 /// > #### Note
 /// > Nova breaks with the specification to narrow the types automatically, and
-/// > returns an `Option<Function>`. Eventually this should become
-/// > `Option<Callable>` or `Option<Constructable>` once callable proxies are
-/// > supported.
+/// > returns an `Option<Function>`.
 pub(crate) fn is_constructor<'a>(
-    agent: &mut Agent,
-    constructor: impl TryInto<Function<'a>>,
+    agent: &Agent,
+    constructor: impl Into<Value<'a>>,
 ) -> Option<Function<'a>> {
     // 1. If argument is not an Object, return false.
-    // TODO: Proxy
-    let Ok(constructor) = constructor.try_into() else {
-        return None;
+    let constructor = match constructor.into() {
+        Value::Proxy(proxy) => Function::Proxy(proxy),
+        constructor => Function::try_from(constructor).ok()?,
     };
     // 2. If argument has a [[Construct]] internal method, return true.
     if constructor.is_constructor(agent) {

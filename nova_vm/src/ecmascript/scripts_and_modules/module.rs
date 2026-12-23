@@ -228,7 +228,7 @@ fn reject_import_not_object_or_undefined<'gc>(
     // i. Perform ! Call(promiseCapability.[[Reject]], undefined, « a newly created TypeError object »).
     let message = format!(
         "import: expected object or undefined, got {}",
-        typeof_operator(agent, value, gc).to_string_lossy_(agent)
+        typeof_operator(agent, value).to_string_lossy_(agent)
     );
     let error = agent.throw_exception(ExceptionType::TypeError, message, gc);
     promise_capability.reject(agent, error.value(), gc);

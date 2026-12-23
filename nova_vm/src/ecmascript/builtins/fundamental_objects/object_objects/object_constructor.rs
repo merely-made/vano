@@ -6,12 +6,12 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin,
         BuiltinIntrinsicConstructor, EnumerateKeysAndValues, EnumerateValues, ExceptionType,
-        Frozen, InternalMethods, InternalSlots, IteratorRecord, JsResult, Object, OrdinaryObject,
-        PropertyDescriptor, PropertyKey, ProtoIntrinsics, Realm, Sealed, String, TryResult, Value,
-        builders::BuiltinFunctionBuilder, create_array_from_list, define_property_or_throw,
-        enumerable_own_keys, enumerable_own_properties, get, get_iterator, get_method,
-        group_by_property, has_own_property, if_abrupt_close_iterator, iterator_close_with_error,
-        iterator_step_value, ordinary_create_from_constructor,
+        Frozen, Function, InternalMethods, InternalSlots, IteratorRecord, JsResult, Object,
+        OrdinaryObject, PropertyDescriptor, PropertyKey, ProtoIntrinsics, Realm, Sealed, String,
+        TryResult, Value, builders::BuiltinFunctionBuilder, create_array_from_list,
+        define_property_or_throw, enumerable_own_keys, enumerable_own_properties, get,
+        get_iterator, get_method, group_by_property, has_own_property, if_abrupt_close_iterator,
+        iterator_close_with_error, iterator_step_value, ordinary_create_from_constructor,
         ordinary_object_create_with_intrinsics, require_object_coercible, same_value, set,
         set_integrity_level, test_integrity_level, throw_not_callable, to_object, to_property_key,
         to_property_key_simple, try_create_data_property, try_result_into_js, unwrap_try,
@@ -267,9 +267,7 @@ impl ObjectConstructor {
             Ok(ordinary_create_from_constructor(
                 agent,
                 // SAFETY: 'new_target' is checked to be is_some() above
-                unsafe { new_target.unwrap_unchecked().unbind() }
-                    .try_into()
-                    .unwrap(),
+                Function::from_new_target(unsafe { new_target.unwrap_unchecked().unbind() }),
                 ProtoIntrinsics::Object,
                 gc,
             )?

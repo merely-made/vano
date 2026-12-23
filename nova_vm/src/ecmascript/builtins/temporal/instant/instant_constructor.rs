@@ -74,9 +74,7 @@ impl TemporalInstantConstructor {
                 gc.into_nogc(),
             ));
         };
-        let Ok(mut new_target) = Function::try_from(new_target) else {
-            unreachable!()
-        };
+        let mut new_target = Function::from_new_target(new_target);
         // 2. Let epochNanoseconds be ? ToBigInt(epochNanoseconds).
         let epoch_nanoseconds = if let Ok(epoch_nanoseconds) = BigInt::try_from(epoch_nanoseconds) {
             epoch_nanoseconds

@@ -9,9 +9,9 @@ use std::ops::ControlFlow;
 use crate::ecmascript::InternalSlots;
 use crate::{
     ecmascript::{
-        Agent, BUILTIN_STRING_MEMORY, ExceptionType, Function, JsResult, Object, Promise,
-        PromiseHeapData, PromiseRejectionTrackerOperation, PromiseState, TryError, TryGetResult,
-        TryResult, Value, get, try_get,
+        Agent, BUILTIN_STRING_MEMORY, ExceptionType, JsResult, Object, Promise, PromiseHeapData,
+        PromiseRejectionTrackerOperation, PromiseState, TryError, TryGetResult, TryResult, Value,
+        get, is_callable, try_get,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, bindable_handle},
     heap::{
@@ -230,8 +230,7 @@ impl<'a> PromiseCapability<'a> {
 
         let resolution = scoped_resolution.get(agent).bind(gc.nogc());
         // 12. If IsCallable(thenAction) is false, then
-        // TODO: Callable proxies
-        let Ok(then_action) = Function::try_from(then_action) else {
+        let Some(then_action) = is_callable(agent, then_action, gc.nogc()) else {
             // a. Perform FulfillPromise(promise, resolution).
             PromiseCapability {
                 promise: promise.get(agent),
@@ -333,8 +332,7 @@ impl<'a> PromiseCapability<'a> {
         self.promise.set_already_resolved(agent);
 
         // 12. If IsCallable(thenAction) is false, then
-        // TODO: Callable proxies
-        let Ok(then_action) = Function::try_from(then_action) else {
+        let Some(then_action) = is_callable(agent, then_action, gc) else {
             // a. Perform FulfillPromise(promise, resolution).
             self.internal_fulfill(agent, resolution.into(), gc);
             // b. Return undefined.

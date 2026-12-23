@@ -1251,7 +1251,7 @@ fn number_binary_operator<'a>(
 
 /// ### [13.5.3 The typeof operator](https://tc39.es/ecma262/#sec-typeof-operator)
 #[inline]
-pub(crate) fn typeof_operator(agent: &Agent, val: Value, gc: NoGcScope) -> String<'static> {
+pub(crate) fn typeof_operator(agent: &Agent, val: Value) -> String<'static> {
     match val {
         // 4. If val is undefined, return "undefined".
         Value::Undefined => BUILTIN_STRING_MEMORY.undefined,
@@ -1344,11 +1344,11 @@ pub(crate) fn typeof_operator(agent: &Agent, val: Value, gc: NoGcScope) -> Strin
         Value::BuiltinConstructorFunction(_) |
         Value::BuiltinPromiseResolvingFunction(_) |
         Value::BuiltinPromiseFinallyFunction(_) |
-        Value::BuiltinProxyRevokerFunction => BUILTIN_STRING_MEMORY.function,
+        Value::BuiltinProxyRevokerFunction(_) => BUILTIN_STRING_MEMORY.function,
         Value::Proxy(proxy) => {
             if proxy.has_is_html_dda(agent) {
                 BUILTIN_STRING_MEMORY.undefined
-            } else if proxy.is_callable(agent, gc) {
+            } else if proxy.is_callable(agent) {
                 BUILTIN_STRING_MEMORY.function
             } else {
                 BUILTIN_STRING_MEMORY.object
@@ -1431,7 +1431,7 @@ pub(crate) fn instanceof_operator<'a, 'b>(
         Ok(to_boolean(agent, result))
     } else {
         // 4. If IsCallable(target) is false, throw a TypeError exception.
-        let Some(target) = is_callable(target, gc.nogc()) else {
+        let Some(target) = is_callable(agent, target, gc.nogc()) else {
             let error_message = format!(
                 "Invalid instanceof target {} is not a function.",
                 Value::from(target)
@@ -1622,7 +1622,7 @@ fn throw_error_in_target_not_object<'a>(
 ) -> JsError<'a> {
     let error_message = format!(
         "right-hand side of 'in' should be an object, got {}.",
-        typeof_operator(agent, value, gc).to_string_lossy_(agent)
+        typeof_operator(agent, value).to_string_lossy_(agent)
     );
     agent.throw_exception(ExceptionType::TypeError, error_message, gc)
 }

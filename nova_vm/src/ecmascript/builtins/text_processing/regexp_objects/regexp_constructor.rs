@@ -159,8 +159,7 @@ impl RegExpConstructor {
         let o = reg_exp_alloc(
             agent,
             // SAFETY: not shared.
-            Function::try_from(unsafe { new_target.take(agent) })
-                .expect("Proxy constructors not yet supported"),
+            Function::from_new_target(unsafe { new_target.take(agent) }),
             gc.reborrow(),
         )
         .unbind()?

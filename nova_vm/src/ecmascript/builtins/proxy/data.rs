@@ -18,13 +18,19 @@ pub(crate) enum ProxyHeapData<'a> {
         proxy_handler: Object<'a>,
         /// Whether [[Call]] was installed when this proxy was created.
         callable: bool,
+        /// Whether [[Construct]] was installed when this proxy was created.
+        constructor: bool,
         /// Whether the host installed [[IsHTMLDDA]] on this proxy.
         is_html_dda: bool,
     },
-    /// A callable Proxy was revoked.
-    _RevokedCallable,
-    /// A non-callable Proxy was revoked.
-    _Revoked,
+    /// Proxy has been revoked: its [[ProxyTarget]] and [[ProxyHandler]] are
+    /// null, but it keeps the internal methods it was created with.
+    Revoked {
+        /// Whether [[Call]] was installed when this proxy was created.
+        callable: bool,
+        /// Whether [[Construct]] was installed when this proxy was created.
+        constructor: bool,
+    },
 }
 
 bindable_handle!(ProxyHeapData);

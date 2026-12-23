@@ -23,12 +23,12 @@ use crate::ecmascript::{
     ASYNC_GENERATOR_DISCRIMINANT, BOUND_FUNCTION_DISCRIMINANT,
     BUILTIN_CONSTRUCTOR_FUNCTION_DISCRIMINANT, BUILTIN_FUNCTION_DISCRIMINANT,
     BUILTIN_PROMISE_FINALLY_FUNCTION_DISCRIMINANT, BUILTIN_PROMISE_RESOLVING_FUNCTION_DISCRIMINANT,
-    BUILTIN_PROXY_REVOKER_FUNCTION, ECMASCRIPT_FUNCTION_DISCRIMINANT, EMBEDDER_OBJECT_DISCRIMINANT,
-    ERROR_DISCRIMINANT, FINALIZATION_REGISTRY_DISCRIMINANT, Function, GENERATOR_DISCRIMINANT,
-    MAP_DISCRIMINANT, MAP_ITERATOR_DISCRIMINANT, MAPPED_ARGUMENTS_DISCRIMINANT,
-    MODULE_DISCRIMINANT, MappedArguments, OBJECT_DISCRIMINANT, PRIMITIVE_OBJECT_DISCRIMINANT,
-    PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT, STRING_ITERATOR_DISCRIMINANT, UnmappedArguments,
-    Value,
+    BUILTIN_PROXY_REVOKER_FUNCTION_DISCRIMINANT, ECMASCRIPT_FUNCTION_DISCRIMINANT,
+    EMBEDDER_OBJECT_DISCRIMINANT, ERROR_DISCRIMINANT, FINALIZATION_REGISTRY_DISCRIMINANT, Function,
+    GENERATOR_DISCRIMINANT, MAP_DISCRIMINANT, MAP_ITERATOR_DISCRIMINANT,
+    MAPPED_ARGUMENTS_DISCRIMINANT, MODULE_DISCRIMINANT, MappedArguments, OBJECT_DISCRIMINANT,
+    PRIMITIVE_OBJECT_DISCRIMINANT, PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT,
+    STRING_ITERATOR_DISCRIMINANT, UnmappedArguments, Value,
 };
 #[cfg(feature = "array-buffer")]
 use crate::ecmascript::{
@@ -78,10 +78,10 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, ArrayIterator, AsyncGenerator, BoundFunction,
         BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
-        BuiltinPromiseResolvingFunction, ECMAScriptFunction, EmbedderObject, Error,
-        FinalizationRegistry, Generator, JsResult, Map, MapIterator, Module, ObjectShape,
-        ObjectShapeRecord, PrimitiveObject, Promise, PropertyDescriptor, PropertyLookupCache,
-        PropertyOffset, ProtoIntrinsics, Proxy, StringIterator, TryResult,
+        BuiltinPromiseResolvingFunction, BuiltinProxyRevokerFunction, ECMAScriptFunction,
+        EmbedderObject, Error, FinalizationRegistry, Generator, JsResult, Map, MapIterator, Module,
+        ObjectShape, ObjectShapeRecord, PrimitiveObject, Promise, PropertyDescriptor,
+        PropertyLookupCache, PropertyOffset, ProtoIntrinsics, Proxy, StringIterator, TryResult,
         ordinary_object_create_with_intrinsics,
     },
     engine::{Bindable, GcScope, HeapRootData, NoGcScope, bindable_handle},
@@ -130,8 +130,9 @@ pub enum Object<'a> {
     /// Special functions created as part of `Promise.prototype.finally`.
     BuiltinPromiseFinallyFunction(BuiltinPromiseFinallyFunction<'a>) =
         BUILTIN_PROMISE_FINALLY_FUNCTION_DISCRIMINANT,
-    /// Placeholder.
-    BuiltinProxyRevokerFunction = BUILTIN_PROXY_REVOKER_FUNCTION,
+    /// Special functions created as part of `Proxy.revocable`.
+    BuiltinProxyRevokerFunction(BuiltinProxyRevokerFunction<'a>) =
+        BUILTIN_PROXY_REVOKER_FUNCTION_DISCRIMINANT,
     /// Primitive objects are special objects that hold a primitive value in their
     /// internal data.
     PrimitiveObject(PrimitiveObject<'a>) = PRIMITIVE_OBJECT_DISCRIMINANT,
@@ -787,7 +788,7 @@ impl<'a> From<Object<'a>> for Value<'a> {
             Object::BuiltinPromiseFinallyFunction(data) => {
                 Self::BuiltinPromiseFinallyFunction(data)
             }
-            Object::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
+            Object::BuiltinProxyRevokerFunction(data) => Self::BuiltinProxyRevokerFunction(data),
             Object::PrimitiveObject(data) => Self::PrimitiveObject(data),
             Object::Arguments(data) => Self::Arguments(data),
             Object::MappedArguments(data) => Self::MappedArguments(data),
@@ -937,7 +938,7 @@ macro_rules! object_delegate {
             Self::BuiltinConstructorFunction(data) => data.$method($($arg),+),
             Self::BuiltinPromiseResolvingFunction(data) => data.$method($($arg),+),
             Self::BuiltinPromiseFinallyFunction(data) => data.$method($($arg),+),
-            Self::BuiltinProxyRevokerFunction => todo!(),
+            Self::BuiltinProxyRevokerFunction(data) => data.$method($($arg),+),
             Self::PrimitiveObject(data) => data.$method($($arg),+),
             Self::Arguments(data) => data.$method($($arg),+),
             Self::MappedArguments(data) => data.$method($($arg),+),
@@ -1321,10 +1322,11 @@ impl<'a> InternalMethods<'a> for Object<'a> {
         arguments: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        if let Ok(f) = Function::try_from(self) {
-            f.internal_call(agent, this_value, arguments, gc)
-        } else {
-            unreachable!()
+        match self {
+            Object::Proxy(proxy) => proxy.internal_call(agent, this_value, arguments, gc),
+            _ => Function::try_from(self)
+                .expect("Object should have a [[Call]] internal method")
+                .internal_call(agent, this_value, arguments, gc),
         }
     }
 
@@ -1335,10 +1337,11 @@ impl<'a> InternalMethods<'a> for Object<'a> {
         new_target: Function,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Object<'gc>> {
-        if let Ok(f) = Function::try_from(self) {
-            f.internal_construct(agent, arguments, new_target, gc)
-        } else {
-            unreachable!()
+        match self {
+            Object::Proxy(proxy) => proxy.internal_construct(agent, arguments, new_target, gc),
+            _ => Function::try_from(self)
+                .expect("Object should have a [[Construct]] internal method")
+                .internal_construct(agent, arguments, new_target, gc),
         }
     }
 }
@@ -1385,7 +1388,9 @@ impl HeapSweepWeakReference for Object<'static> {
             Self::BuiltinPromiseFinallyFunction(data) => data
                 .sweep_weak_reference(compactions)
                 .map(Self::BuiltinPromiseFinallyFunction),
-            Self::BuiltinProxyRevokerFunction => todo!(),
+            Self::BuiltinProxyRevokerFunction(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::BuiltinProxyRevokerFunction),
             Self::PrimitiveObject(data) => data
                 .sweep_weak_reference(compactions)
                 .map(Self::PrimitiveObject),
@@ -1563,7 +1568,7 @@ impl From<Object<'_>> for HeapRootData {
             Object::BuiltinConstructorFunction(d) => Self::from(d),
             Object::BuiltinPromiseResolvingFunction(d) => Self::from(d),
             Object::BuiltinPromiseFinallyFunction(d) => Self::from(d),
-            Object::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
+            Object::BuiltinProxyRevokerFunction(d) => Self::from(d),
             Object::PrimitiveObject(d) => Self::from(d),
             Object::Arguments(d) => Self::from(d),
             Object::MappedArguments(d) => Self::from(d),
@@ -1682,7 +1687,7 @@ impl TryFrom<HeapRootData> for Object<'_> {
             HeapRootData::BuiltinConstructorFunction(f) => Ok(Self::BuiltinConstructorFunction(f)),
             HeapRootData::BuiltinPromiseResolvingFunction(f) => Ok(Self::from(f)),
             HeapRootData::BuiltinPromiseFinallyFunction(f) => Ok(Self::from(f)),
-            HeapRootData::BuiltinProxyRevokerFunction => Ok(Self::BuiltinProxyRevokerFunction),
+            HeapRootData::BuiltinProxyRevokerFunction(f) => Ok(Self::from(f)),
             HeapRootData::PrimitiveObject(o) => Ok(Self::from(o)),
             HeapRootData::Arguments(o) => Ok(Self::from(o)),
             HeapRootData::MappedArguments(o) => Ok(Self::from(o)),

@@ -4,9 +4,12 @@
 
 mod abstract_operations;
 mod data;
+mod revoker;
 
 pub(crate) use abstract_operations::*;
 pub(crate) use data::*;
+pub use revoker::BuiltinProxyRevokerFunction;
+pub(crate) use revoker::ProxyRevokerFunctionHeapData;
 
 use std::collections::VecDeque;
 
@@ -19,14 +22,14 @@ use crate::{
         PropertyKey, PropertyLookupCache, PropertyOffset, SetAtOffsetProps, SetResult, String,
         TryError, TryGetResult, TryHasResult, TryResult, Value, call, call_function, construct,
         create_array_from_list, create_property_key_list_from_array_like, get, get_object_method,
-        is_callable_value, is_compatible_property_descriptor, is_constructor, is_extensible,
+        is_callable, is_compatible_property_descriptor, is_constructor, is_extensible,
         object_handle, same_value, throw_not_callable, to_boolean, try_get, try_get_object_method,
         try_get_result_into_value, try_result_into_js,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, ScopableCollection},
     heap::{
-        ArenaAccess, BaseIndex, CompactionLists, CreateHeapData, Heap, HeapMarkAndSweep,
-        HeapSweepWeakReference, WorkQueues, arena_vec_access,
+        ArenaAccess, ArenaAccessMut, BaseIndex, CompactionLists, CreateHeapData, Heap,
+        HeapMarkAndSweep, HeapSweepWeakReference, WorkQueues, arena_vec_access,
     },
 };
 
@@ -57,12 +60,30 @@ impl Proxy<'_> {
         )
     }
 
-    pub(crate) fn is_callable(self, agent: &Agent, _: NoGcScope) -> bool {
+    /// Returns `true` if the Proxy has a \[\[Call]] internal method.
+    pub(crate) fn is_callable(self, agent: &Agent) -> bool {
         match self.get(agent) {
-            ProxyHeapData::NonRevoked { callable, .. } => *callable,
-            ProxyHeapData::_RevokedCallable => true,
-            ProxyHeapData::_Revoked => false,
+            ProxyHeapData::NonRevoked { callable, .. }
+            | ProxyHeapData::Revoked { callable, .. } => *callable,
         }
+    }
+
+    /// Returns `true` if the Proxy has a \[\[Construct]] internal method.
+    pub(crate) fn is_constructor(self, agent: &Agent) -> bool {
+        match self.get(agent) {
+            ProxyHeapData::NonRevoked { constructor, .. }
+            | ProxyHeapData::Revoked { constructor, .. } => *constructor,
+        }
+    }
+
+    /// Sets \[\[ProxyTarget]] and \[\[ProxyHandler]] to null.
+    fn revoke(self, agent: &mut Agent) {
+        let callable = self.is_callable(agent);
+        let constructor = self.is_constructor(agent);
+        *self.get_mut(agent) = ProxyHeapData::Revoked {
+            callable,
+            constructor,
+        };
     }
 }
 
@@ -1778,13 +1799,13 @@ impl<'a> InternalMethods<'a> for Proxy<'a> {
                 gc,
             );
         }
-        if !is_callable_value(agent, trap, gc.nogc()) {
+        let Some(trap) = is_callable(agent, trap, gc.nogc()) else {
             return Err(throw_not_callable(agent, gc.into_nogc()).unbind());
-        }
+        };
         // 7. Let argArray be CreateArrayFromList(argumentsList).
         let arg_array = create_array_from_list(agent, arguments_list.as_slice(), gc.nogc());
         // 8. Return ? Call(trap, handler, « target, thisArgument, argArray »).
-        call(
+        call_function(
             agent,
             trap.unbind(),
             handler.unbind().into(),
@@ -1956,11 +1977,13 @@ fn proxy_create_with_html_dda<'a>(
         ));
     };
     // 3. Let P be MakeBasicObject(« [[ProxyHandler]], [[ProxyTarget]] »).
-    let callable = is_callable_value(agent, target.into(), gc);
+    let callable = is_callable(agent, target, gc).is_some();
+    let constructor = is_constructor(agent, target).is_some();
     let p = agent.heap.create(ProxyHeapData::NonRevoked {
         proxy_target: target,
         proxy_handler: handler,
         callable,
+        constructor,
         is_html_dda,
     });
     // 4. Set P's essential internal methods, except for [[Call]] and

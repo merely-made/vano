@@ -228,7 +228,7 @@ impl MapPrototype {
             .unbind()?
             .bind(nogc);
         // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-        let Some(callback_fn) = is_callable(callback_fn, nogc) else {
+        let Some(callback_fn) = is_callable(agent, callback_fn, nogc) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback function parameter is not callable",

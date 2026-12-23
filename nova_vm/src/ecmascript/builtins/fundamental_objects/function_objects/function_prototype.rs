@@ -11,7 +11,7 @@ use crate::{
         JsResult, Number, OrdinaryObject, PropertyKey, Realm, SetFunctionNamePrefix, String,
         TryError, TryGetResult, TryResult, Value, bound_function_create,
         builders::BuiltinFunctionBuilder, call, create_list_from_array_like, handle_try_get_result,
-        has_own_property, is_callable, is_callable_value, ordinary_has_instance, set_function_name,
+        has_own_property, is_callable, ordinary_has_instance, set_function_name,
         to_integer_or_infinity_number, try_get, try_has_own_property,
     },
     engine::{Bindable, GcScope, Scopable},
@@ -104,7 +104,7 @@ impl FunctionPrototype {
         let this_arg = args.get(0).bind(gc.nogc());
         let arg_array = args.get(1).bind(gc.nogc());
         // 1. Let func be the this value.
-        if !is_callable_value(agent, this_value, gc.nogc()) {
+        if is_callable(agent, this_value, gc.nogc()).is_none() {
             // 2. If IsCallable(func) is false, throw a TypeError exception.
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
@@ -160,7 +160,7 @@ impl FunctionPrototype {
         // 1. Let Target be the this value.
         let target = this_value;
         // 2. If IsCallable(Target) is false, throw a TypeError exception.
-        let Some(mut target) = is_callable(target, gc.nogc()) else {
+        let Some(mut target) = is_callable(agent, target, gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Cannot bind a non-callable object",
@@ -327,7 +327,7 @@ impl FunctionPrototype {
         let nogc = gc.nogc();
         let this_value = this_value.bind(nogc);
         let this_arg = args.get(0).bind(nogc);
-        if !is_callable_value(agent, this_value, nogc) {
+        if is_callable(agent, this_value, nogc).is_none() {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Not a callable value",
@@ -357,7 +357,7 @@ impl FunctionPrototype {
     ) -> JsResult<'gc, Value<'gc>> {
         let this_value = this_value.bind(gc.nogc());
         // Let func be the this value.
-        let Ok(func) = Function::try_from(this_value) else {
+        let Some(func) = is_callable(agent, this_value, gc.nogc()) else {
             // 5. Throw a TypeError exception.
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
@@ -389,7 +389,7 @@ impl FunctionPrototype {
             Function::BuiltinFunction(idx) => {
                 let data = &idx.get(agent);
                 let initial_name = data.initial_name.map_or_else(
-                    || "function () {{ [ native code ] }}".into(),
+                    || "function () { [ native code ] }".into(),
                     |initial_name| match initial_name {
                         crate::ecmascript::types::String::String(idx) => {
                             format!(
@@ -415,15 +415,14 @@ impl FunctionPrototype {
             // The representation must have the syntax of a NativeFunction.
             Function::BoundFunction(_)
             | Function::BuiltinPromiseResolvingFunction(_)
-            | Function::BuiltinPromiseFinallyFunction(_) => {
-                // Promise resolving and finally functions have no initial name.
+            | Function::BuiltinPromiseFinallyFunction(_)
+            | Function::BuiltinProxyRevokerFunction(_)
+            | Function::Proxy(_) => {
+                // None of these have an initial name.
                 Ok(
                     Value::from_static_str(agent, "function () { [ native code ] }", gc.nogc())
                         .unbind(),
                 )
-            }
-            Function::BuiltinProxyRevokerFunction => {
-                unreachable!()
             }
         }
 

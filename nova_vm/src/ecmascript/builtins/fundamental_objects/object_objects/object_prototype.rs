@@ -194,7 +194,7 @@ impl ObjectPrototype {
             | Value::ECMAScriptFunction(_)
             | Value::BuiltinConstructorFunction(_)
             | Value::BuiltinPromiseResolvingFunction(_) => BUILTIN_STRING_MEMORY._object_Function_,
-            Value::Proxy(proxy) if proxy.is_callable(agent, gc.nogc()) => {
+            Value::Proxy(proxy) if proxy.is_callable(agent) => {
                 BUILTIN_STRING_MEMORY._object_Function_
             }
             // TODO: Check for [[Call]] slot of EmbedderObject

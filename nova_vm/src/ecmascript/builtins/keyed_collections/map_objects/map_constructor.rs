@@ -72,7 +72,7 @@ impl MapConstructor {
                 gc.into_nogc(),
             ));
         };
-        let new_target = Function::try_from(new_target).unwrap();
+        let new_target = Function::from_new_target(new_target);
         // 2. Let map be ? OrdinaryCreateFromConstructor(NewTarget, "%Map.prototype%", « [[MapData]] »).
         // 4. If iterable is either undefined or null, return map.
         if no_iterable {
@@ -137,7 +137,7 @@ impl MapConstructor {
             }
         };
         // 6. If IsCallable(adder) is false, throw a TypeError exception.
-        let Some(adder) = is_callable(adder, gc.nogc()) else {
+        let Some(adder) = is_callable(agent, adder, gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Map.prototype.set is not callable",

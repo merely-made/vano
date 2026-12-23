@@ -46,7 +46,7 @@ impl WeakSetConstructor {
                 gc.into_nogc(),
             ));
         };
-        let new_target = Function::try_from(new_target).unwrap();
+        let new_target = Function::from_new_target(new_target);
         // 2. Let set be ? OrdinaryCreateFromConstructor(NewTarget, "%WeakSet.prototype%", « [[WeakSetData]] »).
         // 3. Set set.[[WeakSetData]] to a new empty List.
         let Object::WeakSet(set) = ordinary_create_from_constructor(
@@ -75,7 +75,7 @@ impl WeakSetConstructor {
         .unbind()?
         .bind(gc.nogc());
         // 6. If IsCallable(adder) is false, throw a TypeError exception.
-        let Some(adder) = is_callable(adder, gc.nogc()) else {
+        let Some(adder) = is_callable(agent, adder, gc.nogc()) else {
             return Err(throw_not_callable(agent, gc.into_nogc()));
         };
         let iterable = scoped_iterable.get(agent).bind(gc.nogc());

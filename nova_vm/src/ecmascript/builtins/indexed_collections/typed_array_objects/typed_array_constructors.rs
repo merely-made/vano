@@ -799,7 +799,7 @@ fn typed_array_constructor<'gc, T: Viewable>(
             gc.into_nogc(),
         ));
     };
-    let mut new_target = Function::try_from(new_target).unwrap();
+    let mut new_target = Function::from_new_target(new_target);
 
     // 2. Let constructorName be the String value of the Constructor Name value specified in Table 69 for this TypedArray constructor.
     // 3. Let proto be "%TypedArray.prototype%".

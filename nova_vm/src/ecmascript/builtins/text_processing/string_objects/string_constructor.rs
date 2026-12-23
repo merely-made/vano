@@ -94,7 +94,7 @@ impl StringConstructor {
         let value = s.scope(agent, gc.nogc());
         let prototype = get_prototype_from_constructor(
             agent,
-            Function::try_from(new_target.unbind()).unwrap(),
+            Function::from_new_target(new_target.unbind()),
             ProtoIntrinsics::String,
             gc.reborrow(),
         )

@@ -39,7 +39,7 @@ impl BooleanConstructor {
         let Some(new_target) = new_target else {
             return Ok(b.into());
         };
-        let new_target = Function::try_from(new_target).unwrap();
+        let new_target = Function::from_new_target(new_target);
         let o = PrimitiveObject::try_from(ordinary_create_from_constructor(
             agent,
             new_target,

@@ -51,13 +51,7 @@ impl WeakMapConstructor {
                 gc.into_nogc(),
             ));
         };
-        let Ok(new_target) = Function::try_from(new_target) else {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::TypeError,
-                "Function Proxies not yet supported",
-                gc.into_nogc(),
-            ));
-        };
+        let new_target = Function::from_new_target(new_target);
         let iterable_is_undefined_or_null = iterable.is_undefined() || iterable.is_null();
         let iterable = iterable.scope(agent, gc.nogc());
         // 2. Let map be ? OrdinaryCreateFromConstructor(NewTarget, "%WeakMap.prototype%", « [[WeakMapData]] »).
@@ -88,7 +82,7 @@ impl WeakMapConstructor {
         .unbind()?
         .bind(gc.nogc());
         // 6. If IsCallable(adder) is false, throw a TypeError exception.
-        let Some(adder) = is_callable(adder, gc.nogc()) else {
+        let Some(adder) = is_callable(agent, adder, gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "expected 'add' to be a function",

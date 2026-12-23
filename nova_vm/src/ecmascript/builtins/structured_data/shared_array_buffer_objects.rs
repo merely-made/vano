@@ -58,7 +58,7 @@ fn allocate_shared_array_buffer<'a>(
     //    "%SharedArrayBuffer.prototype%", slots).
     let Object::SharedArrayBuffer(obj) = ordinary_create_from_constructor(
         agent,
-        Function::try_from(constructor).unwrap().unbind(),
+        Function::from_new_target(constructor).unbind(),
         ProtoIntrinsics::SharedArrayBuffer,
         gc.reborrow(),
     )

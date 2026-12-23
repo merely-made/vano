@@ -70,7 +70,7 @@ impl ArrayConstructor {
         //    object; else let newTarget be NewTarget.
         let new_target = new_target.map_or_else(
             || agent.running_execution_context().function.unwrap(),
-            |new_target| Function::try_from(new_target).unwrap(),
+            Function::from_new_target,
         );
 
         // 2. Let proto be ? GetPrototypeFromConstructor(newTarget, "%Array.prototype%").
@@ -209,7 +209,7 @@ impl ArrayConstructor {
         } else {
             // 3. Else,
             // a. If IsCallable(mapfn) is false, throw a TypeError exception.
-            let Some(mapfn) = is_callable(mapfn, gc.nogc()) else {
+            let Some(mapfn) = is_callable(agent, mapfn, gc.nogc()) else {
                 return Err(agent.throw_exception_with_static_message(
                     ExceptionType::TypeError,
                     "The map function of Array.from is not callable",

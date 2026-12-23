@@ -133,8 +133,7 @@ impl PromiseConstructor {
         }
 
         // 2. If IsCallable(executor) is false, throw a TypeError exception.
-        // TODO: Callable proxies
-        let Ok(executor) = Function::try_from(executor) else {
+        let Some(executor) = is_callable(agent, executor, gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Not a callable value",
@@ -150,7 +149,7 @@ impl PromiseConstructor {
         // 7. Set promise.[[PromiseIsHandled]] to false.
         let Object::Promise(promise) = ordinary_create_from_constructor(
             agent,
-            Function::try_from(new_target.unbind()).unwrap(),
+            Function::from_new_target(new_target.unbind()),
             ProtoIntrinsics::Promise,
             gc.reborrow(),
         )
@@ -709,7 +708,7 @@ fn get_promise_resolve<'gc>(
     .bind(gc.nogc());
 
     // 2. If IsCallable(promiseResolve) is false, throw a TypeError exception.
-    let Some(promise_resolve) = is_callable(promise_resolve, gc.nogc()) else {
+    let Some(promise_resolve) = is_callable(agent, promise_resolve, gc.nogc()) else {
         return Err(agent.throw_exception_with_static_message(
             ExceptionType::TypeError,
             "Resolve function is not callable",

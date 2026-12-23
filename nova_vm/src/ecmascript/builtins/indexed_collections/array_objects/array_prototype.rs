@@ -771,7 +771,7 @@ impl ArrayPrototype {
         // 2. Let len be ? LengthOfArrayLike(O).
         let len = length_of_array_like(agent, o.get(agent), gc.reborrow()).unbind()?;
         // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-        let Some(stack_callback_fn) = is_callable(callback_fn.get(agent), gc.nogc()) else {
+        let Some(stack_callback_fn) = is_callable(agent, callback_fn.get(agent), gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback is not a function",
@@ -1010,7 +1010,7 @@ impl ArrayPrototype {
         // 2. Let len be ? LengthOfArrayLike(O).
         let len = length_of_array_like(agent, o.get(agent), gc.reborrow()).unbind()?;
         // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-        let Some(stack_callback_fn) = is_callable(callback_fn.get(agent), gc.nogc()) else {
+        let Some(stack_callback_fn) = is_callable(agent, callback_fn.get(agent), gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback function is not callable",
@@ -1278,7 +1278,8 @@ impl ArrayPrototype {
         let source_len =
             length_of_array_like(agent, o.get(agent), gc.reborrow()).unbind()? as usize;
         // 3. If IsCallable(mapperFunction) is false, throw a TypeError exception.
-        let Some(stack_mapper_function) = is_callable(mapper_function.get(agent), gc.nogc()) else {
+        let Some(stack_mapper_function) = is_callable(agent, mapper_function.get(agent), gc.nogc())
+        else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Mapper function is not callable",
@@ -1363,7 +1364,7 @@ impl ArrayPrototype {
         let len = length_of_array_like(agent, o.get(agent), gc.reborrow()).unbind()?;
 
         // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-        let Some(stack_callback_fn) = is_callable(callback_fn.get(agent), gc.nogc()) else {
+        let Some(stack_callback_fn) = is_callable(agent, callback_fn.get(agent), gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback function is not a function",
@@ -1971,7 +1972,7 @@ impl ArrayPrototype {
         // 2. Let len be ? LengthOfArrayLike(O).
         let len = length_of_array_like(agent, o.get(agent), gc.reborrow()).unbind()?;
         // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-        let Some(stack_callback_fn) = is_callable(callback_fn.get(agent), gc.nogc()) else {
+        let Some(stack_callback_fn) = is_callable(agent, callback_fn.get(agent), gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback function is not a function",
@@ -2269,7 +2270,7 @@ impl ArrayPrototype {
         let len = length_of_array_like(agent, o.get(agent), gc.reborrow()).unbind()?;
 
         // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-        let Some(stack_callback_fn) = is_callable(callback_fn.get(agent), gc.nogc()) else {
+        let Some(stack_callback_fn) = is_callable(agent, callback_fn.get(agent), gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback function is not a function",
@@ -2436,7 +2437,7 @@ impl ArrayPrototype {
         let len = length_of_array_like(agent, o.get(agent), gc.reborrow()).unbind()?;
 
         // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-        let Some(stack_callback_fn) = is_callable(callback_fn.get(agent), gc.nogc()) else {
+        let Some(stack_callback_fn) = is_callable(agent, callback_fn.get(agent), gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback function is not a function",
@@ -3097,7 +3098,7 @@ impl ArrayPrototype {
         // 2. Let len be ? LengthOfArrayLike(O).
         let len = length_of_array_like(agent, o.get(agent), gc.reborrow()).unbind()?;
         // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-        let Some(stack_callback_fn) = is_callable(callback_fn.get(agent), gc.nogc()) else {
+        let Some(stack_callback_fn) = is_callable(agent, callback_fn.get(agent), gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Callback function is not callable",
@@ -3175,7 +3176,7 @@ impl ArrayPrototype {
         // 1. If comparator is not undefined and IsCallable(comparator) is false, throw a TypeError exception.
         let comparator = if comparator.is_undefined() {
             None
-        } else if let Some(comparator) = is_callable(comparator, gc.nogc()) {
+        } else if let Some(comparator) = is_callable(agent, comparator, gc.nogc()) {
             Some(comparator.scope(agent, gc.nogc()))
         } else {
             return Err(agent.throw_exception_with_static_message(
@@ -3624,7 +3625,7 @@ impl ArrayPrototype {
         // 1. If comparator is not undefined and IsCallable(comparator) is false, throw a TypeError exception.
         let comparator = if comparator.is_undefined() {
             None
-        } else if let Some(comparator) = is_callable(comparator, gc.nogc()) {
+        } else if let Some(comparator) = is_callable(agent, comparator, gc.nogc()) {
             Some(comparator.scope(agent, gc.nogc()))
         } else {
             return Err(agent.throw_exception_with_static_message(
@@ -3837,7 +3838,7 @@ impl ArrayPrototype {
         .unbind()?
         .bind(gc.nogc());
         // 3. If IsCallable(func) is false, set func to the intrinsic function %Object.prototype.toString%.
-        let func = is_callable(func, gc.nogc()).unwrap_or_else(|| {
+        let func = is_callable(agent, func, gc.nogc()).unwrap_or_else(|| {
             agent
                 .current_realm_record()
                 .intrinsics()
@@ -4297,7 +4298,7 @@ pub(crate) fn find_via_predicate<'gc, T: 'static + Rootable + InternalMethods<'s
     mut gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, (i64, Value<'gc>)> {
     // 1. If IsCallable(predicate) is false, throw a TypeError exception.
-    let Some(stack_predicate) = is_callable(predicate.get(agent), gc.nogc()) else {
+    let Some(stack_predicate) = is_callable(agent, predicate.get(agent), gc.nogc()) else {
         return Err(agent.throw_exception_with_static_message(
             ExceptionType::TypeError,
             "Predicate is not a function",

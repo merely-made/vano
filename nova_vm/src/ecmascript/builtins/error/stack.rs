@@ -114,7 +114,9 @@ fn initial_name(agent: &Agent, function: Function<'static>) -> String<'static> {
         Function::BuiltinConstructorFunction(f) => *f.get_name(agent),
         Function::BuiltinPromiseResolvingFunction(f) => *f.get_name(agent),
         Function::BuiltinPromiseFinallyFunction(f) => *f.get_name(agent),
-        Function::BuiltinProxyRevokerFunction => String::EMPTY_STRING,
+        Function::BuiltinProxyRevokerFunction(f) => *f.get_name(agent),
+        // Note: a Proxy never runs itself, it calls its trap or its target.
+        Function::Proxy(_) => String::EMPTY_STRING,
     }
 }
 

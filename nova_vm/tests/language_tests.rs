@@ -59,6 +59,11 @@ fn mapped_arguments_tests() {
 }
 
 #[test]
+fn callable_proxy_tests() {
+    run_test_file("callableProxy.test.js");
+}
+
+#[test]
 fn class_private_accessor_tests() {
     run_test_file("classPrivateAccessor.test.js");
 }

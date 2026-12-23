@@ -123,7 +123,7 @@ impl IteratorPrototype {
 
         // 3. Let iterated be the Iterator Record { [[Iterator]]: O, [[NextMethod]]: undefined, [[Done]]: false }.
         // 4. If IsCallable(predicate) is false, then
-        let Some(predicate) = is_callable(predicate, nogc).unbind().bind(nogc) else {
+        let Some(predicate) = is_callable(agent, predicate, nogc).unbind().bind(nogc) else {
             // a. Let error be ThrowCompletion(a newly created TypeError object).
             let error = agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
@@ -228,7 +228,7 @@ impl IteratorPrototype {
 
         // 3. Let iterated be the Iterator Record { [[Iterator]]: O, [[NextMethod]]: undefined, [[Done]]: false }.
         // 4. If IsCallable(predicate) is false, then
-        let Some(predicate) = is_callable(predicate, nogc).unbind().bind(nogc) else {
+        let Some(predicate) = is_callable(agent, predicate, nogc).unbind().bind(nogc) else {
             // a. Let error be ThrowCompletion(a newly created TypeError object).
             let error = agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
@@ -342,7 +342,7 @@ impl IteratorPrototype {
 
         // 3. Let iterated be the Iterator Record { [[Iterator]]: O, [[NextMethod]]: undefined, [[Done]]: false }.
         // 4. If IsCallable(procedure) is false, then
-        let Some(procedure) = is_callable(procedure, nogc).unbind().bind(nogc) else {
+        let Some(procedure) = is_callable(agent, procedure, nogc).unbind().bind(nogc) else {
             // a. Let error be ThrowCompletion(a newly created TypeError object).
             let error = agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
@@ -444,7 +444,7 @@ impl IteratorPrototype {
 
         // 3. Let iterated be the Iterator Record { [[Iterator]]: O, [[NextMethod]]: undefined, [[Done]]: false }.
         // 4. If IsCallable(reducer) is false, then
-        let Some(reducer) = is_callable(reducer, nogc).unbind().bind(nogc) else {
+        let Some(reducer) = is_callable(agent, reducer, nogc).unbind().bind(nogc) else {
             // a. Let error be ThrowCompletion(a newly created TypeError object).
             let error = agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
@@ -575,7 +575,7 @@ impl IteratorPrototype {
 
         // 3. Let iterated be the Iterator Record { [[Iterator]]: O, [[NextMethod]]: undefined, [[Done]]: false }.
         // 4. If IsCallable(predicate) is false, then
-        let Some(predicate) = is_callable(predicate, nogc).unbind().bind(nogc) else {
+        let Some(predicate) = is_callable(agent, predicate, nogc).unbind().bind(nogc) else {
             // a. Let error be ThrowCompletion(a newly created TypeError object).
             let error = agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,

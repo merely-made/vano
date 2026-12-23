@@ -44,7 +44,7 @@ impl WeakRefConstructor {
                 gc.into_nogc(),
             ));
         };
-        let new_target = Function::try_from(new_target).unwrap();
+        let new_target = Function::from_new_target(new_target);
         // 2. If CanBeHeldWeakly(target) is false, throw a TypeError exception.
         let Some(target) = can_be_held_weakly(agent, target) else {
             return Err(throw_not_weak_key_error(

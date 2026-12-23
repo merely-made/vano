@@ -54,9 +54,9 @@ use crate::{
         ModuleHeapData, ModuleRequestRecord, NumberHeapData, ObjectRecord, ObjectShapeRecord,
         ObjectShapeTransitionMap, PrimitiveObjectRecord, PromiseFinallyFunctionHeapData,
         PromiseGroupRecord, PromiseHeapData, PromiseReactionRecord,
-        PromiseResolvingFunctionHeapData, PrototypeShapeTable, ProxyHeapData, RealmRecord,
-        ScriptRecord, SourceCodeHeapData, SourceTextModuleHeap, String, StringIteratorHeapData,
-        StringRecord, SymbolHeapData,
+        PromiseResolvingFunctionHeapData, PrototypeShapeTable, ProxyHeapData,
+        ProxyRevokerFunctionHeapData, RealmRecord, ScriptRecord, SourceCodeHeapData,
+        SourceTextModuleHeap, String, StringIteratorHeapData, StringRecord, SymbolHeapData,
     },
     engine::{ExecutableHeapData, GlobalRoots},
 };
@@ -115,6 +115,7 @@ pub(crate) struct Heap {
     pub(crate) promise_finally_functions: Vec<PromiseFinallyFunctionHeapData<'static>>,
     pub(crate) promises: Vec<PromiseHeapData<'static>>,
     pub(crate) proxies: Vec<ProxyHeapData<'static>>,
+    pub(crate) proxy_revoker_functions: Vec<ProxyRevokerFunctionHeapData<'static>>,
     pub(crate) realms: Vec<RealmRecord<'static>>,
     pub(crate) promise_group_records: Vec<PromiseGroupRecord<'static>>,
     #[cfg(feature = "regexp")]
@@ -250,6 +251,7 @@ impl Clone for Heap {
             promise_finally_functions: self.promise_finally_functions.clone(),
             promises: self.promises.clone(),
             proxies: self.proxies.clone(),
+            proxy_revoker_functions: self.proxy_revoker_functions.clone(),
             realms: self.realms.clone(),
             promise_group_records: self.promise_group_records.clone(),
             #[cfg(feature = "regexp")]
@@ -435,6 +437,7 @@ impl Heap {
             promises: Vec::with_capacity(0),
             promise_group_records: Vec::with_capacity(0),
             proxies: Vec::with_capacity(0),
+            proxy_revoker_functions: Vec::with_capacity(0),
             realms: Vec::with_capacity(1),
             #[cfg(feature = "regexp")]
             regexps: Vec::with_capacity(1024),

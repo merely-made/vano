@@ -5,10 +5,10 @@
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin,
-        BuiltinPromiseFinallyFunction, ExceptionType, Function, JsResult, Object, Promise,
-        PromiseCapability, PromiseReactionHandler, PromiseReactionRecord, PromiseReactionType,
-        PromiseReactions, PromiseRejectionTrackerOperation, PromiseState, ProtoIntrinsics, Realm,
-        String, Value, builders::OrdinaryObjectBuilder, invoke, is_callable, is_constructor,
+        BuiltinPromiseFinallyFunction, ExceptionType, JsResult, Object, Promise, PromiseCapability,
+        PromiseReactionHandler, PromiseReactionRecord, PromiseReactionType, PromiseReactions,
+        PromiseRejectionTrackerOperation, PromiseState, ProtoIntrinsics, Realm, String, Value,
+        builders::OrdinaryObjectBuilder, invoke, is_callable, is_constructor,
         new_promise_reaction_job, species_constructor,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
@@ -101,7 +101,7 @@ impl PromisePrototype {
 
         // 5. If IsCallable(onFinally) is false, then
         let (then_finally, catch_finally) =
-            if let Some(on_finally) = is_callable(on_finally, gc.nogc()) {
+            if let Some(on_finally) = is_callable(agent, on_finally, gc.nogc()) {
                 // 6. Else,
                 // a. Let thenFinallyClosure be a new Abstract Closure with...
                 // b. Let thenFinally be CreateBuiltinFunction(thenFinallyClosure, 1, "", « »).
@@ -206,17 +206,17 @@ pub(crate) fn perform_promise_then(
     //     a. Let onFulfilledJobCallback be HostMakeJobCallback(onFulfilled).
     // TODO: Add the HostMakeJobCallback host hook. Leaving it for later, since in implementations
     // other than browsers, [[HostDefined]] must be EMPTY.
-    let on_fulfilled_job_callback = match Function::try_from(on_fulfilled) {
-        Ok(callback) => PromiseReactionHandler::JobCallback(callback.unbind()),
-        Err(_) => PromiseReactionHandler::Empty,
+    let on_fulfilled_job_callback = match is_callable(agent, on_fulfilled, gc) {
+        Some(callback) => PromiseReactionHandler::JobCallback(callback.unbind()),
+        None => PromiseReactionHandler::Empty,
     };
     // 5. If IsCallable(onRejected) is false, then
     //     a. Let onRejectedJobCallback be empty.
     // 6. Else,
     //     a. Let onRejectedJobCallback be HostMakeJobCallback(onRejected).
-    let on_rejected_job_callback = match Function::try_from(on_rejected) {
-        Ok(callback) => PromiseReactionHandler::JobCallback(callback.unbind()),
-        Err(_) => PromiseReactionHandler::Empty,
+    let on_rejected_job_callback = match is_callable(agent, on_rejected, gc) {
+        Some(callback) => PromiseReactionHandler::JobCallback(callback.unbind()),
+        None => PromiseReactionHandler::Empty,
     };
 
     inner_promise_then(

@@ -13,12 +13,13 @@ use crate::{
         Agent, ArgumentsList, BOUND_FUNCTION_DISCRIMINANT,
         BUILTIN_CONSTRUCTOR_FUNCTION_DISCRIMINANT, BUILTIN_FUNCTION_DISCRIMINANT,
         BUILTIN_PROMISE_FINALLY_FUNCTION_DISCRIMINANT,
-        BUILTIN_PROMISE_RESOLVING_FUNCTION_DISCRIMINANT, BUILTIN_PROXY_REVOKER_FUNCTION,
-        BoundFunction, BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
-        BuiltinPromiseResolvingFunction, ECMASCRIPT_FUNCTION_DISCRIMINANT, ECMAScriptFunction,
-        InternalMethods, InternalSlots, JsResult, Object, OrdinaryObject, PropertyDescriptor,
-        PropertyKey, PropertyLookupCache, PropertyOffset, ProtoIntrinsics, SetAtOffsetProps,
-        SetResult, String, TryGetResult, TryHasResult, TryResult, Value,
+        BUILTIN_PROMISE_RESOLVING_FUNCTION_DISCRIMINANT,
+        BUILTIN_PROXY_REVOKER_FUNCTION_DISCRIMINANT, BoundFunction, BuiltinConstructorFunction,
+        BuiltinFunction, BuiltinPromiseFinallyFunction, BuiltinPromiseResolvingFunction,
+        BuiltinProxyRevokerFunction, ECMASCRIPT_FUNCTION_DISCRIMINANT, ECMAScriptFunction,
+        InternalMethods, InternalSlots, JsResult, Object, OrdinaryObject, PROXY_DISCRIMINANT,
+        PropertyDescriptor, PropertyKey, PropertyLookupCache, PropertyOffset, ProtoIntrinsics,
+        Proxy, SetAtOffsetProps, SetResult, String, TryGetResult, TryHasResult, TryResult, Value,
     },
     engine::{Bindable, GcScope, HeapRootData, NoGcScope, bindable_handle},
     heap::{CompactionLists, HeapMarkAndSweep, WorkQueues},
@@ -54,12 +55,20 @@ pub enum Function<'a> {
     /// Special functions created as part of `Promise.prototype.finally`.
     BuiltinPromiseFinallyFunction(BuiltinPromiseFinallyFunction<'a>) =
         BUILTIN_PROMISE_FINALLY_FUNCTION_DISCRIMINANT,
-    /// Placeholder.
-    BuiltinProxyRevokerFunction = BUILTIN_PROXY_REVOKER_FUNCTION,
+    /// Special functions created as part of `Proxy.revocable`.
+    BuiltinProxyRevokerFunction(BuiltinProxyRevokerFunction<'a>) =
+        BUILTIN_PROXY_REVOKER_FUNCTION_DISCRIMINANT,
+    /// ### [10.5 Proxy Object Internal Methods and Internal Slots](https://tc39.es/ecma262/#sec-proxy-object-internal-methods-and-internal-slots)
+    ///
+    /// A Proxy whose target has a \[\[Call]] internal method, and that has one
+    /// itself for that reason. Converting a [`Value`] or an [`Object`] never
+    /// gives this variant, as only the heap knows which Proxies are callable:
+    /// use `is_callable` or `is_constructor` for that.
+    Proxy(Proxy<'a>) = PROXY_DISCRIMINANT,
 }
 bindable_handle!(Function);
 
-impl Function<'_> {
+impl<'a> Function<'a> {
     /// Call the function with the given arguments.
     pub fn call<'gc>(
         self,
@@ -85,12 +94,25 @@ impl Function<'_> {
             Function::BuiltinPromiseResolvingFunction(_) => false,
             Function::BuiltinPromiseFinallyFunction(_) => false,
             Function::BuiltinConstructorFunction(_) => true,
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(_) => false,
+            Function::Proxy(proxy) => proxy.is_constructor(agent),
         }
     }
 
-    /// Returns the name of the function.
-    pub fn name<'a>(self, agent: &Agent, gc: NoGcScope<'a, '_>) -> String<'a> {
+    /// Turns the NewTarget of a \[\[Construct]] call into a function.
+    ///
+    /// ## Panics
+    ///
+    /// If `new_target` is not a function. Only a constructor can be NewTarget.
+    pub(crate) fn from_new_target(new_target: Object<'a>) -> Self {
+        match new_target {
+            Object::Proxy(proxy) => Self::Proxy(proxy),
+            _ => Self::try_from(new_target).expect("NewTarget should be a constructor"),
+        }
+    }
+
+    /// Returns the name of the function. A Proxy has none of its own.
+    pub fn name<'gc>(self, agent: &Agent, gc: NoGcScope<'gc, '_>) -> String<'gc> {
         match self {
             Function::BoundFunction(f) => f.get_name(agent).bind(gc),
             Function::BuiltinFunction(f) => f.get_name(agent).bind(gc),
@@ -98,7 +120,8 @@ impl Function<'_> {
             Function::BuiltinConstructorFunction(f) => f.get_name(agent).bind(gc),
             Function::BuiltinPromiseResolvingFunction(f) => f.get_name(agent).bind(gc),
             Function::BuiltinPromiseFinallyFunction(f) => f.get_name(agent).bind(gc),
-            _ => todo!(),
+            Function::BuiltinProxyRevokerFunction(f) => f.get_name(agent).bind(gc),
+            Function::Proxy(_) => String::EMPTY_STRING,
         }
     }
 }
@@ -118,7 +141,10 @@ impl core::fmt::Debug for Function<'_> {
             Self::BuiltinPromiseFinallyFunction(d) => {
                 write!(f, "BuiltinPromiseFinallyFunction({d:?})")
             }
-            Self::BuiltinProxyRevokerFunction => todo!(),
+            Self::BuiltinProxyRevokerFunction(d) => {
+                write!(f, "BuiltinProxyRevokerFunction({d:?})")
+            }
+            Self::Proxy(d) => write!(f, "Proxy({d:?})"),
         }
     }
 }
@@ -143,7 +169,8 @@ impl<'a> InternalSlots<'a> for Function<'a> {
             Function::BuiltinConstructorFunction(d) => d.get_backing_object(agent),
             Function::BuiltinPromiseResolvingFunction(d) => d.get_backing_object(agent),
             Function::BuiltinPromiseFinallyFunction(d) => d.get_backing_object(agent),
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(d) => d.get_backing_object(agent),
+            Function::Proxy(d) => d.get_backing_object(agent),
         }
     }
 
@@ -169,8 +196,17 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinConstructorFunction(x) => x.try_get_prototype_of(agent, gc),
             Function::BuiltinPromiseResolvingFunction(x) => x.try_get_prototype_of(agent, gc),
             Function::BuiltinPromiseFinallyFunction(x) => x.try_get_prototype_of(agent, gc),
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => x.try_get_prototype_of(agent, gc),
+            Function::Proxy(x) => x.try_get_prototype_of(agent, gc),
         }
+    }
+
+    fn internal_get_prototype_of<'gc>(
+        self,
+        agent: &mut Agent,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Option<Object<'gc>>> {
+        Object::from(self).internal_get_prototype_of(agent, gc)
     }
 
     fn try_set_prototype_of<'gc>(
@@ -190,8 +226,20 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.try_set_prototype_of(agent, prototype, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.try_set_prototype_of(agent, prototype, gc)
+            }
+            Function::Proxy(x) => x.try_set_prototype_of(agent, prototype, gc),
         }
+    }
+
+    fn internal_set_prototype_of<'gc>(
+        self,
+        agent: &mut Agent,
+        prototype: Option<Object>,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, bool> {
+        Object::from(self).internal_set_prototype_of(agent, prototype, gc)
     }
 
     fn try_is_extensible<'gc>(
@@ -206,8 +254,17 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinConstructorFunction(x) => x.try_is_extensible(agent, gc),
             Function::BuiltinPromiseResolvingFunction(x) => x.try_is_extensible(agent, gc),
             Function::BuiltinPromiseFinallyFunction(x) => x.try_is_extensible(agent, gc),
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => x.try_is_extensible(agent, gc),
+            Function::Proxy(x) => x.try_is_extensible(agent, gc),
         }
+    }
+
+    fn internal_is_extensible<'gc>(
+        self,
+        agent: &mut Agent,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, bool> {
+        Object::from(self).internal_is_extensible(agent, gc)
     }
 
     fn try_prevent_extensions<'gc>(
@@ -222,8 +279,17 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinConstructorFunction(x) => x.try_prevent_extensions(agent, gc),
             Function::BuiltinPromiseResolvingFunction(x) => x.try_prevent_extensions(agent, gc),
             Function::BuiltinPromiseFinallyFunction(x) => x.try_prevent_extensions(agent, gc),
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => x.try_prevent_extensions(agent, gc),
+            Function::Proxy(x) => x.try_prevent_extensions(agent, gc),
         }
+    }
+
+    fn internal_prevent_extensions<'gc>(
+        self,
+        agent: &mut Agent,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, bool> {
+        Object::from(self).internal_prevent_extensions(agent, gc)
     }
 
     fn try_get_own_property<'gc>(
@@ -248,8 +314,20 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.try_get_own_property(agent, property_key, cache, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.try_get_own_property(agent, property_key, cache, gc)
+            }
+            Function::Proxy(x) => x.try_get_own_property(agent, property_key, cache, gc),
         }
+    }
+
+    fn internal_get_own_property<'gc>(
+        self,
+        agent: &mut Agent,
+        property_key: PropertyKey,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Option<PropertyDescriptor<'gc>>> {
+        Object::from(self).internal_get_own_property(agent, property_key, gc)
     }
 
     fn try_define_own_property<'gc>(
@@ -279,8 +357,28 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.try_define_own_property(agent, property_key, property_descriptor, cache, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.try_define_own_property(agent, property_key, property_descriptor, cache, gc)
+            }
+            Function::Proxy(x) => {
+                x.try_define_own_property(agent, property_key, property_descriptor, cache, gc)
+            }
         }
+    }
+
+    fn internal_define_own_property<'gc>(
+        self,
+        agent: &mut Agent,
+        property_key: PropertyKey,
+        property_descriptor: PropertyDescriptor,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, bool> {
+        Object::from(self).internal_define_own_property(
+            agent,
+            property_key,
+            property_descriptor,
+            gc,
+        )
     }
 
     fn try_has_property<'gc>(
@@ -303,7 +401,10 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.try_has_property(agent, property_key, cache, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.try_has_property(agent, property_key, cache, gc)
+            }
+            Function::Proxy(x) => x.try_has_property(agent, property_key, cache, gc),
         }
     }
 
@@ -326,7 +427,10 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.internal_has_property(agent, property_key, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.internal_has_property(agent, property_key, gc)
+            }
+            Function::Proxy(x) => x.internal_has_property(agent, property_key, gc),
         }
     }
 
@@ -351,7 +455,10 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.try_get(agent, property_key, receiver, cache, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.try_get(agent, property_key, receiver, cache, gc)
+            }
+            Function::Proxy(x) => x.try_get(agent, property_key, receiver, cache, gc),
         }
     }
 
@@ -375,7 +482,10 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.internal_get(agent, property_key, receiver, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.internal_get(agent, property_key, receiver, gc)
+            }
+            Function::Proxy(x) => x.internal_get(agent, property_key, receiver, gc),
         }
     }
 
@@ -407,7 +517,10 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.try_set(agent, property_key, value, receiver, cache, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.try_set(agent, property_key, value, receiver, cache, gc)
+            }
+            Function::Proxy(x) => x.try_set(agent, property_key, value, receiver, cache, gc),
         }
     }
 
@@ -436,7 +549,10 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.internal_set(agent, property_key, value, receiver, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.internal_set(agent, property_key, value, receiver, gc)
+            }
+            Function::Proxy(x) => x.internal_set(agent, property_key, value, receiver, gc),
         }
     }
 
@@ -453,8 +569,18 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinConstructorFunction(x) => x.try_delete(agent, property_key, gc),
             Function::BuiltinPromiseResolvingFunction(x) => x.try_delete(agent, property_key, gc),
             Function::BuiltinPromiseFinallyFunction(x) => x.try_delete(agent, property_key, gc),
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => x.try_delete(agent, property_key, gc),
+            Function::Proxy(x) => x.try_delete(agent, property_key, gc),
         }
+    }
+
+    fn internal_delete<'gc>(
+        self,
+        agent: &mut Agent,
+        property_key: PropertyKey,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, bool> {
+        Object::from(self).internal_delete(agent, property_key, gc)
     }
 
     fn try_own_property_keys<'gc>(
@@ -469,8 +595,17 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinConstructorFunction(x) => x.try_own_property_keys(agent, gc),
             Function::BuiltinPromiseResolvingFunction(x) => x.try_own_property_keys(agent, gc),
             Function::BuiltinPromiseFinallyFunction(x) => x.try_own_property_keys(agent, gc),
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => x.try_own_property_keys(agent, gc),
+            Function::Proxy(x) => x.try_own_property_keys(agent, gc),
         }
+    }
+
+    fn internal_own_property_keys<'gc>(
+        self,
+        agent: &mut Agent,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Vec<PropertyKey<'gc>>> {
+        Object::from(self).internal_own_property_keys(agent, gc)
     }
 
     fn get_own_property_at_offset<'gc>(
@@ -492,7 +627,10 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(f) => {
                 f.get_own_property_at_offset(agent, offset, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(f) => {
+                f.get_own_property_at_offset(agent, offset, gc)
+            }
+            Function::Proxy(f) => f.get_own_property_at_offset(agent, offset, gc),
         }
     }
 
@@ -512,7 +650,8 @@ impl<'a> InternalMethods<'a> for Function<'a> {
                 f.set_at_offset(agent, props, offset, gc)
             }
             Function::BuiltinPromiseFinallyFunction(f) => f.set_at_offset(agent, props, offset, gc),
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(f) => f.set_at_offset(agent, props, offset, gc),
+            Function::Proxy(f) => f.set_at_offset(agent, props, offset, gc),
         }
     }
 
@@ -536,7 +675,10 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.internal_call(agent, this_argument, arguments, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.internal_call(agent, this_argument, arguments, gc)
+            }
+            Function::Proxy(x) => x.internal_call(agent, this_argument, arguments, gc),
         }
     }
 
@@ -562,7 +704,10 @@ impl<'a> InternalMethods<'a> for Function<'a> {
             Function::BuiltinPromiseFinallyFunction(x) => {
                 x.internal_construct(agent, arguments, new_target, gc)
             }
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => {
+                x.internal_construct(agent, arguments, new_target, gc)
+            }
+            Function::Proxy(x) => x.internal_construct(agent, arguments, new_target, gc),
         }
     }
 }
@@ -576,7 +721,8 @@ impl HeapMarkAndSweep for Function<'static> {
             Function::BuiltinConstructorFunction(x) => x.mark_values(queues),
             Function::BuiltinPromiseResolvingFunction(x) => x.mark_values(queues),
             Function::BuiltinPromiseFinallyFunction(x) => x.mark_values(queues),
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => x.mark_values(queues),
+            Function::Proxy(x) => x.mark_values(queues),
         }
     }
 
@@ -588,7 +734,8 @@ impl HeapMarkAndSweep for Function<'static> {
             Function::BuiltinConstructorFunction(x) => x.sweep_values(compactions),
             Function::BuiltinPromiseResolvingFunction(x) => x.sweep_values(compactions),
             Function::BuiltinPromiseFinallyFunction(x) => x.sweep_values(compactions),
-            Function::BuiltinProxyRevokerFunction => todo!(),
+            Function::BuiltinProxyRevokerFunction(x) => x.sweep_values(compactions),
+            Function::Proxy(x) => x.sweep_values(compactions),
         }
     }
 }
@@ -606,7 +753,8 @@ impl<'a> From<Function<'a>> for Value<'a> {
                 Self::BuiltinPromiseResolvingFunction(d)
             }
             Function::BuiltinPromiseFinallyFunction(d) => Self::BuiltinPromiseFinallyFunction(d),
-            Function::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
+            Function::BuiltinProxyRevokerFunction(d) => Self::BuiltinProxyRevokerFunction(d),
+            Function::Proxy(d) => Self::Proxy(d),
         }
     }
 }
@@ -620,7 +768,8 @@ impl<'a> From<Function<'a>> for HeapRootData {
             Function::BuiltinConstructorFunction(d) => Self::from(d),
             Function::BuiltinPromiseResolvingFunction(d) => Self::from(d),
             Function::BuiltinPromiseFinallyFunction(d) => Self::from(d),
-            Function::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
+            Function::BuiltinProxyRevokerFunction(d) => Self::from(d),
+            Function::Proxy(d) => Self::from(d),
         }
     }
 }
@@ -638,7 +787,7 @@ impl<'a> TryFrom<Value<'a>> for Function<'a> {
             Value::BuiltinPromiseFinallyFunction(data) => {
                 Ok(Self::BuiltinPromiseFinallyFunction(data))
             }
-            Value::BuiltinProxyRevokerFunction => Ok(Self::BuiltinProxyRevokerFunction),
+            Value::BuiltinProxyRevokerFunction(data) => Ok(Self::BuiltinProxyRevokerFunction(data)),
             _ => Err(()),
         }
     }
@@ -660,7 +809,11 @@ impl TryFrom<HeapRootData> for Function<'_> {
             HeapRootData::BuiltinPromiseFinallyFunction(data) => {
                 Ok(Self::BuiltinPromiseFinallyFunction(data))
             }
-            HeapRootData::BuiltinProxyRevokerFunction => Ok(Self::BuiltinProxyRevokerFunction),
+            HeapRootData::BuiltinProxyRevokerFunction(data) => {
+                Ok(Self::BuiltinProxyRevokerFunction(data))
+            }
+            // Note: a rooted Function knows that its Proxy is callable.
+            HeapRootData::Proxy(data) => Ok(Self::Proxy(data)),
             _ => Err(()),
         }
     }
@@ -676,7 +829,8 @@ impl<'a> From<Function<'a>> for Object<'a> {
                 Self::BuiltinPromiseResolvingFunction(f)
             }
             Function::BuiltinPromiseFinallyFunction(f) => Self::BuiltinPromiseFinallyFunction(f),
-            Function::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
+            Function::BuiltinProxyRevokerFunction(f) => Self::BuiltinProxyRevokerFunction(f),
+            Function::Proxy(f) => Self::Proxy(f),
         }
     }
 }
@@ -694,7 +848,9 @@ impl<'a> TryFrom<Object<'a>> for Function<'a> {
             Object::BuiltinPromiseFinallyFunction(data) => {
                 Ok(Self::BuiltinPromiseFinallyFunction(data))
             }
-            Object::BuiltinProxyRevokerFunction => Ok(Self::BuiltinProxyRevokerFunction),
+            Object::BuiltinProxyRevokerFunction(data) => {
+                Ok(Self::BuiltinProxyRevokerFunction(data))
+            }
             _ => Err(()),
         }
     }

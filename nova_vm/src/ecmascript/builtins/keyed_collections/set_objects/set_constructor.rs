@@ -62,7 +62,7 @@ impl SetConstructor {
             ));
         };
         // 2. Let set be ? OrdinaryCreateFromConstructor(NewTarget, "%Set.prototype%", « [[SetData]] »).
-        let new_target = Function::try_from(new_target).unwrap();
+        let new_target = Function::from_new_target(new_target);
         // 4. If iterable is either undefined or null, return set.
         if iterable.is_undefined() || iterable.is_null() {
             return ordinary_create_from_constructor(
@@ -100,7 +100,7 @@ impl SetConstructor {
         .unbind()?
         .bind(gc.nogc());
         // 6. If IsCallable(adder) is false, throw a TypeError exception.
-        let Some(adder) = is_callable(adder.unbind(), gc.nogc()) else {
+        let Some(adder) = is_callable(agent, adder.unbind(), gc.nogc()) else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Invalid adder function",

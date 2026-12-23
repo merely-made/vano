@@ -110,7 +110,7 @@ impl NumberConstructor {
 
         let n = n.scope(agent, gc.nogc());
 
-        let new_target = Function::try_from(new_target).unwrap();
+        let new_target = Function::from_new_target(new_target);
 
         // 4. Let O be ? OrdinaryCreateFromConstructor(NewTarget, "%Number.prototype%", « [[NumberData]] »).
         let o = PrimitiveObject::try_from(

@@ -31,13 +31,14 @@ use crate::{
     ecmascript::{
         Agent, Array, ArrayIterator, AsyncGenerator, BUILTIN_STRING_MEMORY, BigInt, BoundFunction,
         BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
-        BuiltinPromiseResolvingFunction, ECMAScriptFunction, EmbedderObject, Error,
-        FinalizationRegistry, Function, Generator, HeapBigInt, HeapNumber, HeapString, JsResult,
-        Map, MapIterator, MappedArguments, Module, Number, Numeric, Object, OrdinaryObject,
-        Primitive, PrimitiveObject, Promise, Proxy, SmallBigInt, SmallF64, SmallInteger,
-        SmallString, String, StringIterator, Symbol, TryResult, UnmappedArguments, to_big_int,
-        to_big_int64, to_big_uint64, to_int8, to_int16, to_int32, to_number, to_numeric, to_string,
-        to_uint8, to_uint8_clamp, to_uint16, to_uint32, try_result_into_js, try_to_string,
+        BuiltinPromiseResolvingFunction, BuiltinProxyRevokerFunction, ECMAScriptFunction,
+        EmbedderObject, Error, FinalizationRegistry, Function, Generator, HeapBigInt, HeapNumber,
+        HeapString, JsResult, Map, MapIterator, MappedArguments, Module, Number, Numeric, Object,
+        OrdinaryObject, Primitive, PrimitiveObject, Promise, Proxy, SmallBigInt, SmallF64,
+        SmallInteger, SmallString, String, StringIterator, Symbol, TryResult, UnmappedArguments,
+        to_big_int, to_big_int64, to_big_uint64, to_int8, to_int16, to_int32, to_number,
+        to_numeric, to_string, to_uint8, to_uint8_clamp, to_uint16, to_uint32, try_result_into_js,
+        try_to_string,
     },
     engine::{
         Bindable, GcScope, HeapRootData, HeapRootRef, NoGcScope, Rootable, Scoped, bindable_handle,
@@ -168,8 +169,8 @@ pub enum Value<'a> {
     BuiltinPromiseResolvingFunction(BuiltinPromiseResolvingFunction<'a>),
     /// Special functions created as part of `Promise.prototype.finally`.
     BuiltinPromiseFinallyFunction(BuiltinPromiseFinallyFunction<'a>),
-    /// Placeholder.
-    BuiltinProxyRevokerFunction,
+    /// Special functions created as part of `Proxy.revocable`.
+    BuiltinProxyRevokerFunction(BuiltinProxyRevokerFunction<'a>),
 
     /// Primitive objects are special objects that hold a primitive value in their
     /// internal data.
@@ -457,8 +458,9 @@ pub(crate) const BUILTIN_PROMISE_RESOLVING_FUNCTION_DISCRIMINANT: u8 = value_dis
 pub(crate) const BUILTIN_PROMISE_FINALLY_FUNCTION_DISCRIMINANT: u8 = value_discriminant(
     Value::BuiltinPromiseFinallyFunction(BuiltinPromiseFinallyFunction::_DEF),
 );
-pub(crate) const BUILTIN_PROXY_REVOKER_FUNCTION: u8 =
-    value_discriminant(Value::BuiltinProxyRevokerFunction);
+pub(crate) const BUILTIN_PROXY_REVOKER_FUNCTION_DISCRIMINANT: u8 = value_discriminant(
+    Value::BuiltinProxyRevokerFunction(BuiltinProxyRevokerFunction::_DEF),
+);
 pub(crate) const PRIMITIVE_OBJECT_DISCRIMINANT: u8 =
     value_discriminant(Value::PrimitiveObject(PrimitiveObject::_DEF));
 pub(crate) const ARGUMENTS_DISCRIMINANT: u8 =
@@ -691,7 +693,8 @@ impl<'a> Value<'a> {
         super::Object::try_from(self).is_ok()
     }
 
-    /// Returns `true` if this is a JavaScript function.
+    /// Returns `true` if this is a JavaScript function. A Proxy is not one,
+    /// not even if it can be called.
     pub fn is_function(self) -> bool {
         Function::try_from(self).is_ok()
     }
@@ -1119,7 +1122,9 @@ impl Rootable for Value<'_> {
             Self::BuiltinPromiseFinallyFunction(builtin_promise_finally_function) => {
                 Err(HeapRootData::from(builtin_promise_finally_function))
             }
-            Self::BuiltinProxyRevokerFunction => Err(HeapRootData::BuiltinProxyRevokerFunction),
+            Self::BuiltinProxyRevokerFunction(builtin_proxy_revoker_function) => {
+                Err(HeapRootData::from(builtin_proxy_revoker_function))
+            }
             Self::PrimitiveObject(primitive_object) => Err(HeapRootData::from(primitive_object)),
             Self::Arguments(ordinary_object) => Err(HeapRootData::from(ordinary_object)),
             Self::MappedArguments(arguments) => Err(HeapRootData::from(arguments)),
@@ -1253,7 +1258,7 @@ impl Rootable for Value<'_> {
             HeapRootData::BuiltinConstructorFunction(f) => Some(Self::from(f)),
             HeapRootData::BuiltinPromiseResolvingFunction(f) => Some(Self::from(f)),
             HeapRootData::BuiltinPromiseFinallyFunction(f) => Some(Self::from(f)),
-            HeapRootData::BuiltinProxyRevokerFunction => Some(Self::BuiltinProxyRevokerFunction),
+            HeapRootData::BuiltinProxyRevokerFunction(f) => Some(Self::from(f)),
             HeapRootData::PrimitiveObject(o) => Some(Self::from(o)),
             HeapRootData::Arguments(o) => Some(Self::from(o)),
             HeapRootData::MappedArguments(o) => Some(Self::from(o)),
@@ -1494,7 +1499,7 @@ impl HeapMarkAndSweep for Value<'static> {
             Self::BuiltinConstructorFunction(data) => data.mark_values(queues),
             Self::BuiltinPromiseResolvingFunction(data) => data.mark_values(queues),
             Self::BuiltinPromiseFinallyFunction(data) => data.mark_values(queues),
-            Self::BuiltinProxyRevokerFunction => todo!(),
+            Self::BuiltinProxyRevokerFunction(data) => data.mark_values(queues),
             Self::AsyncGenerator(data) => data.mark_values(queues),
             Self::ArrayIterator(data) => data.mark_values(queues),
             #[cfg(feature = "set")]
@@ -1617,7 +1622,7 @@ impl HeapMarkAndSweep for Value<'static> {
             Self::BuiltinConstructorFunction(data) => data.sweep_values(compactions),
             Self::BuiltinPromiseResolvingFunction(data) => data.sweep_values(compactions),
             Self::BuiltinPromiseFinallyFunction(data) => data.sweep_values(compactions),
-            Self::BuiltinProxyRevokerFunction => todo!(),
+            Self::BuiltinProxyRevokerFunction(data) => data.sweep_values(compactions),
             Self::AsyncGenerator(data) => data.sweep_values(compactions),
             Self::ArrayIterator(data) => data.sweep_values(compactions),
             #[cfg(feature = "set")]
@@ -1641,7 +1646,7 @@ fn map_object_to_static_string_repr(value: Value) -> String<'static> {
         | Object::BuiltinConstructorFunction(_)
         | Object::BuiltinPromiseResolvingFunction(_)
         | Object::BuiltinPromiseFinallyFunction(_)
-        | Object::BuiltinProxyRevokerFunction => BUILTIN_STRING_MEMORY._object_Function_,
+        | Object::BuiltinProxyRevokerFunction(_) => BUILTIN_STRING_MEMORY._object_Function_,
         Object::Arguments(_) | Object::MappedArguments(_) => {
             BUILTIN_STRING_MEMORY._object_Arguments_
         }

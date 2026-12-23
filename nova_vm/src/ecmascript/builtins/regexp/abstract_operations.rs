@@ -393,7 +393,7 @@ fn reg_exp_exec_prepare<'a>(
     }
 
     // 2. If IsCallable(exec) is true, then
-    if let Some(exec) = is_callable(exec, gc.nogc()) {
+    if let Some(exec) = is_callable(agent, exec, gc.nogc()) {
         // a. Let result be ? Call(exec, R, « S »).
         let result = call_function(
             agent,

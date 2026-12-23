@@ -178,7 +178,7 @@ impl DateConstructor {
         // 6. Let O be ? OrdinaryCreateFromConstructor(NewTarget, "%Date.prototype%", « [[DateValue]] »).
         let o = Date::try_from(ordinary_create_from_constructor(
             agent,
-            Function::try_from(new_target).unwrap(),
+            Function::from_new_target(new_target),
             ProtoIntrinsics::Date,
             gc,
         )?)

@@ -4,7 +4,7 @@ use wtf8::Wtf8Buf;
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, ExceptionType, JsError, JsResult, Number, Object, String, Value,
-        call, get, is_callable_value, to_object, to_property_key_primitive, to_string,
+        call, get, is_callable, to_object, to_property_key_primitive, to_string,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped, trivially_bindable},
 };
@@ -44,7 +44,7 @@ impl<'scope> Replacer<'scope> {
         value: Scoped<'scope, Value<'static>>,
         mut gc: GcScope<'gc, 'scope>,
     ) -> JsResult<'gc, Self> {
-        if is_callable_value(agent, value.get(agent), gc.nogc()) {
+        if is_callable(agent, value.get(agent), gc.nogc()).is_some() {
             return Ok(Self::Function(value));
         }
         let template = to_string(agent, value.get(agent), gc.reborrow()).unbind()?;
