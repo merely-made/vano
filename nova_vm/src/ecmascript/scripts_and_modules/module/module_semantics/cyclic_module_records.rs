@@ -664,10 +664,13 @@ pub(crate) fn inner_module_linking<'a>(
         return Ok(index);
     };
     // 2. If module.[[Status]] is one of linking, linked, evaluating-async, or evaluated, then
+    // NOTE: A host function may link modules while one of them is being
+    // evaluated. That one is linked.
     if matches!(
         module.status(agent),
         CyclicModuleRecordStatus::Linking
             | CyclicModuleRecordStatus::Linked
+            | CyclicModuleRecordStatus::Evaluating
             | CyclicModuleRecordStatus::EvaluatingAsync
             | CyclicModuleRecordStatus::Evaluated
     ) {
@@ -708,6 +711,7 @@ pub(crate) fn inner_module_linking<'a>(
                 required_module.status(agent),
                 CyclicModuleRecordStatus::Linking
                     | CyclicModuleRecordStatus::Linked
+                    | CyclicModuleRecordStatus::Evaluating
                     | CyclicModuleRecordStatus::EvaluatingAsync
                     | CyclicModuleRecordStatus::Evaluated
             ));

@@ -926,6 +926,7 @@ impl AbstractModuleMethods for SourceTextModule<'_> {
             module.status(agent),
             CyclicModuleRecordStatus::Unlinked
                 | CyclicModuleRecordStatus::Linked
+                | CyclicModuleRecordStatus::Evaluating
                 | CyclicModuleRecordStatus::EvaluatingAsync
                 | CyclicModuleRecordStatus::Evaluated
         ));
@@ -954,6 +955,7 @@ impl AbstractModuleMethods for SourceTextModule<'_> {
         debug_assert!(matches!(
             module.status(agent),
             CyclicModuleRecordStatus::Linked
+                | CyclicModuleRecordStatus::Evaluating
                 | CyclicModuleRecordStatus::EvaluatingAsync
                 | CyclicModuleRecordStatus::Evaluated
         ));

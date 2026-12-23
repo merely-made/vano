@@ -177,7 +177,8 @@ impl<'m> AbstractModule<'m> {
 
     /// ### Link ( )
     ///
-    /// Links this module and its dependencies.
+    /// Links this module and its dependencies. Does nothing if that was done
+    /// before, also while the module is being evaluated.
     ///
     /// ## Panics
     ///

@@ -6,6 +6,7 @@
 //! `import()` calls after they were made.
 
 use std::{
+    any::Any,
     cell::RefCell,
     collections::{HashMap, VecDeque},
     fmt,
@@ -14,10 +15,11 @@ use std::{
 
 use nova_vm::{
     ecmascript::{
-        AbstractModule, Agent, AgentOptions, BindingName, ExceptionType, GcAgent,
-        GraphLoadingStateRecord, HostDefined, HostHooks, Job, JsError, JsResult, ModuleRequest,
-        Promise, Referrer, ResolvedBinding, String as JsString, Value,
-        finish_loading_imported_module, parse_module,
+        AbstractModule, Agent, AgentOptions, ArgumentsList, Behaviour, BindingName,
+        BuiltinFunctionArgs, ExceptionType, GcAgent, GraphLoadingStateRecord, HostDefined,
+        HostHooks, InternalMethods, Job, JsError, JsResult, ModuleRequest, Promise,
+        PropertyDescriptor, PropertyKey, Referrer, ResolvedBinding, String as JsString, Value,
+        create_builtin_function, finish_loading_imported_module, parse_module, unwrap_try,
     },
     engine::{Bindable, GcScope, Global, NoGcScope},
 };
@@ -56,6 +58,10 @@ impl HostHooks for GraphHost {
 
     fn enqueue_timeout_job(&self, job: Job, _milliseconds: u64) {
         self.jobs.borrow_mut().push_back(job);
+    }
+
+    fn get_host_data(&self) -> &dyn Any {
+        self
     }
 
     fn load_imported_module<'gc>(
@@ -352,6 +358,65 @@ fn a_host_can_link_and_run_a_module() {
             assert_eq!(describe(agent, result, gc.reborrow()), "threw Error: c");
         }
         assert_eq!(evaluate(agent, "lines.join()", gc.reborrow()), "b,c");
+    });
+}
+
+/// Links "running" and "late", and returns the namespace of "running".
+fn link<'gc>(
+    agent: &mut Agent,
+    _: Value,
+    _: ArgumentsList,
+    gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, Value<'gc>> {
+    let gc = gc.into_nogc();
+    let host: &GraphHost = agent.get_host_data().downcast_ref().unwrap();
+    let modules = ["running", "late"].map(|name| host.module(agent, name, gc));
+    for module in modules {
+        module.link(agent, gc)?;
+    }
+    Ok(modules[0].module_namespace(agent, gc).into())
+}
+
+#[test]
+fn a_host_can_link_to_a_module_that_is_running() {
+    let modules = [
+        (
+            "running",
+            "export let early = 'early';
+             const ns = link();
+             log(ns.early);
+             try { ns.later; } catch (error) { log(error.name); }
+             export let later = 'later';",
+        ),
+        (
+            "late",
+            "import { early, later } from 'running'; log(early + later);",
+        ),
+    ];
+    with_host(|host, agent, mut gc| {
+        let function = create_builtin_function(
+            agent,
+            Behaviour::Regular(link),
+            BuiltinFunctionArgs::new(0, "link"),
+            gc.nogc(),
+        );
+        let global = agent.current_realm(gc.nogc()).global_object(agent);
+        let key = PropertyKey::from_static_str(agent, "link", gc.nogc());
+        let descriptor = PropertyDescriptor::new_prototype_method_descriptor(function);
+        unwrap_try(global.try_define_own_property(agent, key, descriptor, None, gc.nogc()));
+
+        host.load(agent, "late", &modules, gc.nogc());
+        for name in ["running", "late"] {
+            let module = host.module(agent, name, gc.nogc()).unbind();
+            assert!(module.link(agent, gc.nogc()).is_ok());
+            let promise = module.evaluate(agent, gc.reborrow()).unbind();
+            let result = promise.try_get_result(agent, gc.nogc());
+            assert!(matches!(result, Some(Ok(_))), "{name}");
+        }
+        assert_eq!(
+            evaluate(agent, "lines.join()", gc.reborrow()),
+            "early,ReferenceError,earlylater"
+        );
     });
 }
 
