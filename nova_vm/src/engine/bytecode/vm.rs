@@ -21,7 +21,7 @@ use crate::{
     engine::{
         Bindable, GcScope, NoGcScope, Scopable, Scoped, bindable_handle,
         bytecode::{
-            Executable, IndexType, Instruction, InstructionIter, instructions::Instr,
+            DYNAMIC_ARGUMENT_COUNT, Executable, Instruction, InstructionIter, instructions::Instr,
             iterator::VmIteratorRecord,
         },
     },
@@ -801,7 +801,7 @@ impl Vm {
             Instruction::IteratorRestIntoArray => execute_iterator_rest_into_array(agent, vm, gc)?,
             Instruction::IteratorClose => execute_iterator_close(agent, vm, gc)?,
             Instruction::AsyncIteratorClose => {
-                if execute_async_iterator_close(agent, vm, gc)? {
+                if execute_async_iterator_close(agent, vm, instr, gc)? {
                     return Ok(ContinuationKind::Await);
                 }
             }
@@ -827,13 +827,13 @@ impl Vm {
 
     fn get_call_args<'gc>(&mut self, instr: Instr, _gc: NoGcScope<'gc, '_>) -> Vec<Value<'gc>> {
         let instr_arg0 = instr.get_first_arg();
-        if instr_arg0 != IndexType::MAX {
-            // Static number of arguments less than IndexType::MAX.
+        if instr_arg0 != DYNAMIC_ARGUMENT_COUNT {
+            // Static number of arguments less than DYNAMIC_ARGUMENT_COUNT.
             let arg_count = instr_arg0 as usize;
             debug_assert!(self.stack.len() >= arg_count);
             self.stack.split_off(self.stack.len() - arg_count)
         } else {
-            // Dynamic number of arguments, or exactly IndexType::MAX or more
+            // Dynamic number of arguments, or exactly DYNAMIC_ARGUMENT_COUNT or more
             // arguments. In this case the number of arguments is stored in the
             // result register for us. Additionally, an extra accumulator value
             // is stored on the stack before the arguments.

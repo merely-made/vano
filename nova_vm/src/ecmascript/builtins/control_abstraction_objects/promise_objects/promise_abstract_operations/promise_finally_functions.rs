@@ -105,7 +105,7 @@ impl<'a> FunctionInternalProperties<'a> for BuiltinPromiseFinallyFunction<'a> {
         &String::EMPTY_STRING
     }
 
-    fn get_length(self, agent: &Agent) -> u8 {
+    fn get_length(self, agent: &Agent) -> u32 {
         match self.get(agent).resolve_type {
             PromiseFinallyFunctionType::ResolveFinally { .. }
             | PromiseFinallyFunctionType::RejectFinally { .. } => 1,

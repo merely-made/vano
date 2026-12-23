@@ -36,7 +36,7 @@ where
     fn get_name(self, agent: &Agent) -> &String<'a>;
 
     /// Value of the 'length' property.
-    fn get_length(self, agent: &Agent) -> u8;
+    fn get_length(self, agent: &Agent) -> u32;
 
     fn get_function_backing_object(self, agent: &Agent) -> Option<OrdinaryObject<'static>>;
 

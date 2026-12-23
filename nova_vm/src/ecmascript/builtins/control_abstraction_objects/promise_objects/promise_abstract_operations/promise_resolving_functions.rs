@@ -83,7 +83,7 @@ impl<'a> FunctionInternalProperties<'a> for BuiltinPromiseResolvingFunction<'a> 
         &String::EMPTY_STRING
     }
 
-    fn get_length(self, _: &Agent) -> u8 {
+    fn get_length(self, _: &Agent) -> u32 {
         1
     }
 

@@ -400,7 +400,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
             });
             ctx.add_instruction_with_immediate(
                 Instruction::ClassDefineDefaultConstructor,
-                index.into(),
+                index as usize,
             );
             index
         };

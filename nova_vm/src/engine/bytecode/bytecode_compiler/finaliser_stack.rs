@@ -472,7 +472,12 @@ pub(super) fn compile_sync_iterator_exit(executable: &mut ExecutableContext) {
 /// awaited.
 pub(super) fn compile_async_iterator_exit(executable: &mut ExecutableContext) {
     compile_loop_exit(executable);
-    executable.add_instruction(Instruction::AsyncIteratorClose);
+    compile_async_iterator_close(executable);
+}
+
+/// Helper method to compile AsyncIteratorClose with a normal completion.
+pub(super) fn compile_async_iterator_close(executable: &mut ExecutableContext) {
+    let jump_to_closed = executable.add_instruction_with_jump_slot(Instruction::AsyncIteratorClose);
     // If async iterator close returned a Value, then it'll push the previous
     // result value into the stack and perform an implicit Await.
     // We should verify that the result of the await is an object, and then
@@ -483,6 +488,7 @@ pub(super) fn compile_async_iterator_exit(executable: &mut ExecutableContext) {
         error_message.to_property_key(),
     );
     executable.add_instruction(Instruction::Store);
+    executable.set_jump_target_here(jump_to_closed);
 }
 
 impl ControlFlowSwitchEntry {

@@ -32,13 +32,24 @@ use crate::{
 use super::{
     executable_context::ExecutableContext,
     finaliser_stack::{
-        ControlFlowFinallyEntry, ControlFlowStackEntry, compile_async_iterator_exit,
-        compile_iterator_pop,
+        ControlFlowFinallyEntry, ControlFlowStackEntry, compile_async_iterator_close,
+        compile_async_iterator_exit, compile_iterator_pop,
     },
     function_declaration_instantiation,
 };
 
-pub(crate) type IndexType = u16;
+/// Type of an instruction's operand.
+///
+/// Operands take 16 bits in the bytecode. If one of an instruction's operands
+/// doesn't fit, then the instruction is written with [`WIDE_OPERANDS`] before
+/// it and its operands take 32 bits.
+///
+/// [`WIDE_OPERANDS`]: crate::engine::bytecode::instructions::WIDE_OPERANDS
+pub(crate) type IndexType = u32;
+
+/// Operand of a call instruction whose number of arguments is found in the
+/// result register.
+pub(crate) const DYNAMIC_ARGUMENT_COUNT: IndexType = u16::MAX as IndexType;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum NamedEvaluationParameter {
@@ -858,6 +869,11 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
         } else if !self.is_unreachable() {
             compile_sync_iterator_exit(&mut self.executable);
         }
+    }
+
+    /// Close the current async iterator with a normal completion.
+    pub(super) fn close_async_iterator(&mut self) {
+        compile_async_iterator_close(&mut self.executable);
     }
 
     /// Get an iterator for array destructuring and push it into the iterator

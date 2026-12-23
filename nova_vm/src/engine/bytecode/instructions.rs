@@ -503,7 +503,8 @@ pub(crate) enum Instruction {
     IteratorRestIntoArray,
     /// Perform CloseIterator on the current iterator
     IteratorClose,
-    /// Perform AsyncCloseIterator on the current iterator
+    /// Perform AsyncCloseIterator on the current iterator. If there is nothing
+    /// to await, jump to the provided instruction.
     AsyncIteratorClose,
     /// Perform CloseIterator on the current iterator with the current result
     /// as a thrown value.
@@ -568,7 +569,8 @@ impl Instruction {
     pub const fn argument_count(self) -> u8 {
         match self {
             // Number of repetitions and lexical status
-            Self::BeginSimpleArrayBindingPattern
+            Self::AsyncIteratorClose
+            | Self::BeginSimpleArrayBindingPattern
             | Self::BindingPatternBindNamed
             | Self::BindingPatternBindToIndex
             | Self::ClassDefineConstructor
@@ -628,16 +630,10 @@ impl Instruction {
         }
     }
 
+    /// Returns true if both arguments together are one number.
     pub(crate) fn has_double_arg(self) -> bool {
         debug_assert_eq!(self.argument_count(), 2);
-        matches!(
-            self,
-            Self::IteratorStepValue
-                | Self::Jump
-                | Self::JumpIfNot
-                | Self::JumpIfTrue
-                | Self::PushExceptionJumpTarget
-        )
+        self.has_jump_slot()
     }
 
     pub const fn has_cache_index(self) -> bool {
@@ -708,7 +704,8 @@ impl Instruction {
     pub const fn has_jump_slot(self) -> bool {
         matches!(
             self,
-            Self::IteratorComplete
+            Self::AsyncIteratorClose
+                | Self::IteratorComplete
                 | Self::IteratorThrow
                 | Self::IteratorReturn
                 | Self::Jump
@@ -725,11 +722,16 @@ impl Instruction {
     }
 }
 
+/// Stands before an instruction whose operands take 32 bits instead of 16.
+///
+/// This is not the value of any instruction.
+pub(crate) const WIDE_OPERANDS: u8 = u8::MAX;
+
 #[derive(Clone, Copy)]
 union InstructionArgs {
     none: (),
-    single_arg: u16,
-    two_args: [u16; 2],
+    single_arg: IndexType,
+    two_args: [IndexType; 2],
     double_arg: u32,
 }
 
@@ -755,7 +757,7 @@ impl Instr {
         *ip += 1;
         // NOTE: we read IP here.
         let Ok(kind) = Instruction::try_from(instructions[cur_ip]) else {
-            panic_invalid_instruction()
+            return Some(Self::consume_wide_instruction(instructions, ip));
         };
 
         let arg_count = kind.argument_count() as usize;
@@ -771,7 +773,7 @@ impl Instr {
                 let Some(arg_slice) = bytes.first_chunk::<2>() else {
                     panic_invalid_instruction()
                 };
-                let arg0 = IndexType::from_ne_bytes(*arg_slice);
+                let arg0 = u16::from_ne_bytes(*arg_slice) as IndexType;
                 Some(Instr::new_with_arg(kind, arg0))
             }
             2 => {
@@ -783,10 +785,45 @@ impl Instr {
                     let arg = u32::from_ne_bytes(*arg_slice);
                     Some(Instr::new_with_double_arg(kind, arg))
                 } else {
-                    let arg0 = IndexType::from_ne_bytes([arg_slice[0], arg_slice[1]]);
-                    let arg1 = IndexType::from_ne_bytes([arg_slice[2], arg_slice[3]]);
+                    let arg0 = u16::from_ne_bytes([arg_slice[0], arg_slice[1]]) as IndexType;
+                    let arg1 = u16::from_ne_bytes([arg_slice[2], arg_slice[3]]) as IndexType;
                     Some(Instr::new_with_two_args(kind, arg0, arg1))
                 }
+            }
+            _ => panic_invalid_instruction(),
+        }
+    }
+
+    /// Read an instruction that stands after [`WIDE_OPERANDS`].
+    ///
+    /// `ip` points past the byte that wasn't an instruction.
+    #[cold]
+    #[inline(never)]
+    fn consume_wide_instruction(instructions: &[u8], ip: &mut usize) -> Instr {
+        debug_assert_eq!(instructions[*ip - 1], WIDE_OPERANDS);
+        let Some((kind, bytes)) = instructions[*ip..].split_first() else {
+            panic_invalid_instruction()
+        };
+        let Ok(kind) = Instruction::try_from(*kind) else {
+            panic_invalid_instruction()
+        };
+        *ip += 1;
+        match kind.argument_count() {
+            1 => {
+                *ip += 4;
+                let Some(arg_slice) = bytes.first_chunk::<4>() else {
+                    panic_invalid_instruction()
+                };
+                Instr::new_with_arg(kind, IndexType::from_ne_bytes(*arg_slice))
+            }
+            2 if !kind.has_double_arg() => {
+                *ip += 8;
+                let Some([a0, a1, a2, a3, b0, b1, b2, b3]) = bytes.first_chunk::<8>() else {
+                    panic_invalid_instruction()
+                };
+                let arg0 = IndexType::from_ne_bytes([*a0, *a1, *a2, *a3]);
+                let arg1 = IndexType::from_ne_bytes([*b0, *b1, *b2, *b3]);
+                Instr::new_with_two_args(kind, arg0, arg1)
             }
             _ => panic_invalid_instruction(),
         }
@@ -799,14 +836,14 @@ impl Instr {
         }
     }
 
-    pub(crate) fn new_with_arg(kind: Instruction, arg: u16) -> Self {
+    pub(crate) fn new_with_arg(kind: Instruction, arg: IndexType) -> Self {
         Self {
             kind,
             args: InstructionArgs { single_arg: arg },
         }
     }
 
-    pub(crate) fn new_with_two_args(kind: Instruction, arg1: u16, arg2: u16) -> Self {
+    pub(crate) fn new_with_two_args(kind: Instruction, arg1: IndexType, arg2: IndexType) -> Self {
         Self {
             kind,
             args: InstructionArgs {
@@ -824,11 +861,11 @@ impl Instr {
 
     pub(crate) fn get_first_arg(&self) -> IndexType {
         match self.kind.argument_count() {
-            // SAFETY: one u16 arg is guaranteed.
+            // SAFETY: one arg is guaranteed.
             1 => unsafe { self.args.single_arg },
             2 => {
                 debug_assert!(!self.kind.has_double_arg());
-                // SAFETY: two u16 args are guaranteed.
+                // SAFETY: two args are guaranteed.
                 unsafe { self.args.two_args[0] }
             }
             _ => panic_no_argument(),
@@ -843,7 +880,7 @@ impl Instr {
         match self.kind.argument_count() {
             2 => {
                 debug_assert!(!self.kind.has_double_arg());
-                // SAFETY: two u16 args are guaranteed.
+                // SAFETY: two args are guaranteed.
                 unsafe { self.args.two_args[1] as usize }
             }
             _ => panic_not_two_arguments(),
@@ -852,11 +889,11 @@ impl Instr {
 
     pub(crate) fn get_first_bool(&self) -> bool {
         let first_arg = match self.kind.argument_count() {
-            // SAFETY: one u16 arg is guaranteed.
+            // SAFETY: one arg is guaranteed.
             1 => unsafe { self.args.single_arg },
             2 => {
                 debug_assert!(!self.kind.has_double_arg());
-                // SAFETY: two u16 args are guaranteed.
+                // SAFETY: two args are guaranteed.
                 unsafe { self.args.two_args[1] }
             }
             _ => panic_not_two_arguments(),
@@ -872,7 +909,7 @@ impl Instr {
         match self.kind.argument_count() {
             2 => {
                 debug_assert!(!self.kind.has_double_arg());
-                // SAFETY: two u16 args are guaranteed.
+                // SAFETY: two args are guaranteed.
                 let second_arg = unsafe { self.args.two_args[1] };
                 if second_arg == 0 || second_arg == 1 {
                     second_arg == 1

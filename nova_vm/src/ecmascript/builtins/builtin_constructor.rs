@@ -51,7 +51,7 @@ impl<'a> FunctionInternalProperties<'a> for BuiltinConstructorFunction<'a> {
         &self.get(agent).class_name
     }
 
-    fn get_length(self, _: &Agent) -> u8 {
+    fn get_length(self, _: &Agent) -> u32 {
         unreachable!();
     }
 

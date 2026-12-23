@@ -1695,7 +1695,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::ArrayE
     }
 }
 
-const MAX_STATIC_ARG_COUNT: usize = (IndexType::MAX - 1) as usize;
+const MAX_STATIC_ARG_COUNT: usize = (DYNAMIC_ARGUMENT_COUNT - 1) as usize;
 fn prep_arguments<'s>(
     ctx: &mut CompileContext<'_, 's, '_, '_>,
     arguments: &'s [ast::Argument<'s>],
@@ -1782,9 +1782,9 @@ fn compile_arguments<'s>(
         // stack: [...args, num]
         num_arguments.read(ctx);
         // result: num; stack: [...args, num]
-        IndexType::MAX as usize
+        DYNAMIC_ARGUMENT_COUNT as usize
     } else {
-        debug_assert!(stack_values.len() < MAX_STATIC_ARG_COUNT);
+        debug_assert!(stack_values.len() <= MAX_STATIC_ARG_COUNT);
         stack_values.len()
     };
 
@@ -2675,17 +2675,7 @@ fn compile_delegate_yield_expression<'s>(
         // 3. If generatorKind is async,
         if generator_kind_is_async {
             // perform ? AsyncIteratorClose(iteratorRecord, closeCompletion).
-            ctx.add_instruction(Instruction::AsyncIteratorClose);
-            // If async iterator close returned a Value, then it'll push the previous
-            // result value into the stack and perform an implicit Await.
-            // We should verify that the result of the await is an object, and then
-            // return the original result.
-            let error_message = ctx.create_string("iterator.return() returned a non-object value");
-            ctx.add_instruction_with_identifier(
-                Instruction::VerifyIsObject,
-                error_message.to_property_key(),
-            );
-            ctx.add_instruction(Instruction::Store);
+            ctx.close_async_iterator();
         } else {
             // 4. Else, perform ? IteratorClose(iteratorRecord, closeCompletion).
             ctx.add_instruction(Instruction::IteratorClose);

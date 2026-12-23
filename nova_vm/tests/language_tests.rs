@@ -2,22 +2,50 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::{fs, path::PathBuf};
+use std::{cell::RefCell, collections::VecDeque, fmt, fs, path::PathBuf};
 
 use nova_vm::{
-    ecmascript::{
-        AgentOptions, DefaultHostHooks, GcAgent, String, parse_script, script_evaluation,
-    },
+    ecmascript::{AgentOptions, GcAgent, HostHooks, Job, String, parse_script, script_evaluation},
     engine::Bindable,
 };
 
+#[derive(Default)]
+struct JobQueue {
+    jobs: RefCell<VecDeque<Job>>,
+}
+
+impl fmt::Debug for JobQueue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JobQueue").finish_non_exhaustive()
+    }
+}
+
+impl HostHooks for JobQueue {
+    fn enqueue_generic_job(&self, job: Job) {
+        self.jobs.borrow_mut().push_back(job);
+    }
+
+    fn enqueue_promise_job(&self, job: Job) {
+        self.jobs.borrow_mut().push_back(job);
+    }
+
+    fn enqueue_timeout_job(&self, job: Job, _milliseconds: u64) {
+        self.jobs.borrow_mut().push_back(job);
+    }
+}
+
+/// Runs a test, which throws if something is wrong.
+///
+/// A test with an asynchronous part sets the global `asyncOutcome`, which has to
+/// be "done" after the last job.
 fn run_test_file(file_name: &str) {
     let d: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "sources", file_name]
         .iter()
         .collect();
     let contents = fs::read_to_string(d.clone()).expect("Should have been able to read the file");
 
-    let mut agent = GcAgent::new(AgentOptions::default(), &DefaultHostHooks);
+    let host: &'static JobQueue = Box::leak(Box::default());
+    let mut agent = GcAgent::new(AgentOptions::default(), host);
     let realm = agent.create_default_realm();
     agent.run_in_realm(&realm, |agent, mut gc| {
         let realm = agent.current_realm(gc.nogc());
@@ -30,6 +58,29 @@ fn run_test_file(file_name: &str) {
                 err.unbind().to_string(agent, gc).to_string_lossy(agent)
             )
         }
+        loop {
+            let Some(job) = host.jobs.borrow_mut().pop_front() else {
+                break;
+            };
+            job.run(agent, gc.reborrow())
+                .expect("Should have been able to run the job");
+        }
+        let outcome = String::from_static_str(
+            agent,
+            "'asyncOutcome' in globalThis ? asyncOutcome : 'done'",
+            gc.nogc(),
+        );
+        let outcome = agent
+            .run_script(outcome.unbind(), gc.reborrow())
+            .unwrap()
+            .unbind();
+        let outcome = outcome.string_repr(agent, gc);
+        assert_eq!(
+            outcome.to_string_lossy(agent),
+            "done",
+            "Test '{}'",
+            d.display()
+        );
     });
 }
 
@@ -193,4 +244,9 @@ fn reg_exp_text_tests() {
 #[cfg(feature = "date")]
 fn date_tests() {
     run_test_file("dates.test.js");
+}
+
+#[test]
+fn large_program_tests() {
+    run_test_file("largePrograms.test.js");
 }

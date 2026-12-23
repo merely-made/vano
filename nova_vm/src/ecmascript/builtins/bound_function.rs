@@ -151,7 +151,7 @@ impl<'a> FunctionInternalProperties<'a> for BoundFunction<'a> {
             .unwrap_or(&String::EMPTY_STRING)
     }
 
-    fn get_length(self, agent: &Agent) -> u8 {
+    fn get_length(self, agent: &Agent) -> u32 {
         self.get(agent).length
     }
 

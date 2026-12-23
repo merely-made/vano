@@ -380,7 +380,7 @@ impl<'a> FunctionInternalProperties<'a> for ECMAScriptFunction<'a> {
             .unwrap_or(&String::EMPTY_STRING)
     }
 
-    fn get_length(self, agent: &Agent) -> u8 {
+    fn get_length(self, agent: &Agent) -> u32 {
         self.get(agent).length
     }
 
@@ -928,7 +928,7 @@ pub(crate) fn ordinary_function_create<'gc>(
     // 21. Let len be the ExpectedArgumentCount of ParameterList.
     let len = expected_arguments_count(params.ast.formal_parameters());
     // 22. Perform SetFunctionLength(F, len).
-    set_ecmascript_function_length(agent, &mut function, len, gc).unwrap();
+    function.length = len;
     // Note: A function whose prototype is the default for its kind in the
     // current realm needs no backing object.
     if let Some(function_prototype) = params.function_prototype
@@ -974,7 +974,7 @@ pub(crate) fn ordinary_function_create<'gc>(
 }
 
 /// ### [15.1.5 Static Semantics: ExpectedArgumentCount](https://tc39.es/ecma262/#sec-static-semantics-expectedargumentcount)
-fn expected_arguments_count(params: &FormalParameters) -> usize {
+fn expected_arguments_count(params: &FormalParameters) -> u32 {
     // FormalParameterList : FormalParameterList , FormalParameter
 
     // 1. Let count be the ExpectedArgumentCount of FormalParameterList.
@@ -1260,29 +1260,6 @@ fn default_function_prototype(
         (true, false) => intrinsics.async_function_prototype().into(),
         (true, true) => intrinsics.async_generator_function_prototype().into(),
     }
-}
-
-/// ### [10.2.10 SetFunctionLength ( F, length )](https://tc39.es/ecma262/#sec-setfunctionlength)
-fn set_ecmascript_function_length<'a>(
-    agent: &mut Agent,
-    function: &mut ECMAScriptFunctionHeapData,
-    length: usize,
-    gc: NoGcScope<'a, '_>,
-) -> JsResult<'a, ()> {
-    // TODO: 1. Assert: F is an extensible object that does not have a "length" own property.
-
-    // 2. Perform ! DefinePropertyOrThrow(F, "length", PropertyDescriptor { [[Value]]: 𝔽(length), [[Writable]]: false, [[Enumerable]]: false, [[Configurable]]: true }).
-    if length > u8::MAX as usize {
-        return Err(agent.throw_exception_with_static_message(
-            ExceptionType::SyntaxError,
-            "Too many arguments in function call (only 255 allowed)",
-            gc,
-        ));
-    }
-    function.length = length as u8;
-
-    // 3. Return unused.
-    Ok(())
 }
 
 impl HeapMarkAndSweep for ECMAScriptFunction<'static> {

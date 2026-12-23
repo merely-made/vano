@@ -2,6 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use core::hash::{Hash, Hasher};
+
+use ahash::AHasher;
+use hashbrown::{HashTable, hash_table::Entry};
 use num_traits::Num;
 #[cfg(feature = "regexp")]
 use oxc_ast::ast::RegExpFlags;
@@ -15,12 +19,68 @@ use crate::{
     },
     engine::{
         Bindable, Executable, ExecutableHeapData, FunctionExpression, Instruction, NoGcScope,
-        bytecode::executable::{ArrowFunctionExpression, ClassInitializer},
+        bytecode::{
+            executable::{ArrowFunctionExpression, ClassInitializer},
+            instructions::WIDE_OPERANDS,
+        },
     },
     heap::CreateHeapData,
 };
 
 use super::{IndexType, JumpIndex};
+
+/// Items that instructions refer to by index. Each item is kept once.
+struct IndexedItems<T> {
+    items: Vec<T>,
+    /// Indexes of the items by the hash of the item. This is empty until there
+    /// are [`IndexedItems::MAX_SEARCHED_ITEMS`] items.
+    indexes: HashTable<usize>,
+}
+
+impl<T: Copy + PartialEq> IndexedItems<T> {
+    /// Looking at each of this many items is faster than hashing.
+    const MAX_SEARCHED_ITEMS: usize = 64;
+
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            indexes: HashTable::new(),
+        }
+    }
+
+    /// Get the index of the item, after adding it if it's new.
+    fn index_of(&mut self, item: T, hash: impl Fn(T) -> u64) -> usize {
+        let Self { items, indexes } = self;
+        if items.len() < Self::MAX_SEARCHED_ITEMS {
+            return items
+                .iter()
+                .position(|other| *other == item)
+                .unwrap_or_else(|| {
+                    items.push(item);
+                    items.len() - 1
+                });
+        }
+        if indexes.is_empty() {
+            for (index, item) in items.iter().enumerate() {
+                indexes.insert_unique(hash(*item), index, |index| hash(items[*index]));
+            }
+        }
+        let entry = indexes.entry(
+            hash(item),
+            |index| items[*index] == item,
+            |index| hash(items[*index]),
+        );
+        match entry {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let index = items.len();
+                entry.insert(index);
+                items.push(item);
+                index
+            }
+        }
+    }
+}
 
 /// Context for executable creation only. This struct contains the things
 /// needed for adding instructions and nothing else, no scope tracking and
@@ -36,9 +96,9 @@ pub(super) struct ExecutableContext<'agent, 'gc, 'scope> {
     /// Instructions being built
     instructions: Vec<u8>,
     /// Caches being built
-    caches: Vec<PropertyLookupCache<'gc>>,
+    caches: IndexedItems<PropertyLookupCache<'gc>>,
     /// Constants being built
-    constants: Vec<Value<'gc>>,
+    constants: IndexedItems<Value<'gc>>,
     /// Object Shapes being built
     shapes: Vec<ObjectShape<'gc>>,
     /// Function expressions being built
@@ -58,8 +118,8 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
             current_value_stack_depth: 0,
             current_instruction_pointer_is_unreachable: false,
             instructions: Vec::new(),
-            caches: Vec::new(),
-            constants: Vec::new(),
+            caches: IndexedItems::new(),
+            constants: IndexedItems::new(),
             shapes: Vec::new(),
             function_expressions: Vec::new(),
             arrow_function_expressions: Vec::new(),
@@ -150,8 +210,8 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
     pub(super) fn finish(self) -> Executable<'gc> {
         self.agent.heap.create(ExecutableHeapData {
             instructions: self.instructions.into_boxed_slice(),
-            caches: self.caches.unbind().into_boxed_slice(),
-            constants: self.constants.unbind().into_boxed_slice(),
+            caches: self.caches.items.unbind().into_boxed_slice(),
+            constants: self.constants.items.unbind().into_boxed_slice(),
             shapes: self.shapes.unbind().into_boxed_slice(),
             function_expressions: self.function_expressions.unbind().into_boxed_slice(),
             arrow_function_expressions: self.arrow_function_expressions.into_boxed_slice(),
@@ -196,50 +256,26 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
     }
 
     pub(super) fn add_cache(&mut self, cache: PropertyLookupCache<'gc>) -> usize {
-        let duplicate = self
-            .caches
-            .iter()
-            .enumerate()
-            .find(|item| item.1.eq(&cache))
-            .map(|(idx, _)| idx);
-
-        duplicate.unwrap_or_else(|| {
-            let index = self.caches.len();
-            self.caches.push(cache);
-            index
+        self.caches.index_of(cache, |cache| {
+            let mut hasher = AHasher::default();
+            cache.get_index().hash(&mut hasher);
+            hasher.finish()
         })
     }
 
     pub(super) fn add_constant(&mut self, constant: Value<'gc>) -> usize {
-        let duplicate = self
-            .constants
-            .iter()
-            .enumerate()
-            .find(|item| item.1.eq(&constant))
-            .map(|(idx, _)| idx);
-
-        duplicate.unwrap_or_else(|| {
-            let index = self.constants.len();
-            self.constants.push(constant);
-            index
+        let agent = &*self.agent;
+        self.constants.index_of(constant, |constant| {
+            let mut hasher = AHasher::default();
+            constant.hash(agent, &mut hasher);
+            hasher.finish()
         })
     }
 
     pub(super) fn add_identifier(&mut self, identifier: PropertyKey<'gc>) -> usize {
         // SAFETY: we do not want to convert integer keys to strings here.
         let identifier_value = unsafe { identifier.into_value_unchecked() };
-        let duplicate = self
-            .constants
-            .iter()
-            .enumerate()
-            .find(|item| item.1 == &identifier_value)
-            .map(|(idx, _)| idx);
-
-        duplicate.unwrap_or_else(|| {
-            let index = self.constants.len();
-            self.constants.push(identifier_value);
-            index
-        })
+        self.add_constant(identifier_value)
     }
 
     pub(super) fn add_shape(&mut self, shape: ObjectShape<'gc>) -> usize {
@@ -262,9 +298,7 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         instruction: Instruction,
         immediate: usize,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 1);
-        self.push_instruction(instruction);
-        self.add_index(immediate);
+        self.push_instruction_with_operands(instruction, [immediate]);
     }
 
     pub(super) fn add_instruction_with_constant(
@@ -272,11 +306,9 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         instruction: Instruction,
         constant: impl Into<Value<'gc>>,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 1);
         debug_assert!(instruction.has_constant_index());
-        self.push_instruction(instruction);
         let constant = self.add_constant(constant.into());
-        self.add_index(constant);
+        self.push_instruction_with_operands(instruction, [constant]);
     }
 
     pub(super) fn add_instruction_with_identifier(
@@ -284,11 +316,9 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         instruction: Instruction,
         identifier: PropertyKey<'gc>,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 1);
         debug_assert!(instruction.has_identifier_index());
-        self.push_instruction(instruction);
         let identifier = self.add_identifier(identifier);
-        self.add_index(identifier);
+        self.push_instruction_with_operands(instruction, [identifier]);
     }
 
     pub(super) fn add_instruction_with_cache(
@@ -296,11 +326,9 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         instruction: Instruction,
         cache: PropertyLookupCache<'gc>,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 1);
         debug_assert!(instruction.has_cache_index());
-        self.push_instruction(instruction);
         let cache = self.add_cache(cache);
-        self.add_index(cache);
+        self.push_instruction_with_operands(instruction, [cache]);
     }
 
     pub(super) fn add_instruction_with_identifier_and_cache(
@@ -309,13 +337,10 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         identifier: PropertyKey<'gc>,
         cache: PropertyLookupCache<'gc>,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 2);
         debug_assert!(instruction.has_identifier_index() && instruction.has_cache_index());
-        self.push_instruction(instruction);
         let identifier = self.add_identifier(identifier);
-        self.add_index(identifier);
         let cache = self.add_cache(cache);
-        self.add_index(cache);
+        self.push_instruction_with_operands(instruction, [identifier, cache]);
     }
 
     pub(super) fn add_instruction_with_identifier_and_constant(
@@ -324,13 +349,10 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         identifier: PropertyKey<'gc>,
         constant: impl Into<Value<'gc>>,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 2);
         debug_assert!(instruction.has_identifier_index() && instruction.has_constant_index());
-        self.push_instruction(instruction);
         let identifier = self.add_identifier(identifier);
-        self.add_index(identifier);
         let constant = self.add_constant(constant.into());
-        self.add_index(constant);
+        self.push_instruction_with_operands(instruction, [identifier, constant]);
     }
 
     pub(super) fn add_instruction_with_identifier_and_immediate(
@@ -339,12 +361,9 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         identifier: PropertyKey<'gc>,
         immediate: usize,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 2);
         debug_assert!(instruction.has_identifier_index());
-        self.push_instruction(instruction);
         let identifier = self.add_identifier(identifier);
-        self.add_index(identifier);
-        self.add_index(immediate);
+        self.push_instruction_with_operands(instruction, [identifier, immediate]);
     }
 
     pub(super) fn add_instruction_with_immediate_and_immediate(
@@ -353,10 +372,7 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         immediate1: usize,
         immediate2: usize,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 2);
-        self.push_instruction(instruction);
-        self.add_index(immediate1);
-        self.add_index(immediate2)
+        self.push_instruction_with_operands(instruction, [immediate1, immediate2]);
     }
 
     pub(super) fn add_instruction_with_immediate_and_constant(
@@ -365,12 +381,9 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         immediate: usize,
         constant: Value<'gc>,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 2);
         debug_assert!(instruction.has_constant_index());
-        self.push_instruction(instruction);
-        self.add_index(immediate);
         let constant = self.add_constant(constant);
-        self.add_index(constant)
+        self.push_instruction_with_operands(instruction, [immediate, constant]);
     }
 
     pub(super) fn add_instruction_with_function_expression(
@@ -378,12 +391,10 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         instruction: Instruction,
         function_expression: FunctionExpression<'gc>,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 1);
         debug_assert!(instruction.has_function_expression_index());
-        self.push_instruction(instruction);
+        let index = self.function_expressions.len();
         self.function_expressions.push(function_expression);
-        let index = self.function_expressions.len() - 1;
-        self.add_index(index);
+        self.push_instruction_with_operands(instruction, [index]);
     }
 
     /// Add an Instruction that takes a function expression and an immediate
@@ -396,14 +407,11 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         function_expression: FunctionExpression<'gc>,
         immediate: usize,
     ) -> IndexType {
-        debug_assert_eq!(instruction.argument_count(), 2);
         debug_assert!(instruction.has_function_expression_index());
-        self.push_instruction(instruction);
         let index = self.function_expressions.len();
         self.function_expressions.push(function_expression);
-        self.add_index(index);
-        self.add_index(immediate);
-        // Note: add_index would have panicked if this was not a lossless
+        self.push_instruction_with_operands(instruction, [index, immediate]);
+        // Note: the call above would have panicked if this was not a lossless
         // conversion.
         index as IndexType
     }
@@ -413,11 +421,9 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         instruction: Instruction,
         shape: ObjectShape<'gc>,
     ) {
-        debug_assert_eq!(instruction.argument_count(), 1);
         debug_assert!(instruction.has_shape_index());
-        self.push_instruction(instruction);
         let shape = self.add_shape(shape);
-        self.add_index(shape);
+        self.push_instruction_with_operands(instruction, [shape]);
     }
 
     pub(super) fn add_arrow_function_expression(
@@ -425,13 +431,11 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         arrow_function_expression: ArrowFunctionExpression,
     ) {
         let instruction = Instruction::InstantiateArrowFunctionExpression;
-        debug_assert_eq!(instruction.argument_count(), 1);
         debug_assert!(instruction.has_function_expression_index());
-        self.push_instruction(instruction);
+        let index = self.arrow_function_expressions.len();
         self.arrow_function_expressions
             .push(arrow_function_expression);
-        let index = self.arrow_function_expressions.len() - 1;
-        self.add_index(index);
+        self.push_instruction_with_operands(instruction, [index]);
     }
 
     pub(super) fn set_jump_target(&mut self, source: JumpIndex, target: JumpIndex) {
@@ -496,10 +500,29 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         self.current_instruction_pointer_is_unreachable = instruction.is_terminal();
     }
 
-    fn add_index(&mut self, index: usize) {
-        let index = IndexType::try_from(index).expect("Immediate value is too large");
-        let bytes: [u8; 2] = index.to_ne_bytes();
-        self.instructions.extend_from_slice(&bytes);
+    fn push_instruction_with_operands<const N: usize>(
+        &mut self,
+        instruction: Instruction,
+        operands: [usize; N],
+    ) {
+        debug_assert_eq!(instruction.argument_count() as usize, N);
+        let operands = operands
+            .map(|operand| IndexType::try_from(operand).expect("Immediate value is too large"));
+        let is_wide = operands
+            .iter()
+            .any(|operand| *operand > u16::MAX as IndexType);
+        if is_wide {
+            self.instructions.push(WIDE_OPERANDS);
+        }
+        self.push_instruction(instruction);
+        for operand in operands {
+            if is_wide {
+                self.instructions.extend_from_slice(&operand.to_ne_bytes());
+            } else {
+                self.instructions
+                    .extend_from_slice(&(operand as u16).to_ne_bytes());
+            }
+        }
     }
 
     fn add_double_index(&mut self, index: usize) {

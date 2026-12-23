@@ -18,7 +18,7 @@ use super::Function;
 #[derive(Debug, Clone)]
 pub(crate) struct BoundFunctionHeapData<'a> {
     pub(crate) object_index: Option<OrdinaryObject<'a>>,
-    pub(crate) length: u8,
+    pub(crate) length: u32,
     /// ### \[\[BoundTargetFunction\]\]
     ///
     /// The wrapped function object.
@@ -103,7 +103,7 @@ pub(crate) struct BuiltinConstructorRecord<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct ECMAScriptFunctionHeapData<'a> {
     pub(crate) object_index: Option<OrdinaryObject<'a>>,
-    pub(crate) length: u8,
+    pub(crate) length: u32,
     pub(crate) ecmascript_function: ECMAScriptFunctionObjectHeapData<'a>,
     /// Stores the compiled bytecode of an ECMAScript function.
     pub(crate) compiled_bytecode: Option<Executable<'a>>,

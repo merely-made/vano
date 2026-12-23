@@ -258,9 +258,9 @@ impl FunctionPrototype {
             }
         }
         // 7. Perform SetFunctionLength(F, L).
-        let small_length = l <= f64::from(u8::MAX);
+        let small_length = l <= f64::from(u32::MAX);
         if small_length {
-            f.get_mut(agent).length = l as u8;
+            f.get_mut(agent).length = l as u32;
         }
         // 8. Let targetName be ? Get(Target, "name").
         let target_name = try_get(

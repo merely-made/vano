@@ -583,8 +583,8 @@ impl<'a> FunctionInternalProperties<'a> for BuiltinFunction<'a> {
             .unwrap_or(&String::EMPTY_STRING)
     }
 
-    fn get_length(self, agent: &Agent) -> u8 {
-        self.get(agent).length
+    fn get_length(self, agent: &Agent) -> u32 {
+        self.get(agent).length.into()
     }
 
     #[inline(always)]

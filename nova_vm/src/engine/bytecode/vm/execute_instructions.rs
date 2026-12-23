@@ -2414,7 +2414,7 @@ pub(super) fn execute_throw_error<'gc>(
     instr: Instr,
     gc: NoGcScope<'gc, '_>,
 ) -> JsResult<'gc, ()> {
-    let exception_type_immediate = instr.get_first_arg();
+    let exception_type_immediate = instr.get_first_arg() as u16;
     let message = String::try_from(vm.result.take().unwrap()).unwrap();
 
     let exception_type = ExceptionType::try_from(exception_type_immediate).unwrap();
@@ -2904,14 +2904,14 @@ pub(super) fn execute_iterator_close<'gc>(
 pub(super) fn execute_async_iterator_close<'gc>(
     agent: &mut Agent,
     vm: &mut Vm,
+    instr: Instr,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, bool> {
     if !vm
         .get_active_iterator()
         .requires_return_call(agent, gc.nogc())
     {
-        // Skip over VerifyIsObject, message, and Store.
-        vm.ip += 4;
+        vm.ip = instr.get_jump_slot();
         return Ok(false);
     }
     let result = with_vm_gc(
@@ -2928,10 +2928,8 @@ pub(super) fn execute_async_iterator_close<'gc>(
         let result = vm.result.replace(result.unbind());
         vm.stack.push(result.unwrap_or(Value::Undefined));
         return Ok(true);
-    } else {
-        // Skip over VerifyIsObject, message, and Store.
-        vm.ip += 4;
     }
+    vm.ip = instr.get_jump_slot();
     Ok(false)
 }
 
