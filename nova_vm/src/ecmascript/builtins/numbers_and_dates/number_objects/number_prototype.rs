@@ -111,7 +111,7 @@ impl NumberPrototype {
         if x == 0.0 {
             x = 0.0;
         };
-        if f == 0 {
+        if fraction_digits_is_undefined {
             Ok(f64_to_exponential(agent, x, gc).into())
         } else {
             Ok(f64_to_exponential_with_precision(agent, x, f, gc).into())

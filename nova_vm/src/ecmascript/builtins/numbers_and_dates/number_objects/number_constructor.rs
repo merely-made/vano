@@ -272,7 +272,7 @@ impl NumberConstructor {
                 builder
                     .with_key(BUILTIN_STRING_MEMORY.MIN_VALUE.into())
                     .with_value_creator_readonly(|agent| {
-                        agent.heap.create(f64::MIN_POSITIVE).into()
+                        agent.heap.create(f64::from_bits(1)).into()
                     })
                     .with_configurable(false)
                     .with_enumerable(false)
