@@ -84,3 +84,42 @@ fn to_exponential_keeps_zero_fraction_digits() {
         ("(123.456).toExponential(undefined)", "1.23456e+2"),
     ]);
 }
+
+#[test]
+fn to_exponential_keeps_the_sign() {
+    assert_values(&[
+        ("(-1).toExponential()", "-1e+0"),
+        ("(-0.00456).toExponential()", "-4.56e-3"),
+        ("(-123456).toExponential()", "-1.23456e+5"),
+        ("(-0).toExponential()", "0e+0"),
+    ]);
+}
+
+#[test]
+fn to_exponential_rounds_ties_away_from_zero() {
+    assert_values(&[
+        ("(25).toExponential(0)", "3e+1"),
+        ("(-25).toExponential(0)", "-3e+1"),
+        ("(35).toExponential(0)", "4e+1"),
+        ("(12345).toExponential(3)", "1.235e+4"),
+        ("(1.25).toExponential(1)", "1.3e+0"),
+        ("(0.0009765625).toExponential(8)", "9.76562500e-4"),
+        ("(0.0009765625).toExponential(5)", "9.76563e-4"),
+        ("(1.005).toExponential(2)", "1.00e+0"),
+        ("(245).toExponential(0)", "2e+2"),
+        ("(2.5).toExponential(1)", "2.5e+0"),
+    ]);
+}
+
+#[test]
+fn math_pow_reaches_the_subnormal_numbers() {
+    assert_values(&[
+        ("Math.pow(2, -1074)", "5e-324"),
+        ("Math.pow(-2, -1073)", "-1e-323"),
+        ("Math.pow(2, -1023) === 2 ** -1023", "true"),
+        ("Math.pow(2, -1075)", "0"),
+        ("Math.pow(2, -1)", "0.5"),
+        ("Math.pow(10, -2)", "0.01"),
+        ("Math.pow(0, -1)", "Infinity"),
+    ]);
+}

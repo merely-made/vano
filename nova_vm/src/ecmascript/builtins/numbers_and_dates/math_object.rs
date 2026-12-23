@@ -1397,9 +1397,6 @@ impl MathObject {
                         Value::from_f64(agent, (base as f64).powf(exponent as f64), gc).unbind(),
                     );
                 }
-            } else if let Ok(exponent) = i32::try_from(exponent) {
-                let result = (base as f64).powi(exponent);
-                return Ok(Value::from_f64(agent, result, gc).unbind());
             } else {
                 let result = (base as f64).powf(exponent as f64);
                 return Ok(Value::from_f64(agent, result, gc).unbind());

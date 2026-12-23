@@ -525,12 +525,7 @@ impl NumberPrototype {
 }
 
 fn f64_to_exponential<'a>(agent: &mut Agent, x: f64, gc: NoGcScope<'a, '_>) -> String<'a> {
-    match x.abs() {
-        x if x >= 1.0 || x == 0.0 => {
-            String::from_string(agent, format!("{x:e}").replace('e', "e+"), gc)
-        }
-        _ => String::from_string(agent, format!("{x:e}"), gc),
-    }
+    with_signed_exponent(agent, format!("{x:e}"), gc)
 }
 
 fn f64_to_exponential_with_precision<'a>(
@@ -539,7 +534,31 @@ fn f64_to_exponential_with_precision<'a>(
     f: usize,
     gc: NoGcScope<'a, '_>,
 ) -> String<'a> {
-    let mut res = format!("{x:.f$e}");
+    let x = if is_tie_at_fraction_digits(x, f) {
+        next_away_from_zero(x)
+    } else {
+        x
+    };
+    with_signed_exponent(agent, format!("{x:.f$e}"), gc)
+}
+
+fn is_tie_at_fraction_digits(x: f64, f: usize) -> bool {
+    const LONGEST_EXACT_FRACTION: usize = 766;
+    let exact = format!("{:.LONGEST_EXACT_FRACTION$e}", x.abs());
+    let (mantissa, _) = exact.split_once('e').unwrap();
+    let mantissa = mantissa.trim_end_matches('0');
+    mantissa.len() == "0.".len() + f + 1 && mantissa.ends_with('5')
+}
+
+fn next_away_from_zero(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() + 1)
+}
+
+fn with_signed_exponent<'a>(
+    agent: &mut Agent,
+    mut res: std::string::String,
+    gc: NoGcScope<'a, '_>,
+) -> String<'a> {
     let idx = res.find('e').unwrap();
     if res.as_bytes()[idx + 1] != b'-' {
         res.insert(idx + 1, '+');
