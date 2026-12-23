@@ -1775,6 +1775,7 @@ impl TryFrom<HeapRootData> for Object<'_> {
             | HeapRootData::Script(_)
             | HeapRootData::SourceCode(_)
             | HeapRootData::SourceTextModule(_)
+            | HeapRootData::ModuleRequest(_)
             | HeapRootData::DeclarativeEnvironment(_)
             | HeapRootData::FunctionEnvironment(_)
             | HeapRootData::GlobalEnvironment(_)

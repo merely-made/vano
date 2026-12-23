@@ -6,8 +6,8 @@
 
 use crate::{
     ecmascript::{
-        Agent, BindingName, HostDefined, JsResult, Module, ModuleEnvironment, Object, Promise,
-        Realm, String,
+        Agent, BindingName, HostDefined, JsResult, Module, ModuleEnvironment, ModuleRequest,
+        Object, Promise, Realm, String, get_module_namespace,
     },
     engine::{Bindable, GcScope, HeapRootData, HeapRootRef, NoGcScope, Rootable, bindable_handle},
     heap::{CompactionLists, HeapMarkAndSweep, WorkQueues},
@@ -143,6 +143,117 @@ impl<'m> AbstractModule<'m> {
         }
     }
 
+    /// Get the host defined data of this module.
+    pub fn host_defined(self, agent: &Agent) -> Option<HostDefined> {
+        AbstractModuleSlots::host_defined(self, agent)
+    }
+
+    /// ### \[\[RequestedModules]]
+    ///
+    /// The requests of this module for other modules, in source text order.
+    /// Requests that are equal, and have the same phase, appear once.
+    pub fn requested_modules(self, agent: &Agent) -> &[ModuleRequest<'m>] {
+        match self.0 {
+            InnerAbstractModule::SourceTextModule(m) => m.requested_modules(agent),
+        }
+    }
+
+    /// ### LoadRequestedModules ( \[ hostDefined \] )
+    ///
+    /// Loads the modules that this module requests, and the ones that those
+    /// request, by asking the host for each of them with
+    /// [`load_imported_module`]. The promise is fulfilled once the module can
+    /// be linked.
+    ///
+    /// [`load_imported_module`]: crate::ecmascript::HostHooks::load_imported_module
+    pub fn load_requested_modules<'a>(
+        self,
+        agent: &mut Agent,
+        host_defined: Option<HostDefined>,
+        gc: NoGcScope<'a, '_>,
+    ) -> Promise<'a> {
+        AbstractModuleMethods::load_requested_modules(self, agent, host_defined, gc)
+    }
+
+    /// ### Link ( )
+    ///
+    /// Links this module and its dependencies.
+    ///
+    /// ## Panics
+    ///
+    /// Panics if the requested modules have not all been loaded.
+    pub fn link<'a>(self, agent: &mut Agent, gc: NoGcScope<'a, '_>) -> JsResult<'a, ()> {
+        AbstractModuleMethods::link(self, agent, gc)
+    }
+
+    /// ### Evaluate ( )
+    ///
+    /// Runs the dependencies of this module and then the module itself. The
+    /// promise is settled when that is done. Doing it again gives a promise
+    /// that settles in the same way, and runs nothing.
+    ///
+    /// ## Panics
+    ///
+    /// Panics if the module has not been linked.
+    pub fn evaluate<'gc>(self, agent: &mut Agent, gc: GcScope<'gc, '_>) -> Promise<'gc> {
+        AbstractModuleMethods::evaluate(self, agent, gc)
+    }
+
+    /// ### [GetModuleNamespace ( module )](https://tc39.es/ecma262/#sec-getmodulenamespace)
+    ///
+    /// The module namespace object of this module, which must have been linked.
+    pub fn module_namespace<'a>(self, agent: &mut Agent, gc: NoGcScope<'a, '_>) -> Module<'a> {
+        get_module_namespace(agent, self, gc)
+    }
+
+    /// ### GetExportedNames ( )
+    ///
+    /// The names that this module exports, including the ones that come from
+    /// `export * from "mod"`. Some of them may be ambiguous.
+    ///
+    /// ## Panics
+    ///
+    /// Panics if the requested modules have not all been loaded.
+    pub fn exported_names<'a>(self, agent: &Agent, gc: NoGcScope<'a, '_>) -> Vec<String<'a>> {
+        AbstractModuleMethods::get_exported_names(self, agent, &mut vec![], gc)
+    }
+
+    /// ### ResolveExport ( exportName )
+    ///
+    /// Finds the module and the binding that an exported name of this module
+    /// stands for. Returns None if there is no such export.
+    ///
+    /// ## Panics
+    ///
+    /// Panics if the requested modules have not all been loaded.
+    pub fn resolve_exported_name<'a>(
+        self,
+        agent: &Agent,
+        export_name: String,
+        gc: NoGcScope<'a, '_>,
+    ) -> Option<ResolvedBinding<'a>> {
+        AbstractModuleMethods::resolve_export(self, agent, export_name.bind(gc), &mut vec![], gc)
+    }
+
+    /// Makes a `let` binding of this module uninitialized again, so that
+    /// reading it is a ReferenceError, also through other modules. The name is
+    /// the one that [`resolve_exported_name`] gives.
+    ///
+    /// This lets a host write a module for something that is not ECMAScript
+    /// code, and still have exports without a value. The WebAssembly
+    /// integration has them for globals whose type script cannot read.
+    ///
+    /// ## Panics
+    ///
+    /// Panics if the module has not been linked or has no such binding.
+    ///
+    /// [`resolve_exported_name`]: AbstractModule::resolve_exported_name
+    pub fn uninitialize_binding(self, agent: &mut Agent, name: String, gc: NoGcScope) {
+        self.environment(agent, gc)
+            .expect("Attempted to access unlinked module's environment")
+            .uninitialize_binding(agent, name);
+    }
+
     /// ### \[\[ModuleSource]]
     ///
     /// The object that a source phase import of this module gives.
@@ -220,9 +331,15 @@ impl TryFrom<HeapRootData> for InnerAbstractModule<'_> {
     }
 }
 
+/// ### [ResolvedBinding Record](https://tc39.es/ecma262/#resolvedbinding-record)
+///
+/// What an exported name of a module stands for.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum ResolvedBinding<'a> {
+pub enum ResolvedBinding<'a> {
+    /// AMBIGUOUS: several modules that are exported again with
+    /// `export * from "mod"` have different exports with this name.
     Ambiguous,
+    /// The name stands for one binding.
     Resolved {
         /// \[\[Module]]
         module: AbstractModule<'a>,

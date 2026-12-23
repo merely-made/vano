@@ -61,7 +61,7 @@ impl From<Option<ast::ImportPhase>> for ImportPhase {
 /// value of \[\[ImportName]] in ImportEntry and ExportEntry Records, and of
 /// \[\[BindingName]] in ResolvedBinding Records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BindingName<'a> {
+pub enum BindingName<'a> {
     /// A binding with this name.
     Name(String<'a>),
     /// NAMESPACE-OBJECT, ALL or NAMESPACE: the module namespace object.
@@ -238,6 +238,29 @@ impl<'r> ModuleRequest<'r> {
     /// Which module a host loads for a request must not depend on it.
     pub fn phase(self, agent: &Agent) -> ImportPhase {
         self.get(agent).phase
+    }
+}
+
+impl Rootable for ModuleRequest<'_> {
+    type RootRepr = HeapRootRef;
+
+    fn to_root_repr(value: Self) -> Result<Self::RootRepr, HeapRootData> {
+        Err(HeapRootData::ModuleRequest(value.unbind()))
+    }
+
+    fn from_root_repr(value: &Self::RootRepr) -> Result<Self, HeapRootRef> {
+        Err(*value)
+    }
+
+    fn from_heap_ref(heap_ref: HeapRootRef) -> Self::RootRepr {
+        heap_ref
+    }
+
+    fn from_heap_data(heap_data: HeapRootData) -> Option<Self> {
+        match heap_data {
+            HeapRootData::ModuleRequest(request) => Some(request),
+            _ => None,
+        }
     }
 }
 
@@ -601,9 +624,7 @@ pub fn finish_loading_imported_module<'a>(
         referrer.insert_loaded_module(agent, module_request, result);
     }
     // 2. If payload is a GraphLoadingState Record, then
-    if payload.pending_modules_count > 0 {
-        // HACK: [[PendingModulesCount]] is being used as a marker between
-        // static and dynamic import. Static import always has non-zero count.
+    if payload.import_call_promise().is_none() {
         // a. Perform ContinueModuleLoading(payload, moduleRequest.[[Phase]], result).
         let phase = module_request.phase(agent);
         continue_module_loading(agent, payload, phase, result, gc);

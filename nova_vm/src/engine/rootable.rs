@@ -78,11 +78,11 @@ use crate::{
         Error, FINALIZATION_REGISTRY_DISCRIMINANT, FinalizationRegistry, FunctionEnvironment,
         GENERATOR_DISCRIMINANT, Generator, GlobalEnvironment, HeapBigInt, HeapNumber, HeapString,
         MAP_DISCRIMINANT, MAP_ITERATOR_DISCRIMINANT, MODULE_DISCRIMINANT, Map, MapIterator, Module,
-        ModuleEnvironment, NUMBER_DISCRIMINANT, OBJECT_DISCRIMINANT, ObjectEnvironment,
-        OrdinaryObject, PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT, PrimitiveObject,
-        PrivateEnvironment, Promise, PromiseGroup, PromiseReaction, PropertyLookupCache, Proxy,
-        Realm, STRING_DISCRIMINANT, STRING_ITERATOR_DISCRIMINANT, SYMBOL_DISCRIMINANT, Script,
-        SourceCode, SourceTextModule, StringIterator, Symbol,
+        ModuleEnvironment, ModuleRequest, NUMBER_DISCRIMINANT, OBJECT_DISCRIMINANT,
+        ObjectEnvironment, OrdinaryObject, PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT,
+        PrimitiveObject, PrivateEnvironment, Promise, PromiseGroup, PromiseReaction,
+        PropertyLookupCache, Proxy, Realm, STRING_DISCRIMINANT, STRING_ITERATOR_DISCRIMINANT,
+        SYMBOL_DISCRIMINANT, Script, SourceCode, SourceTextModule, StringIterator, Symbol,
     },
     heap::HeapMarkAndSweep,
 };
@@ -427,6 +427,7 @@ pub(crate) enum HeapRootData {
     Realm(Realm<'static>),
     Script(Script<'static>),
     SourceTextModule(SourceTextModule<'static>),
+    ModuleRequest(ModuleRequest<'static>),
     SourceCode(SourceCode<'static>),
     DeclarativeEnvironment(DeclarativeEnvironment<'static>),
     FunctionEnvironment(FunctionEnvironment<'static>),
@@ -602,6 +603,7 @@ impl HeapMarkAndSweep for HeapRootData {
             Self::Script(script) => script.mark_values(queues),
             Self::SourceCode(source_code) => source_code.mark_values(queues),
             Self::SourceTextModule(m) => m.mark_values(queues),
+            Self::ModuleRequest(request) => request.mark_values(queues),
             Self::DeclarativeEnvironment(declarative_environment_index) => {
                 declarative_environment_index.mark_values(queues)
             }
@@ -758,6 +760,7 @@ impl HeapMarkAndSweep for HeapRootData {
             Self::Script(script) => script.sweep_values(compactions),
             Self::SourceCode(source_code) => source_code.sweep_values(compactions),
             Self::SourceTextModule(m) => m.sweep_values(compactions),
+            Self::ModuleRequest(request) => request.sweep_values(compactions),
             Self::DeclarativeEnvironment(declarative_environment_index) => {
                 declarative_environment_index.sweep_values(compactions)
             }

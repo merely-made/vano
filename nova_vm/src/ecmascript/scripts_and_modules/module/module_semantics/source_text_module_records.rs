@@ -196,6 +196,11 @@ impl<'m> SourceTextModule<'m> {
             .insert_loaded_module(requests, request.unbind(), module.unbind())
     }
 
+    /// ### \[\[RequestedModules]]
+    pub(super) fn requested_modules(self, agent: &Agent) -> &[ModuleRequest<'m>] {
+        self.get(agent).cyclic_fields.get_requested_modules()
+    }
+
     /// Get the requested modules as a slice.
     ///
     /// ## Safety

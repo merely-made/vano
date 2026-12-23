@@ -6,10 +6,10 @@
 
 use crate::{
     ecmascript::{
-        AbstractModule, AbstractModuleMethods, Agent, ExceptionType, HostDefined, ImportPhase,
-        JsError, JsResult, LoadedModules, ModuleRequest, ModuleRequestRecord, Promise,
-        PromiseCapability, PromiseReactionHandler, SourceTextModule, Value,
-        all_import_attributes_supported, get_imported_module, inner_promise_then, unwrap_try,
+        AbstractModule, Agent, ExceptionType, HostDefined, ImportPhase, JsError, JsResult,
+        LoadedModules, ModuleRequest, ModuleRequestRecord, Promise, PromiseCapability,
+        PromiseReactionHandler, SourceTextModule, Value, all_import_attributes_supported,
+        get_imported_module, inner_promise_then, unwrap_try,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped, bindable_handle},
     heap::{CompactionLists, HeapMarkAndSweep, WorkQueues},
@@ -511,8 +511,19 @@ pub struct GraphLoadingStateRecord<'a> {
 }
 
 impl<'a> GraphLoadingStateRecord<'a> {
-    /// Used by dynamic import; this is against the spec and not a good look.
-    pub(crate) fn from_promise(promise: Promise<'a>) -> Self {
+    /// The state of an `import()` call that returned this promise.
+    ///
+    /// A host cannot finish the loading of a requested module later than in
+    /// [`load_imported_module`], but it can for an `import()` call: keep the
+    /// promise, the referrer and the module request in a [`Global`] each, and
+    /// pass this to [`finish_loading_imported_module`] once the module is
+    /// there.
+    ///
+    /// [`Global`]: crate::engine::Global
+    /// [`finish_loading_imported_module`]: crate::ecmascript::finish_loading_imported_module
+    /// [`load_imported_module`]: crate::ecmascript::HostHooks::load_imported_module
+    pub fn for_import_call(promise: Promise<'a>) -> Self {
+        // NOTE: The specification passes the PromiseCapability itself.
         Self {
             promise_capability: PromiseCapability::from_promise(promise, true),
             is_loading: false,
@@ -520,6 +531,13 @@ impl<'a> GraphLoadingStateRecord<'a> {
             visited: vec![],
             host_defined: None,
         }
+    }
+
+    /// The promise that the `import()` call returned which this state belongs
+    /// to. None if a requested module is being loaded.
+    pub fn import_call_promise(&self) -> Option<Promise<'a>> {
+        // HACK: a module that is being requested counts as pending.
+        (self.pending_modules_count == 0).then(|| self.promise_capability.promise())
     }
 }
 

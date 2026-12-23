@@ -175,6 +175,17 @@ impl<'e> ModuleEnvironment<'e> {
             .initialize_binding(name, value);
     }
 
+    /// Make a mutable binding of an Environment Record uninitialized again.
+    pub(crate) fn uninitialize_binding(self, agent: &mut Agent, name: String) {
+        let binding = self
+            .get_declarative_env(agent)
+            .get_binding_mut(agent, name)
+            .expect("Attempted to access a binding that does not exist");
+        // NOTE: Importers may hold the value of an immutable binding.
+        assert!(binding.mutable, "Attempted to uninitialize a constant");
+        binding.value = None;
+    }
+
     /// # [SetMutableBinding(N, V, S)](https://tc39.es/ecma262/#table-abstract-methods-of-environment-records)
     ///
     /// Set the value of an already existing mutable binding in an Environment

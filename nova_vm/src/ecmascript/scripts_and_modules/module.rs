@@ -203,7 +203,7 @@ pub(crate) fn evaluate_import_call<'gc>(
         .unwrap_or_else(|| agent.current_realm(gc).into());
     // 13. Perform HostLoadImportedModule(referrer, moduleRequest, empty, promiseCapability).
     // Note: this is against the spec. We'll fix it in post.
-    let mut payload = GraphLoadingStateRecord::from_promise(promise);
+    let mut payload = GraphLoadingStateRecord::for_import_call(promise);
     agent
         .host_hooks
         .load_imported_module(agent, referrer, module_request, None, &mut payload, gc);
