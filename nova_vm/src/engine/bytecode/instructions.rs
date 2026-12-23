@@ -973,7 +973,10 @@ impl Instr {
                 )
             }
         } else if kind == Instruction::ClassDefineDefaultConstructor {
-            if exe.fetch_class_initializer_bytecode(agent, index, gc).1 {
+            if exe
+                .fetch_class_initializer(agent, index, gc)
+                .has_constructor_parent
+            {
                 "{ super() }".to_string()
             } else {
                 "{}".to_string()

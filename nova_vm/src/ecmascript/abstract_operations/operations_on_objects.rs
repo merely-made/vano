@@ -2772,7 +2772,7 @@ pub(crate) fn initialize_instance_elements<'a>(
 /// For a user-written derived class constructor that has instance fields
 /// declared on the class, the field initializers must not run before
 /// `super()` (because `this` is uninitialized at that point). The compiler
-/// stores them as the body executable's `class_initializer_bytecodes[0]`
+/// stores them as the body executable's `class_initializers[0]`
 /// entry (a slot already present on `ExecutableHeapData`). This helper runs
 /// that executable in a new function environment where `this` is bound to
 /// the constructed instance, mirroring the behaviour of
@@ -2785,20 +2785,14 @@ pub(crate) fn initialize_ecmascript_function_class_field_initializers<'a>(
 ) -> JsResult<'a, ()> {
     // Read everything we need before mutating the agent.
     let f = f.bind(gc.nogc());
-    // The body executable's `class_initializer_bytecodes` always has the
+    // The body executable's `class_initializers` always has the
     // deferred field initializer at index 0 when one was emitted at compile
     // time. For constructors without deferred initializers the slot is
     // empty.
     let body_executable = f.get(agent).compiled_bytecode;
     let bytecode = body_executable
-        .and_then(|body_exe| {
-            body_exe
-                .get(agent)
-                .class_initializer_bytecodes
-                .first()
-                .copied()
-        })
-        .and_then(|(init, _)| init);
+        .and_then(|body_exe| body_exe.get(agent).class_initializers.first().copied())
+        .and_then(|initializer| initializer.bytecode);
     let Some(bytecode) = bytecode else {
         return Ok(());
     };

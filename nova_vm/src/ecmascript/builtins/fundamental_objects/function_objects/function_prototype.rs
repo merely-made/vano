@@ -402,17 +402,17 @@ impl FunctionPrototype {
             Function::BuiltinFunction(idx) => {
                 let data = &idx.get(agent);
                 let initial_name = data.initial_name.map_or_else(
-                    || "function () { [ native code ] }".into(),
+                    || "function () { [native code] }".into(),
                     |initial_name| match initial_name {
                         crate::ecmascript::types::String::String(idx) => {
                             format!(
-                                "function {}() {{ [ native code ] }}",
+                                "function {}() {{ [native code] }}",
                                 idx.get(agent).to_string_lossy()
                             )
                         }
                         crate::ecmascript::types::String::SmallString(string) => {
                             format!(
-                                "function {}() {{ [ native code ] }}",
+                                "function {}() {{ [native code] }}",
                                 string.to_string_lossy()
                             )
                         }
@@ -420,8 +420,15 @@ impl FunctionPrototype {
                 );
                 Ok(Value::from_string(agent, initial_name, gc.nogc()).unbind())
             }
-            Function::BuiltinConstructorFunction(_) => {
-                Ok(Value::from_static_str(agent, "class { [ native code ] }", gc.nogc()).unbind())
+            // Note: These are the default constructors of classes, which have a
+            // [[SourceText]] too.
+            Function::BuiltinConstructorFunction(idx) => {
+                let data = idx.get(agent);
+                let source_text = data
+                    .source_text
+                    .source_text(data.source_code.get_source_text(agent))
+                    .to_string();
+                Ok(Value::from_string(agent, source_text, gc.nogc()).unbind())
             }
             // 4. If func is an Object and IsCallable(func) is true, return an
             // implementation-defined String source code representation of func.
@@ -433,14 +440,14 @@ impl FunctionPrototype {
             | Function::Proxy(_) => {
                 // None of these have an initial name.
                 Ok(
-                    Value::from_static_str(agent, "function () { [ native code ] }", gc.nogc())
+                    Value::from_static_str(agent, "function () { [native code] }", gc.nogc())
                         .unbind(),
                 )
             }
         }
 
         // NOTE: NativeFunction means the following string:
-        // `function <?:"get"/"set"> <?:name> (<?:parameters>) { [ native code ] }``
+        // `function <?:"get"/"set"> <?:name> (<?:parameters>) { [native code] }``
         // <?:...> is an optional template part.
     }
 

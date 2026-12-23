@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use core::ops::ControlFlow;
-use oxc_span::Span;
 
 use crate::{
     ecmascript::{
@@ -38,7 +37,7 @@ use crate::{
         ActiveIterator, Bindable, GcScope, NoGcScope, Scopable, ScopableCollection, Scoped,
         bytecode::{
             Executable, FunctionExpression, Instruction, NamedEvaluationParameter,
-            executable::ArrowFunctionExpression,
+            executable::{ArrowFunctionExpression, ClassInitializer},
             instructions::Instr,
             iterator::{ObjectPropertiesIteratorRecord, VmIteratorRecord},
         },
@@ -426,9 +425,13 @@ pub(super) fn execute_object_define_method<'gc>(
     instr: Instr,
     mut gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, ()> {
-    let FunctionExpression { expression, .. } =
-        executable.fetch_function_expression(agent, instr.get_first_index(), gc.nogc());
+    let FunctionExpression {
+        expression,
+        source_text,
+        ..
+    } = executable.fetch_function_expression(agent, instr.get_first_index(), gc.nogc());
     let function_expression = expression.get();
+    let source_text = *source_text;
     let enumerable = instr.get_second_bool();
     // 1. Let propKey be ? Evaluation of ClassElementName.
     let prop_key = vm.stack.pop().unwrap();
@@ -458,7 +461,7 @@ pub(super) fn execute_object_define_method<'gc>(
         function_prototype: None,
         source_code: None,
         // 4. Let sourceText be the source text matched by MethodDefinition.
-        source_text: function_expression.span,
+        source_text,
         ast: FunctionAstRef::from(function_expression),
         lexical_this: false,
         env,
@@ -527,9 +530,13 @@ pub(super) fn execute_object_define_getter<'gc>(
     instr: Instr,
     mut gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, ()> {
-    let FunctionExpression { expression, .. } =
-        executable.fetch_function_expression(agent, instr.get_first_index(), gc.nogc());
+    let FunctionExpression {
+        expression,
+        source_text,
+        ..
+    } = executable.fetch_function_expression(agent, instr.get_first_index(), gc.nogc());
     let function_expression = expression.get();
+    let source_text = *source_text;
     let enumerable = instr.get_second_bool();
     // 1. Let propKey be ? Evaluation of ClassElementName.
     let prop_key = vm.stack.pop().unwrap();
@@ -553,7 +560,7 @@ pub(super) fn execute_object_define_getter<'gc>(
         function_prototype: None,
         source_code: None,
         // 4. Let sourceText be the source text matched by MethodDefinition.
-        source_text: function_expression.span,
+        source_text,
         ast: FunctionAstRef::from(function_expression),
         lexical_this: false,
         env,
@@ -616,9 +623,13 @@ pub(super) fn execute_object_define_setter<'gc>(
     instr: Instr,
     mut gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, ()> {
-    let FunctionExpression { expression, .. } =
-        executable.fetch_function_expression(agent, instr.get_first_index(), gc.nogc());
+    let FunctionExpression {
+        expression,
+        source_text,
+        ..
+    } = executable.fetch_function_expression(agent, instr.get_first_index(), gc.nogc());
     let function_expression = expression.get();
+    let source_text = *source_text;
     let enumerable = instr.get_second_bool();
     // 1. Let propKey be ? Evaluation of ClassElementName.
     let prop_key = vm.stack.pop().unwrap();
@@ -638,7 +649,7 @@ pub(super) fn execute_object_define_setter<'gc>(
         function_prototype: None,
         source_code: None,
         // 4. Let sourceText be the source text matched by MethodDefinition.
-        source_text: function_expression.span,
+        source_text,
         ast: FunctionAstRef::from(function_expression),
         lexical_this: false,
         env,
@@ -1030,10 +1041,12 @@ pub(super) fn execute_instantiate_ordinary_function_expression<'gc>(
 ) -> JsResult<'gc, ()> {
     let FunctionExpression {
         expression,
+        source_text,
         identifier,
         ..
     } = executable.fetch_function_expression(agent, instr.get_first_index(), gc.nogc());
     let function_expression = expression.get();
+    let source_text = *source_text;
     let identifier = *identifier;
 
     let (name, env, initialize_binding) = if let Some(parameter) = identifier {
@@ -1134,7 +1147,7 @@ pub(super) fn execute_instantiate_ordinary_function_expression<'gc>(
     let params = OrdinaryFunctionCreateParams {
         function_prototype: None,
         source_code: None,
-        source_text: function_expression.span,
+        source_text,
         ast: FunctionAstRef::from(function_expression),
         lexical_this: false,
         env,
@@ -1221,10 +1234,12 @@ pub(super) fn execute_class_define_constructor<'gc>(
 
     let FunctionExpression {
         expression,
+        source_text,
         compiled_bytecode,
         ..
     } = executable.fetch_function_expression(agent, instr.get_first_index(), gc.nogc());
     let function_expression = expression.get();
+    let source_text = *source_text;
     let compiled_bytecode = *compiled_bytecode;
     let has_constructor_parent = instr.get_second_bool();
 
@@ -1235,16 +1250,13 @@ pub(super) fn execute_class_define_constructor<'gc>(
     };
     let proto = OrdinaryObject::try_from(*vm.stack.last().unwrap()).unwrap();
 
-    let is_null_derived_class = !has_constructor_parent
-        && unwrap_try(proto.try_get_prototype_of(agent, gc.nogc())).is_none();
-
     let env = agent.current_lexical_environment(gc.nogc());
     let private_env = agent.current_private_environment(gc.nogc());
 
     let params = OrdinaryFunctionCreateParams {
         function_prototype,
         source_code: None,
-        source_text: function_expression.span,
+        source_text,
         ast: FunctionAstRef::ClassConstructor(function_expression),
         lexical_this: false,
         env,
@@ -1260,7 +1272,7 @@ pub(super) fn execute_class_define_constructor<'gc>(
     function
         .get_mut(agent)
         .ecmascript_function
-        .constructor_status = if has_constructor_parent || is_null_derived_class {
+        .constructor_status = if has_constructor_parent {
         ConstructorStatus::DerivedClass
     } else {
         ConstructorStatus::BaseClass
@@ -1296,9 +1308,11 @@ pub(super) fn execute_class_define_default_constructor<'gc>(
         .unbind()?
         .bind(gc.nogc());
 
-    let class_initializer_bytecode_index = instr.get_first_index();
-    let (compiled_initializer_bytecode, has_constructor_parent) = executable
-        .fetch_class_initializer_bytecode(agent, class_initializer_bytecode_index, gc.nogc());
+    let ClassInitializer {
+        bytecode: compiled_initializer_bytecode,
+        has_constructor_parent,
+        source_text,
+    } = executable.fetch_class_initializer(agent, instr.get_first_index(), gc.nogc());
     let function_prototype = if has_constructor_parent {
         Some(Object::try_from(vm.stack.pop().unwrap()).unwrap())
     } else {
@@ -1327,7 +1341,7 @@ pub(super) fn execute_class_define_default_constructor<'gc>(
             env,
             private_env,
             source_code,
-            source_text: Span::new(0, 0),
+            source_text,
         },
         gc.nogc(),
     );
@@ -1358,8 +1372,11 @@ pub(super) fn execute_class_define_private_method<'gc>(
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, ()> {
     let description = String::try_from(vm.result.take().unwrap().bind(gc.nogc())).unwrap();
-    let FunctionExpression { expression, .. } =
-        executable.fetch_function_expression(agent, instr.get_first_index(), gc.nogc());
+    let FunctionExpression {
+        expression,
+        source_text,
+        ..
+    } = executable.fetch_function_expression(agent, instr.get_first_index(), gc.nogc());
     let bits = instr.get_second_index() as u8;
     let is_static = bits & 0b100 == 0b100;
     let is_setter = bits & 0b10 == 0b10;
@@ -1372,6 +1389,7 @@ pub(super) fn execute_class_define_private_method<'gc>(
     };
     let object = Object::try_from(object).unwrap().bind(gc.nogc());
     let function_expression = expression.get();
+    let source_text = *source_text;
     // 2. Let env be the running execution context's LexicalEnvironment.
     let env = agent.current_lexical_environment(gc.nogc());
     // 3. Let privateEnv be the running execution context's PrivateEnvironment.
@@ -1382,7 +1400,7 @@ pub(super) fn execute_class_define_private_method<'gc>(
         function_prototype: None,
         source_code: None,
         // 4. Let sourceText be the source text matched by MethodDefinition.
-        source_text: function_expression.span,
+        source_text,
         ast: FunctionAstRef::from(function_expression),
         lexical_this: false,
         env,
@@ -1790,7 +1808,7 @@ pub(super) fn execute_evaluate_super<'gc>(
     // declared on the class, the field initializers must run after `super()`
     // has bound `this`. The compiler attaches the deferred initializer
     // bytecode to the constructor body's `compiled_bytecode` Executable via
-    // its `class_initializer_bytecodes` slot (a slot already present on
+    // its `class_initializers` slot (a slot already present on
     // `ExecutableHeapData`), and it is invoked here.
     let result_object_unbound = result.unbind();
     initialize_ecmascript_function_class_field_initializers(

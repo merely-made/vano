@@ -24,7 +24,7 @@ use crate::{
                 compile_array_destructuring_exit, compile_if_statement_exit, compile_loop_exit,
                 compile_stack_variable_exit, compile_sync_iterator_exit,
             },
-            executable::ArrowFunctionExpression,
+            executable::{ArrowFunctionExpression, ClassInitializer},
         },
     },
 };
@@ -1290,18 +1290,8 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
             .set_function_expression_bytecode(index, executable);
     }
 
-    pub(super) fn add_class_initializer_bytecode(
-        &mut self,
-        executable: Executable<'gc>,
-        has_constructor_parent: bool,
-    ) {
-        self.executable
-            .add_class_initializer_bytecode(executable, has_constructor_parent);
-    }
-
-    pub(super) fn add_class_initializer(&mut self, has_constructor_parent: bool) {
-        self.executable
-            .add_class_initializer(has_constructor_parent);
+    pub(super) fn add_class_initializer(&mut self, class_initializer: ClassInitializer<'gc>) {
+        self.executable.add_class_initializer(class_initializer);
     }
 }
 

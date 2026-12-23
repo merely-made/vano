@@ -13,12 +13,16 @@ use crate::{
     engine::{
         BlockEnvPrep, CompileContext, ExpressionError, FunctionExpression, Instruction,
         NamedEvaluationParameter, SendableRef, ValueOutput,
-        bytecode::{CompileEvaluation, bytecode_compiler::variable_escapes_scope},
+        bytecode::{
+            CompileEvaluation, bytecode_compiler::variable_escapes_scope,
+            executable::ClassInitializer,
+        },
     },
 };
 use ahash::{AHashMap, AHashSet};
 use oxc_ast::ast::{self, MethodDefinitionKind};
 use oxc_ecmascript::{BoundNames, PrivateBoundIdentifiers, PropName};
+use oxc_span::Span;
 
 use super::{IndexType, is_anonymous_function_definition};
 
@@ -88,19 +92,24 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
 
         // 7. If ClassHeritage is present, then
         if let Some(super_class) = &self.super_class {
+            has_constructor_parent = true;
             if super_class.is_null() {
                 // Note: If the super class is null, we can skip evaluating it
-                // on the stack and just set the prototype to null.
-                // Hence we do not need to set has_constructor_parent true.
-                // But we do need to remember that this is still a derived
-                // class.
+                // and all the checks: only step f. below is left.
+                // i. Let protoParent be null.
+                // 9. Let proto be OrdinaryObjectCreate(protoParent).
                 ctx.add_instruction(Instruction::ObjectCreate);
                 ctx.add_instruction_with_constant(Instruction::StoreConstant, Value::Null);
                 ctx.add_instruction(Instruction::ObjectSetPrototype);
+                // ii. Let constructorParent be %Function.prototype%.
+                ctx.add_instruction_with_constant(
+                    Instruction::LoadConstant,
+                    ctx.get_agent()
+                        .current_realm_record()
+                        .intrinsics()
+                        .function_prototype(),
+                );
             } else {
-                // Constructor parent is known only at runtime, so we must
-                // consider it.
-                has_constructor_parent = true;
                 // a. Set the running execution context's LexicalEnvironment to classEnv.
                 // b. NOTE: The running execution context's PrivateEnvironment
                 //    is outerPrivateEnvironment when evaluating ClassHeritage.
@@ -368,7 +377,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
         // 14. If constructor is not empty, then
         let constructor_index = if let Some(constructor) = constructor {
             // a. Let constructorInfo be ! DefineMethod of constructor with arguments proto and constructorParent.
-            define_constructor_method(ctx, constructor, has_constructor_parent)
+            define_constructor_method(ctx, constructor, self.span, has_constructor_parent)
             // b. Let F be constructorInfo.[[Closure]].
             // c. Perform MakeClassConstructor(F).
             // d. Perform SetFunctionName(F, className).
@@ -645,7 +654,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
                 // instance field initializers cannot run before `super()`
                 // because `this` is uninitialized at that point. Build the
                 // prelude as a separate executable and attach it to the
-                // body executable's `class_initializer_bytecodes`. It is then
+                // body executable's `class_initializers`. It is then
                 // invoked from `EvaluateSuper` step 11 after `super()` has
                 // bound `this`. For base classes the existing
                 // prelude-inside-body approach is preserved because
@@ -664,13 +673,14 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
                     // The slot must be reserved before the body is compiled:
                     // class definitions nested inside the constructor push
                     // their own default-constructor initializer entries into
-                    // the same `class_initializer_bytecodes` vec while the
+                    // the same `class_initializers` vec while the
                     // body compiles, so index 0 is only ours if we claim it
                     // first. `EvaluateSuper` reads the entry at index 0.
-                    body_ctx.add_class_initializer_bytecode(
-                        initializer_executable,
+                    body_ctx.add_class_initializer(ClassInitializer {
+                        bytecode: Some(initializer_executable),
                         has_constructor_parent,
-                    );
+                        source_text: self.span,
+                    });
                     body_ctx.compile_function_body(constructor_data);
                     let body_executable = body_ctx.finish();
                     ctx.set_function_expression_bytecode(constructor_index, body_executable);
@@ -688,10 +698,18 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
                 }
             } else {
                 let executable = constructor_ctx.finish();
-                ctx.add_class_initializer_bytecode(executable, has_constructor_parent);
+                ctx.add_class_initializer(ClassInitializer {
+                    bytecode: Some(executable),
+                    has_constructor_parent,
+                    source_text: self.span,
+                });
             }
         } else if constructor.is_none() {
-            ctx.add_class_initializer(has_constructor_parent);
+            ctx.add_class_initializer(ClassInitializer {
+                bytecode: None,
+                has_constructor_parent,
+                source_text: self.span,
+            });
         }
         // 30. For each PrivateElement method of staticPrivateMethods, do
         //     a. Perform ! PrivateMethodOrAccessorAdd(F, method).
@@ -847,6 +865,7 @@ fn compile_computed_field_name<'s, 'gc>(
 fn define_constructor_method(
     ctx: &mut CompileContext,
     class_element: &ast::MethodDefinition,
+    class_source_text: Span,
     has_constructor_parent: bool,
 ) -> IndexType {
     // stack: [class_name, proto] or [class_name, constructor_parent, proto]
@@ -877,6 +896,7 @@ fn define_constructor_method(
                     &class_element.value,
                 )
             }),
+            source_text: class_source_text,
             // CompileContext holds a name identifier for us if this is NamedEvaluation.
             identifier: None,
             compiled_bytecode: None,
@@ -923,6 +943,8 @@ fn define_method<'s>(
         MethodDefinitionKind::Set => Instruction::ObjectDefineSetter,
     };
 
+    let source_text = method_source_text(class_element, ctx);
+
     // 8. Perform MakeMethod(closure, object).
     // Note: MakeMethod is performed as part of ObjectDefineMethod.
 
@@ -938,6 +960,7 @@ fn define_method<'s>(
                     &class_element.value,
                 )
             }),
+            source_text,
             // Note: method name is always found in the result register.
             identifier: Some(NamedEvaluationParameter::Result),
             compiled_bytecode: None,
@@ -946,6 +969,36 @@ fn define_method<'s>(
         false.into(),
     );
     Ok(())
+}
+
+/// Returns the source text matched by a MethodDefinition of a class. The
+/// `static` keyword before it belongs to the ClassElement.
+fn method_source_text(method: &ast::MethodDefinition, ctx: &CompileContext) -> Span {
+    if !method.r#static {
+        return method.span;
+    }
+    let source_code = ctx.get_source_code();
+    let text = method
+        .span
+        .source_text(source_code.get_source_text(ctx.get_agent()));
+    let text = skip_trivia(text.strip_prefix("static").unwrap_or(text));
+    Span::new(method.span.end - text.len() as u32, method.span.end)
+}
+
+/// Removes white space, line terminators and comments from the start of source
+/// text.
+fn skip_trivia(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        if let Some(comment) = text.strip_prefix("//") {
+            let end = comment.find(['\n', '\r', '\u{2028}', '\u{2029}']);
+            text = &comment[end.unwrap_or(comment.len())..];
+        } else if let Some(comment) = text.strip_prefix("/*") {
+            text = comment.split_once("*/").map_or("", |(_, rest)| rest);
+        } else {
+            return text;
+        }
+    }
 }
 
 fn define_private_method<'s>(
@@ -1010,6 +1063,8 @@ fn define_private_method<'s>(
         }
     };
 
+    let source_text = method_source_text(method, ctx);
+
     // 8. Perform MakeMethod(closure, object).
     // Note: MakeMethod is performed as part of ClassDefinePrivateMethod.
 
@@ -1022,6 +1077,7 @@ fn define_private_method<'s>(
                     &method.value,
                 )
             }),
+            source_text,
             identifier: Some(NamedEvaluationParameter::Result),
             compiled_bytecode: None,
         },

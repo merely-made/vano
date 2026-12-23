@@ -17,6 +17,7 @@ use crate::{
     },
 };
 use oxc_ast::ast;
+use oxc_span::Span;
 
 use super::bytecode_compiler::GeneratorKind;
 
@@ -61,6 +62,9 @@ unsafe impl<T: ?Sized> Sync for SendableRef<T> {}
 #[derive(Debug, Clone)]
 pub(crate) struct FunctionExpression<'a> {
     pub(crate) expression: SendableRef<ast::Function<'static>>,
+    /// The source text that `toString` returns. A method's text begins with
+    /// its name, and the text of a class constructor is that of the class.
+    pub(crate) source_text: Span,
     pub(crate) identifier: Option<NamedEvaluationParameter>,
     /// Optionally eagerly compile the FunctionExpression into bytecode.
     pub(crate) compiled_bytecode: Option<Executable<'a>>,
@@ -72,6 +76,7 @@ impl HeapMarkAndSweep for FunctionExpression<'static> {
     fn mark_values(&self, queues: &mut WorkQueues) {
         let Self {
             expression: _,
+            source_text: _,
             identifier: _,
             compiled_bytecode,
         } = self;
@@ -81,6 +86,7 @@ impl HeapMarkAndSweep for FunctionExpression<'static> {
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         let Self {
             expression: _,
+            source_text: _,
             identifier: _,
             compiled_bytecode,
         } = self;
@@ -92,6 +98,39 @@ impl HeapMarkAndSweep for FunctionExpression<'static> {
 pub(crate) struct ArrowFunctionExpression {
     pub(crate) expression: SendableRef<ast::ArrowFunctionExpression<'static>>,
     pub(crate) identifier: Option<NamedEvaluationParameter>,
+}
+
+/// What a class passes on to its default constructor, or to a constructor whose
+/// instances get their fields when `super()` returns.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClassInitializer<'a> {
+    /// Adds the private methods and the fields to an instance.
+    pub(crate) bytecode: Option<Executable<'a>>,
+    pub(crate) has_constructor_parent: bool,
+    /// The source text of the class.
+    pub(crate) source_text: Span,
+}
+
+bindable_handle!(ClassInitializer);
+
+impl HeapMarkAndSweep for ClassInitializer<'static> {
+    fn mark_values(&self, queues: &mut WorkQueues) {
+        let Self {
+            bytecode,
+            has_constructor_parent: _,
+            source_text: _,
+        } = self;
+        bytecode.mark_values(queues);
+    }
+
+    fn sweep_values(&mut self, compactions: &CompactionLists) {
+        let Self {
+            bytecode,
+            has_constructor_parent: _,
+            source_text: _,
+        } = self;
+        bytecode.sweep_values(compactions);
+    }
 }
 
 /// Reference to a heap-allocated executable VM bytecode.
@@ -123,7 +162,7 @@ pub(crate) struct ExecutableHeapData<'a> {
     pub(crate) shapes: Box<[ObjectShape<'a>]>,
     pub(crate) function_expressions: Box<[FunctionExpression<'a>]>,
     pub(crate) arrow_function_expressions: Box<[ArrowFunctionExpression]>,
-    pub(crate) class_initializer_bytecodes: Box<[(Option<Executable<'a>>, bool)]>,
+    pub(crate) class_initializers: Box<[ClassInitializer<'a>]>,
 }
 
 impl<'gc> Executable<'gc> {
@@ -309,13 +348,13 @@ impl<'gc> Executable<'gc> {
         &self.get(agent).arrow_function_expressions[index]
     }
 
-    fn fetch_class_initializer_bytecode(
+    fn fetch_class_initializer(
         self,
         agent: &Agent,
         index: usize,
-        _: NoGcScope<'gc, '_>,
-    ) -> (Option<Executable<'gc>>, bool) {
-        self.get(agent).class_initializer_bytecodes[index]
+        gc: NoGcScope<'gc, '_>,
+    ) -> ClassInitializer<'gc> {
+        self.get(agent).class_initializers[index].bind(gc)
     }
 
     fn fetch_object_shape(
@@ -411,14 +450,13 @@ impl Scoped<'_, Executable<'static>> {
     }
 
     #[inline]
-    pub(super) fn fetch_class_initializer_bytecode<'gc>(
+    pub(super) fn fetch_class_initializer<'gc>(
         &self,
         agent: &Agent,
         index: usize,
         gc: NoGcScope<'gc, '_>,
-    ) -> (Option<Executable<'gc>>, bool) {
-        self.get(agent)
-            .fetch_class_initializer_bytecode(agent, index, gc)
+    ) -> ClassInitializer<'gc> {
+        self.get(agent).fetch_class_initializer(agent, index, gc)
     }
 
     #[inline]
@@ -463,13 +501,13 @@ impl HeapMarkAndSweep for ExecutableHeapData<'static> {
             shapes,
             function_expressions,
             arrow_function_expressions: _,
-            class_initializer_bytecodes,
+            class_initializers,
         } = self;
         constants.mark_values(queues);
         caches.mark_values(queues);
         shapes.mark_values(queues);
         function_expressions.mark_values(queues);
-        class_initializer_bytecodes.mark_values(queues);
+        class_initializers.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -480,13 +518,13 @@ impl HeapMarkAndSweep for ExecutableHeapData<'static> {
             shapes,
             function_expressions,
             arrow_function_expressions: _,
-            class_initializer_bytecodes,
+            class_initializers,
         } = self;
         constants.sweep_values(compactions);
         caches.sweep_values(compactions);
         shapes.sweep_values(compactions);
         function_expressions.sweep_values(compactions);
-        class_initializer_bytecodes.sweep_values(compactions);
+        class_initializers.sweep_values(compactions);
     }
 }
 

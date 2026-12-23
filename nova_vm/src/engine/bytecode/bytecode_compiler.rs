@@ -1331,6 +1331,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Functi
                         self,
                     )
                 }),
+                source_text: self.span,
                 identifier,
                 compiled_bytecode: None,
             },
@@ -1530,6 +1531,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Object
                                                 &'static ast::Function<'static>,
                                             >(value)
                                         }),
+                                        source_text: prop.span,
                                         identifier,
                                         compiled_bytecode: None,
                                     },
@@ -1578,6 +1580,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Object
                                             function_expression
                                         )
                                     }),
+                                    source_text: prop.span,
                                     identifier: None,
                                     compiled_bytecode: None,
                                 },

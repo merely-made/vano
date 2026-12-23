@@ -15,7 +15,7 @@ use crate::{
     },
     engine::{
         Bindable, Executable, ExecutableHeapData, FunctionExpression, Instruction, NoGcScope,
-        bytecode::executable::ArrowFunctionExpression,
+        bytecode::executable::{ArrowFunctionExpression, ClassInitializer},
     },
     heap::CreateHeapData,
 };
@@ -45,7 +45,7 @@ pub(super) struct ExecutableContext<'agent, 'gc, 'scope> {
     function_expressions: Vec<FunctionExpression<'gc>>,
     /// Arrow function expressions being built
     arrow_function_expressions: Vec<ArrowFunctionExpression>,
-    class_initializer_bytecodes: Vec<(Option<Executable<'gc>>, bool)>,
+    class_initializers: Vec<ClassInitializer<'gc>>,
 }
 
 impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
@@ -61,7 +61,7 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
             shapes: Vec::new(),
             function_expressions: Vec::new(),
             arrow_function_expressions: Vec::new(),
-            class_initializer_bytecodes: Vec::new(),
+            class_initializers: Vec::new(),
         }
     }
 
@@ -152,11 +152,7 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
             shapes: self.shapes.unbind().into_boxed_slice(),
             function_expressions: self.function_expressions.unbind().into_boxed_slice(),
             arrow_function_expressions: self.arrow_function_expressions.into_boxed_slice(),
-            class_initializer_bytecodes: self
-                .class_initializer_bytecodes
-                .into_iter()
-                .map(|(exe, b)| (exe.unbind(), b))
-                .collect(),
+            class_initializers: self.class_initializers.unbind().into_boxed_slice(),
         })
     }
 
@@ -463,7 +459,7 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
     }
 
     pub(super) fn get_next_class_initializer_index(&self) -> IndexType {
-        IndexType::try_from(self.class_initializer_bytecodes.len()).unwrap()
+        IndexType::try_from(self.class_initializers.len()).unwrap()
     }
 
     pub(super) fn set_function_expression_bytecode(
@@ -474,18 +470,8 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         self.function_expressions[index as usize].compiled_bytecode = Some(executable);
     }
 
-    pub(super) fn add_class_initializer_bytecode(
-        &mut self,
-        executable: Executable<'gc>,
-        has_constructor_parent: bool,
-    ) {
-        self.class_initializer_bytecodes
-            .push((Some(executable), has_constructor_parent));
-    }
-
-    pub(super) fn add_class_initializer(&mut self, has_constructor_parent: bool) {
-        self.class_initializer_bytecodes
-            .push((None, has_constructor_parent));
+    pub(super) fn add_class_initializer(&mut self, class_initializer: ClassInitializer<'gc>) {
+        self.class_initializers.push(class_initializer);
     }
 
     fn push_instruction(&mut self, instruction: Instruction) {

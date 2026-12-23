@@ -97,3 +97,13 @@ fn bound_function_tests() {
 fn class_field_variable_tests() {
     run_test_file("classFieldVariables.test.js");
 }
+
+#[test]
+fn class_extends_null_tests() {
+    run_test_file("classExtendsNull.test.js");
+}
+
+#[test]
+fn function_source_text_tests() {
+    run_test_file("functionSourceText.test.js");
+}
