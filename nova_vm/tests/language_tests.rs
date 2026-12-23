@@ -122,3 +122,8 @@ fn unsupported_syntax_tests() {
 fn private_names_of_proxies_tests() {
     run_test_file("privateNamesOfProxies.test.js");
 }
+
+#[test]
+fn destructuring_order_tests() {
+    run_test_file("destructuringOrder.test.js");
+}

@@ -81,6 +81,8 @@ pub(crate) enum Instruction {
     PushReference,
     /// Pop the last stored reference.
     PopReference,
+    /// Swap the last evaluated reference with the last stored reference.
+    SwapReference,
     /// Perform EvaluatePropertyAccessWithIdentifierKey with the `baseValue` in
     /// the result register and the `propertyNameString` given as the first
     /// immediate argument, and store the result in the reference register.
@@ -1278,6 +1280,7 @@ impl TryFrom<u8> for Instruction {
         const LOADREPLACE: u8 = Instruction::LoadReplace.as_u8();
         const UPDATEEMPTY: u8 = Instruction::UpdateEmpty.as_u8();
         const SWAP: u8 = Instruction::Swap.as_u8();
+        const SWAPREFERENCE: u8 = Instruction::SwapReference.as_u8();
         const EMPTY: u8 = Instruction::Empty.as_u8();
         const POPSTACK: u8 = Instruction::PopStack.as_u8();
         const LOGICALNOT: u8 = Instruction::LogicalNot.as_u8();
@@ -1461,6 +1464,7 @@ impl TryFrom<u8> for Instruction {
             POPREFERENCE => Ok(Instruction::PopReference),
             PUSHEXCEPTIONJUMPTARGET => Ok(Instruction::PushExceptionJumpTarget),
             PUSHREFERENCE => Ok(Instruction::PushReference),
+            SWAPREFERENCE => Ok(Instruction::SwapReference),
             PUTVALUE => Ok(Instruction::PutValue),
             PUTVALUEWITHCACHE => Ok(Instruction::PutValueWithCache),
             RESOLVEBINDING => Ok(Instruction::ResolveBinding),

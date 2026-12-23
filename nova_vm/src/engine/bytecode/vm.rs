@@ -597,6 +597,7 @@ impl Vm {
                 unreachable!("hot instruction not handled before execute_cold_instruction")
             }
             Instruction::Return => return Ok(ContinuationKind::Return),
+            Instruction::SwapReference => vm.execute_swap_reference(),
             Instruction::Await => {
                 execute_await_promise_resolve(agent, vm, gc)?;
                 return Ok(ContinuationKind::Await);
@@ -963,6 +964,14 @@ impl Vm {
     #[inline(always)]
     fn execute_pop_reference(&mut self) {
         self.reference = Some(self.reference_stack.pop().unwrap());
+    }
+
+    #[inline(always)]
+    fn execute_swap_reference(&mut self) {
+        core::mem::swap(
+            self.reference.as_mut().unwrap(),
+            self.reference_stack.last_mut().unwrap(),
+        );
     }
 
     #[inline(always)]

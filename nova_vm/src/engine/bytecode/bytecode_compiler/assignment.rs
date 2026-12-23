@@ -718,6 +718,55 @@ fn compile_assignment_target_property<'s>(
             // result: None
             // stack: [source?]
             // reference: &source.property
+
+            // KeyedDestructuringAssignmentEvaluation
+            // 1. If DestructuringAssignmentTarget is neither an ObjectLiteral
+            //    nor an ArrayLiteral, then
+            let (target, initializer) = match &property.binding {
+                ast::AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(target) => {
+                    (target.binding.as_simple_assignment_target(), Some(target))
+                }
+                target => (target.as_simple_assignment_target(), None),
+            };
+            // Note: Evaluating a variable has no effects, so we can do that
+            // when we need it. A property's object and name must be evaluated
+            // before the source's value is read.
+            if let Some(target) = target
+                && !matches!(
+                    target,
+                    ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(_)
+                )
+            {
+                ctx.add_instruction(Instruction::PushReference);
+                // a. Let lRef be ? Evaluation of DestructuringAssignmentTarget.
+                let lref = target.compile(ctx)?;
+                debug_assert!(lref.has_reference());
+                // reference: &target
+                // reference stack: [&source.property]
+                ctx.add_instruction(Instruction::SwapReference);
+                // 2. Let v be ? GetV(value, propertyName).
+                place.get_value_maybe_keep_reference(ctx, has_rest)?;
+                if has_rest {
+                    debug_assert!(place.has_reference());
+                    ctx.add_instruction(Instruction::SwapReference);
+                    ctx.add_instruction(Instruction::PushReference);
+                }
+                // result: source.property
+                // reference: None
+                // reference stack: [&source.property?, &target]
+                // 3. If Initializer is present and v is undefined, then
+                if let Some(initializer) = initializer {
+                    compile_initializer(initializer, ctx);
+                }
+                ctx.add_instruction(Instruction::PopReference);
+                // 6. Return ? PutValue(lRef, rhsValue).
+                lref.put_value(ctx, ValueOutput::Value)?;
+                // result: None
+                // stack: [source?]
+                // reference: None
+                // reference stack: [&source.property?]
+                return Ok(());
+            }
             place.get_value_maybe_keep_reference(ctx, has_rest)?;
             if has_rest {
                 debug_assert!(place.has_reference());
