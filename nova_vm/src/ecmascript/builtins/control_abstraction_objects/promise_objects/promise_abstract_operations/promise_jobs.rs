@@ -338,14 +338,15 @@ pub(crate) fn new_promise_reaction_job(
                 .unwrap()
                 .realm,
         ),
-        // 2. Let handlerRealm be null.
+        // In the spec, these are built-in functions that belong to the realm they were created in.
         PromiseReactionHandler::AsyncGenerator(_)
-        | PromiseReactionHandler::Empty
         | PromiseReactionHandler::AsyncFromSyncIterator { .. }
         | PromiseReactionHandler::AsyncFromSyncIteratorClose(_)
         | PromiseReactionHandler::AsyncModule(_)
         | PromiseReactionHandler::DynamicImport { .. }
-        | PromiseReactionHandler::DynamicImportEvaluate { .. } => None,
+        | PromiseReactionHandler::DynamicImportEvaluate { .. } => reaction.get(agent).handler_realm,
+        // 2. Let handlerRealm be null.
+        PromiseReactionHandler::Empty => None,
     };
 
     // 4. Return the Record { [[Job]]: job, [[Realm]]: handlerRealm }.

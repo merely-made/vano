@@ -392,3 +392,33 @@ fn a_host_can_take_the_value_of_an_export_away() {
         );
     });
 }
+
+#[test]
+fn a_reaction_job_keeps_the_realm_that_made_its_handler() {
+    let modules = [("broken", "import { none } from 'empty';"), ("empty", "")];
+    let host: &'static GraphHost = Box::leak(Box::default());
+    let mut agent = GcAgent::new(AgentOptions::default(), host);
+    let first = agent.create_default_realm();
+    let second = agent.create_default_realm();
+    agent.run_in_realm(&second, |agent, mut gc| {
+        evaluate(
+            agent,
+            "globalThis.lines = [];
+             import('broken').catch(error => lines.push(error instanceof SyntaxError));
+             async function* generator() {}
+             generator().return().then(
+                 result => lines.push(Object.getPrototypeOf(result) === Object.prototype));",
+            gc.reborrow(),
+        );
+        host.load(agent, "broken", &modules, gc.nogc());
+        host.answer(agent, "broken", gc.nogc());
+    });
+    agent.gc();
+    agent.run_in_realm(&first, |agent, gc| host.run_jobs(agent, gc));
+    agent.run_in_realm(&second, |agent, gc| {
+        assert_eq!(evaluate(agent, "lines.join()", gc), "true,true");
+    });
+    host.modules.borrow_mut().clear();
+    agent.remove_realm(second);
+    agent.remove_realm(first);
+}

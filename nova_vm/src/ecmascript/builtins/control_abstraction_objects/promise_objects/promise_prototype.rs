@@ -256,16 +256,20 @@ pub(crate) fn inner_promise_then(
     gc: NoGcScope,
 ) {
     // 7. Let fulfillReaction be the PromiseReaction Record { [[Capability]]: resultCapability, [[Type]]: fulfill, [[Handler]]: onFulfilledJobCallback }.
+    let handler_realm = on_fulfilled.realm(agent, gc);
     let fulfill_reaction = agent.heap.create(PromiseReactionRecord {
         capability: result_capability.clone(),
         reaction_type: PromiseReactionType::Fulfill,
         handler: on_fulfilled,
+        handler_realm,
     });
     // 8. Let rejectReaction be the PromiseReaction Record { [[Capability]]: resultCapability, [[Type]]: reject, [[Handler]]: onRejectedJobCallback }.
+    let handler_realm = on_rejected.realm(agent, gc);
     let reject_reaction = agent.heap.create(PromiseReactionRecord {
         capability: result_capability,
         reaction_type: PromiseReactionType::Reject,
         handler: on_rejected,
+        handler_realm,
     });
 
     match &mut promise.get_mut(agent).promise_state {

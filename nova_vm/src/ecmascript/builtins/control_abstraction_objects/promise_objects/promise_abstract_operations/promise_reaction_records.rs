@@ -4,10 +4,10 @@
 
 use crate::{
     ecmascript::{
-        AbstractModule, AsyncGenerator, AwaitReaction, Function, Object, Promise,
-        PromiseCapability, SourceTextModule,
+        AbstractModule, Agent, AsyncGenerator, AwaitReaction, Function, Object, Promise,
+        PromiseCapability, Realm, SourceTextModule,
     },
-    engine::{Bindable, bindable_handle},
+    engine::{Bindable, NoGcScope, bindable_handle},
     heap::{
         BaseIndex, CompactionLists, CreateHeapData, Heap, HeapMarkAndSweep, WorkQueues,
         arena_vec_access, index_handle,
@@ -57,6 +57,22 @@ pub(crate) enum PromiseReactionHandler<'a> {
     Empty,
 }
 bindable_handle!(PromiseReactionHandler);
+
+impl PromiseReactionHandler<'_> {
+    /// The realm to record for a handler created now. Handlers that carry their
+    /// own realm, or have none, need no record.
+    pub(crate) fn realm<'gc>(self, agent: &Agent, gc: NoGcScope<'gc, '_>) -> Option<Realm<'gc>> {
+        match self {
+            Self::JobCallback(_) | Self::Await(_) | Self::Empty => None,
+            Self::AsyncGenerator(_)
+            | Self::AsyncFromSyncIterator { .. }
+            | Self::AsyncFromSyncIteratorClose(_)
+            | Self::AsyncModule(_)
+            | Self::DynamicImport { .. }
+            | Self::DynamicImportEvaluate { .. } => Some(agent.current_realm(gc)),
+        }
+    }
+}
 
 impl HeapMarkAndSweep for PromiseReactionHandler<'static> {
     fn mark_values(&self, queues: &mut WorkQueues) {
@@ -116,6 +132,9 @@ pub(crate) struct PromiseReactionRecord<'a> {
     /// \[\[Handler\]\] is empty, a function that depends on the value of
     /// \[\[Type\]\] will be used instead.
     pub(crate) handler: PromiseReactionHandler<'a>,
+    /// The realm of a \[\[Handler\]\] that is a built-in function in the
+    /// specification but has no function object here.
+    pub(crate) handler_realm: Option<Realm<'a>>,
 }
 bindable_handle!(PromiseReactionRecord);
 
@@ -145,9 +164,11 @@ impl HeapMarkAndSweep for PromiseReactionRecord<'static> {
             capability,
             reaction_type: _,
             handler,
+            handler_realm,
         } = self;
         capability.mark_values(queues);
         handler.mark_values(queues);
+        handler_realm.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -155,9 +176,11 @@ impl HeapMarkAndSweep for PromiseReactionRecord<'static> {
             capability,
             reaction_type: _,
             handler,
+            handler_realm,
         } = self;
         capability.sweep_values(compactions);
         handler.sweep_values(compactions);
+        handler_realm.sweep_values(compactions);
     }
 }
 
