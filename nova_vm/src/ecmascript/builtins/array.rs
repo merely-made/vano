@@ -204,24 +204,16 @@ impl<'a> Array<'a> {
         self.get_elements(agent).is_trivial(agent)
     }
 
-    /// Returns the `value` as an Array if it is one `method` is
-    /// `%Array.prototype.values%`.
+    /// Returns the `value` as an Array if it is one and iterating it with
+    /// `method` only reads its elements.
     pub(crate) fn is_iterable_array(
         agent: &mut Agent,
         value: Value<'a>,
         method: Function<'a>,
+        gc: NoGcScope<'a, '_>,
     ) -> Option<Self> {
         match value {
-            Value::Array(array)
-                if method
-                    == agent
-                        .current_realm_record()
-                        .intrinsics()
-                        .array_prototype_values()
-                        .into() =>
-            {
-                Some(array)
-            }
+            Value::Array(array) if is_array_values_method(agent, method, gc) => Some(array),
             _ => None,
         }
     }
@@ -252,12 +244,7 @@ impl<'a> Array<'a> {
 
             // We got a proper iterator method; but is it the intrinsic Array
             // values iterator method?
-            iterator_method
-                == agent
-                    .current_realm_record()
-                    .intrinsics()
-                    .array_prototype_values()
-                    .into()
+            is_array_values_method(agent, iterator_method, gc)
         }
     }
 
@@ -299,6 +286,26 @@ impl<'a> Array<'a> {
         self.get_elements(&agent.heap.arrays)
             .get_storage_mut(&mut agent.heap.elements)
     }
+}
+
+/// Returns true if `method` is %Array.prototype.values% and the iterators that
+/// it makes still have the intrinsic `next` method. Iterating an Array with it
+/// is then the same as reading the elements in order.
+pub(crate) fn is_array_values_method(agent: &mut Agent, method: Function, gc: NoGcScope) -> bool {
+    let intrinsics = agent.current_realm_record().intrinsics();
+    if method != intrinsics.array_prototype_values().into() {
+        return false;
+    }
+    let prototype = intrinsics.array_iterator_prototype();
+    let intrinsic_next: Value = intrinsics.array_iterator_prototype_next().into();
+    let next = prototype.try_get(
+        agent,
+        BUILTIN_STRING_MEMORY.next.into(),
+        prototype.into(),
+        None,
+        gc,
+    );
+    matches!(next, TryResult::Continue(TryGetResult::Value(next)) if next == intrinsic_next)
 }
 
 impl<'a> InternalSlots<'a> for Array<'a> {

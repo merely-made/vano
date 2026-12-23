@@ -107,3 +107,8 @@ fn class_extends_null_tests() {
 fn function_source_text_tests() {
     run_test_file("functionSourceText.test.js");
 }
+
+#[test]
+fn array_pattern_iterator_tests() {
+    run_test_file("arrayPatternIterator.test.js");
+}

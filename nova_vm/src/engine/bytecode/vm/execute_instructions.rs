@@ -2902,9 +2902,12 @@ pub(super) fn execute_iterator_close<'gc>(
         |agent, gc| ActiveIterator::new(agent, gc.nogc()).r#return(agent, None, gc),
         gc.reborrow(),
     )
-    .unbind()?
+    .unbind()
     .bind(gc.nogc());
-    if let Some(result) = result {
+    // An iterator is closed only once, also when closing it throws an error
+    // that an exception handler around it sees.
+    *vm.get_active_iterator_mut() = VmIteratorRecord::EmptySliceIterator;
+    if let Some(result) = result.unbind()?.bind(gc.nogc()) {
         // We did get innerResult from return method call: we have
         // to check that it is an object.
         verify_is_object(agent, result.unbind(), gc.into_nogc())?;

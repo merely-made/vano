@@ -11,10 +11,11 @@ use crate::{
         TryResult, Value, builders::BuiltinFunctionBuilder, create_array_from_list,
         define_property_or_throw, enumerable_own_keys, enumerable_own_properties, get,
         get_iterator, get_method, group_by_property, has_own_property, if_abrupt_close_iterator,
-        iterator_close_with_error, iterator_step_value, ordinary_create_from_constructor,
-        ordinary_object_create_with_intrinsics, require_object_coercible, same_value, set,
-        set_integrity_level, test_integrity_level, throw_not_callable, to_object, to_property_key,
-        to_property_key_simple, try_create_data_property, try_result_into_js, unwrap_try,
+        is_array_values_method, iterator_close_with_error, iterator_step_value,
+        ordinary_create_from_constructor, ordinary_object_create_with_intrinsics,
+        require_object_coercible, same_value, set, set_integrity_level, test_integrity_level,
+        throw_not_callable, to_object, to_property_key, to_property_key_simple,
+        try_create_data_property, try_result_into_js, unwrap_try,
     },
     engine::{Bindable, GcScope, Scopable, ScopableCollection, Scoped},
     heap::{IntrinsicConstructorIndexes, ObjectEntry, WellKnownSymbols},
@@ -612,14 +613,7 @@ impl ObjectConstructor {
             // the behaviour of the iterator (access elements one by one) and
             // we know that accessing the elements will not trigger calls into
             // JavaScript. Hence, we can access the elements directly.
-            if array_iterator
-                == Some(
-                    agent
-                        .current_realm_record()
-                        .intrinsics()
-                        .array_prototype_values()
-                        .into(),
-                )
+            if array_iterator.is_some_and(|method| is_array_values_method(agent, method, gc.nogc()))
                 && entries_array.is_simple(agent)
                 && entries_array.is_dense(agent)
             {

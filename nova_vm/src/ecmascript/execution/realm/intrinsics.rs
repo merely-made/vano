@@ -732,6 +732,12 @@ impl Intrinsics {
     }
 
     /// %Array.prototype.sort%
+    pub(crate) const fn array_iterator_prototype_next(&self) -> BuiltinFunction<'static> {
+        IntrinsicFunctionIndexes::ArrayIteratorPrototypeNext
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
+    /// %Array.prototype.sort%
     pub(crate) const fn array_prototype_sort(&self) -> BuiltinFunction<'static> {
         IntrinsicFunctionIndexes::ArrayPrototypeSort
             .get_builtin_function(self.builtin_function_index_base)
@@ -1549,6 +1555,7 @@ impl HeapMarkAndSweep for Intrinsics {
         self.abstract_module_source().mark_values(queues);
         self.aggregate_error_prototype().mark_values(queues);
         self.aggregate_error().mark_values(queues);
+        self.array_iterator_prototype_next().mark_values(queues);
         self.array_prototype_sort().mark_values(queues);
         self.array_prototype_to_string().mark_values(queues);
         self.array_prototype_values().mark_values(queues);

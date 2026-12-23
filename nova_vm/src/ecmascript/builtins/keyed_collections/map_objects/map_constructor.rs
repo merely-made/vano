@@ -14,9 +14,9 @@ use crate::{
         MapHeapData, MapPrototypeSet, Object, PropertyKey, ProtoIntrinsics, Realm, String,
         TryError, TryGetResult, Value, builders::BuiltinFunctionBuilder, call_function,
         canonicalize_keyed_collection_key, create_array_from_list, get, get_iterator, get_method,
-        group_by_collection, handle_try_get_result, if_abrupt_close_iterator, is_callable,
-        iterator_close_with_error, iterator_step_value, ordinary_create_from_constructor,
-        same_value, throw_not_callable, try_get,
+        group_by_collection, handle_try_get_result, if_abrupt_close_iterator,
+        is_array_values_method, is_callable, iterator_close_with_error, iterator_step_value,
+        ordinary_create_from_constructor, same_value, throw_not_callable, try_get,
     },
     engine::{Bindable, GcScope, Scopable},
     heap::{
@@ -286,14 +286,7 @@ pub(crate) fn add_entries_from_iterable_map_constructor<'a>(
             .unbind()?
             .bind(gc.nogc());
             target = scoped_target.get(agent).bind(gc.nogc());
-            if using_iterator
-                == Some(
-                    agent
-                        .current_realm_record()
-                        .intrinsics()
-                        .array_prototype_values()
-                        .into(),
-                )
+            if using_iterator.is_some_and(|method| is_array_values_method(agent, method, gc.nogc()))
             {
                 let arr_iterable = scoped_iterable.get(agent).bind(gc.nogc());
                 let Heap {

@@ -4,9 +4,9 @@
 
 use crate::{
     ecmascript::{
-        Agent, Environment, JsResult, Object, PropertyKey, PropertyKeySet, Value, array_create,
-        copy_data_properties_into_object, get, initialize_referenced_binding, put_value,
-        resolve_binding, to_object, try_create_data_property_or_throw, unwrap_try,
+        Agent, Environment, JsError, JsResult, Object, PropertyKey, PropertyKeySet, Value,
+        array_create, copy_data_properties_into_object, get, initialize_referenced_binding,
+        put_value, resolve_binding, to_object, try_create_data_property_or_throw, unwrap_try,
     },
     engine::{
         ActiveIterator, Bindable, Executable, GcScope, Instruction, Scopable, ScopableCollection,
@@ -14,7 +14,10 @@ use crate::{
     },
 };
 
-use super::with_vm_gc;
+use super::{
+    execute_instructions::{execute_iterator_close, execute_iterator_close_with_error},
+    with_vm_gc,
+};
 
 pub(super) fn execute_simple_array_binding<'a>(
     agent: &mut Agent,
@@ -23,8 +26,6 @@ pub(super) fn execute_simple_array_binding<'a>(
     environment: Option<Scoped<Environment>>,
     mut gc: GcScope<'a, '_>,
 ) -> JsResult<'a, ()> {
-    let mut iterator_is_done = false;
-
     loop {
         let instr = executable.get_instruction(agent, &mut vm.ip).unwrap();
         if agent.options.print_internals {
@@ -53,52 +54,55 @@ pub(super) fn execute_simple_array_binding<'a>(
                 .bind(gc.nogc());
 
                 result.map(|r| {
-                    iterator_is_done = r.is_none();
-                    r.unwrap_or(Value::Undefined)
+                    r.unwrap_or_else(|| {
+                        // The iterator is done: replace it with the empty
+                        // slice iterator, so that no further steps and no
+                        // return call can be observed.
+                        *vm.get_active_iterator_mut() = VmIteratorRecord::EmptySliceIterator;
+                        Value::Undefined
+                    })
                 })
             }
             Instruction::BindingPatternBindRest
             | Instruction::BindingPatternGetRestValue
             | Instruction::BindingPatternBindRestToIndex => {
                 break_after_bind = true;
-                if iterator_is_done {
-                    Ok(array_create(agent, 0, 0, None, gc.nogc()).unwrap().into())
-                } else {
-                    with_vm_gc(
-                        agent,
-                        vm,
-                        |agent, mut gc| {
-                            let mut iterator = ActiveIterator::new(agent, gc.nogc());
-                            let capacity = iterator.remaining_length_estimate(agent).unwrap_or(0);
-                            let rest = array_create(agent, 0, capacity, None, gc.nogc())
-                                .unwrap()
-                                .scope(agent, gc.nogc());
-                            let mut idx = 0u32;
-                            while let Some(result) = iterator
-                                .step_value(agent, gc.reborrow())
-                                .unbind()?
-                                .bind(gc.nogc())
-                            {
-                                unwrap_try(try_create_data_property_or_throw(
-                                    agent,
-                                    rest.get(agent),
-                                    PropertyKey::from(idx),
-                                    result.unbind(),
-                                    None,
-                                    gc.nogc(),
-                                ));
-                                idx += 1;
-                            }
-                            iterator_is_done = true;
-                            // SAFETY: rest is not shared
-                            let rest: Value = unsafe { rest.take(agent).into() };
-                            JsResult::Ok(rest)
-                        },
-                        gc.reborrow(),
-                    )
-                    .unbind()
-                    .bind(gc.nogc())
-                }
+                let result = with_vm_gc(
+                    agent,
+                    vm,
+                    |agent, mut gc| {
+                        let mut iterator = ActiveIterator::new(agent, gc.nogc());
+                        let capacity = iterator.remaining_length_estimate(agent).unwrap_or(0);
+                        let rest = array_create(agent, 0, capacity, None, gc.nogc())
+                            .unwrap()
+                            .scope(agent, gc.nogc());
+                        let mut idx = 0u32;
+                        while let Some(result) = iterator
+                            .step_value(agent, gc.reborrow())
+                            .unbind()?
+                            .bind(gc.nogc())
+                        {
+                            unwrap_try(try_create_data_property_or_throw(
+                                agent,
+                                rest.get(agent),
+                                PropertyKey::from(idx),
+                                result.unbind(),
+                                None,
+                                gc.nogc(),
+                            ));
+                            idx += 1;
+                        }
+                        // SAFETY: rest is not shared
+                        let rest: Value = unsafe { rest.take(agent).into() };
+                        JsResult::Ok(rest)
+                    },
+                    gc.reborrow(),
+                )
+                .unbind()
+                .bind(gc.nogc());
+                // The iterator is done.
+                *vm.get_active_iterator_mut() = VmIteratorRecord::EmptySliceIterator;
+                result
             }
             Instruction::FinishBindingPattern => break,
             _ => unreachable!(),
@@ -199,28 +203,7 @@ pub(super) fn execute_simple_array_binding<'a>(
     // BindingPattern : ArrayBindingPattern
     // 3. If iteratorRecord.[[Done]] is false, return
     //    ? IteratorClose(iteratorRecord, result).
-    // NOTE: `result` here is always UNUSED. We use `undefined` as a stand-in
-    // since that way we don't need to implement a separate iterator_close.
-    if !iterator_is_done {
-        let iter = vm.get_active_iterator_mut();
-        if iter.requires_return_call(agent, gc.nogc()) {
-            let result = with_vm_gc(
-                agent,
-                vm,
-                |agent, gc| {
-                    ActiveIterator::new(agent, gc.nogc()).r#return(
-                        agent,
-                        Some(Value::Undefined),
-                        gc,
-                    )
-                },
-                gc,
-            )?;
-            vm.result = result.unbind();
-        }
-    }
-
-    Ok(())
+    execute_iterator_close(agent, vm, gc)
 }
 
 pub(super) fn execute_simple_object_binding<'a>(
@@ -458,11 +441,19 @@ pub(super) fn execute_nested_simple_binding<'a>(
                 environment.clone(),
                 gc.reborrow(),
             )
-            .unbind();
-            let gc = gc.into_nogc();
-            let result = result.bind(gc);
-            vm.pop_iterator(gc);
-            result
+            .unbind()
+            .bind(gc.nogc());
+            if let Err(err) = result {
+                // Note: Only the outermost pattern has an exception handler
+                // that closes its iterator.
+                vm.result = Some(err.value().unbind());
+                execute_iterator_close_with_error(agent, vm, gc.reborrow());
+                let gc = gc.into_nogc();
+                vm.pop_iterator(gc);
+                return Err(JsError::new(vm.result.take().unwrap()).bind(gc));
+            }
+            vm.pop_iterator(gc.into_nogc());
+            Ok(())
         }
         Instruction::BeginSimpleObjectBindingPattern => {
             let object = to_object(agent, value, gc.nogc()).unbind()?.bind(gc.nogc());

@@ -7,10 +7,10 @@ use std::{marker::PhantomData, ptr::NonNull};
 
 use crate::{
     ecmascript::{
-        Agent, ArgumentsList, Array, AsyncFromSyncIteratorPrototype, BUILTIN_STRING_MEMORY,
-        ExceptionType, InternalMethods, IteratorRecord, JsError, JsResult, Object, OrdinaryObject,
-        Promise, PropertyKey, PropertyKeySet, ScopedArgumentsList, TryError, TryGetResult,
-        TryResult, Value, call_function, create_async_from_sync_iterator,
+        Agent, ArgumentsList, Array, ArrayIterator, AsyncFromSyncIteratorPrototype,
+        BUILTIN_STRING_MEMORY, ExceptionType, InternalMethods, IteratorRecord, JsError, JsResult,
+        Object, OrdinaryObject, Promise, PropertyKey, PropertyKeySet, ScopedArgumentsList,
+        TryError, TryGetResult, TryResult, Value, call_function, create_async_from_sync_iterator,
         create_iter_result_object, get, get_iterator_from_method, get_method, get_object_method,
         throw_not_callable, to_boolean, try_get,
     },
@@ -260,25 +260,17 @@ impl<'a> VmIteratorRecord<'a> {
         // SAFETY: scoped_value is not shared.
         let value = unsafe { scoped_value.take(agent).bind(gc.nogc()) };
         // 4. Return ? GetIteratorFromMethod(obj, method).
-        match value {
-            // Optimisation: Check if we're using the Array values iterator on
-            // an Array.
-            Value::Array(array)
-                if method
-                    == agent
-                        .current_realm_record()
-                        .intrinsics()
-                        .array_prototype_values()
-                        .into() =>
-            {
-                Ok(VmIteratorRecord::ArrayValues(
-                    ArrayValuesIteratorRecord::new(array.unbind()),
-                ))
-            }
-            _ => Ok(
+        if let Some(array) = Array::is_iterable_array(agent, value, method, gc.nogc()) {
+            // Optimisation: if we're using the Array values iterator on
+            // an Array then we can use a special iterator case.
+            Ok(VmIteratorRecord::ArrayValues(
+                ArrayValuesIteratorRecord::new(array.unbind()),
+            ))
+        } else {
+            Ok(
                 get_iterator_from_method(agent, value.unbind(), method.unbind(), gc)?
                     .into_vm_iterator_record(),
-            ),
+            )
         }
     }
 
@@ -314,7 +306,7 @@ impl<'a> VmIteratorRecord<'a> {
         let obj = unsafe { scoped_obj.take(agent).bind(gc.nogc()) };
 
         // 4. Return ? GetIteratorFromMethod(obj, method).
-        if let Some(array) = Array::is_iterable_array(agent, obj, method) {
+        if let Some(array) = Array::is_iterable_array(agent, obj, method, gc.nogc()) {
             // Optimisation: if we're using the Array values iterator on
             // an Array then we can use a special iterator case.
             Ok(VmIteratorRecord::ArrayValues(
@@ -663,57 +655,47 @@ impl<'a> ArrayValuesIterator<'a> {
     fn throw<'gc>(
         &mut self,
         agent: &mut Agent,
-        _received_value: Value,
-        mut gc: GcScope<'gc, '_>,
+        received_value: Value,
+        gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Option<Value<'gc>>> {
-        // 1. Let throw be ? GetMethod(iterator, "throw").
-        let throw = get_object_method(
-            agent,
-            agent
-                .current_realm_record()
-                .intrinsics()
-                .array_prototype()
-                .into(),
-            BUILTIN_STRING_MEMORY.throw.into(),
-            gc.reborrow(),
-        )
-        .unbind()?
-        .bind(gc.nogc());
-        // 2. If throw is not undefined, then
-        if let Some(throw) = throw {
-            // i. Let innerResult be
-            //    ? Call(throw, iterator, « received.[[Value]] »).
-            todo!("Handle ArrayValuesIterator with throw method {throw:?}");
-        }
-        Ok(None)
+        self.make_object(agent, gc.nogc());
+        GenericIterator::new(&self.iter).throw(agent, received_value, gc)
     }
 
     fn r#return<'gc>(
         &mut self,
         agent: &mut Agent,
-        _received_value: Option<Value>,
-        mut gc: GcScope<'gc, '_>,
+        received_value: Option<Value>,
+        gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Option<Value<'gc>>> {
-        // 1. Let return be ? GetMethod(iterator, "return").
-        let r#return = get_object_method(
-            agent,
-            agent
-                .current_realm_record()
-                .intrinsics()
-                .array_prototype()
-                .into(),
-            BUILTIN_STRING_MEMORY.r#return.into(),
-            gc.reborrow(),
-        )
-        .unbind()?
-        .bind(gc.nogc());
-        // 2. If return is not undefined, then
-        if let Some(r#return) = r#return {
-            // i. Let innerResult be
-            //    ? Call(return, iterator, « received.[[Value]] »).
-            todo!("Handle ArrayValuesIterator with return method {return:?}");
-        }
-        Ok(None)
+        let iterator = self.make_object(agent, gc.nogc());
+        GenericIterator::r#return(agent, iterator.unbind().into(), received_value, gc)
+    }
+
+    /// Replaces this iterator with an Array Iterator object in the same state.
+    /// Only the methods that scripts have added to %ArrayIteratorPrototype%
+    /// can see the difference.
+    fn make_object<'gc>(
+        &mut self,
+        agent: &mut Agent,
+        gc: NoGcScope<'gc, '_>,
+    ) -> ArrayIterator<'gc> {
+        let VmIteratorRecord::ArrayValues(ArrayValuesIteratorRecord { array, index }) =
+            self.iter.get(agent)
+        else {
+            unreachable!()
+        };
+        let (array, index) = (array.bind(gc), *index);
+        let iterator = ArrayIterator::from_array_at(agent, array, index).bind(gc);
+        let next_method = agent
+            .current_realm_record()
+            .intrinsics()
+            .array_iterator_prototype_next();
+        *self.iter.get_mut(agent) = VmIteratorRecord::GenericIterator(IteratorRecord {
+            iterator: iterator.unbind().into(),
+            next_method: next_method.into(),
+        });
+        iterator
     }
 
     fn prep_step<'gc>(
@@ -1080,7 +1062,6 @@ fn array_iterator_record_requires_return_call(agent: &mut Agent, gc: NoGcScope) 
     ) {
         ControlFlow::Continue(TryGetResult::Unset) => false,
         ControlFlow::Continue(TryGetResult::Value(v)) => !v.is_undefined() && !v.is_null(),
-        ControlFlow::Break(TryError::Err(_)) => todo!(),
         _ => true,
     }
 }
@@ -1099,9 +1080,7 @@ fn generic_iterator_record_requires_return_call(
     ) {
         ControlFlow::Continue(TryGetResult::Unset) => false,
         ControlFlow::Continue(TryGetResult::Value(v)) => !v.is_undefined() && !v.is_null(),
-        // TODO: consider passing the error on here; not sure if this is
-        // possible though.
-        ControlFlow::Break(TryError::Err(_)) => unreachable!(),
+        // Note: If getting the method throws an error, then so will the call.
         _ => true,
     }
 }

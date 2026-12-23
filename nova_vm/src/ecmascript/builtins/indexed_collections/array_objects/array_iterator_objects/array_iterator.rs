@@ -4,7 +4,7 @@
 
 use crate::{
     ecmascript::{
-        Agent, InternalMethods, InternalSlots, Object, OrdinaryObject, ProtoIntrinsics,
+        Agent, Array, InternalMethods, InternalSlots, Object, OrdinaryObject, ProtoIntrinsics,
         object_handle,
     },
     engine::{Bindable, bindable_handle},
@@ -42,6 +42,14 @@ impl<'a> ArrayIterator<'a> {
             created.create_backing_object(agent);
             created
         }
+    }
+
+    /// Creates an Array Iterator over the values of an Array that continues at
+    /// `next_index`.
+    pub(crate) fn from_array_at(agent: &mut Agent, array: Array, next_index: u32) -> Self {
+        let iterator = Self::from_object(agent, array.into(), CollectionIteratorKind::Value);
+        iterator.get_mut(agent).next_index = next_index.into();
+        iterator
     }
 }
 
