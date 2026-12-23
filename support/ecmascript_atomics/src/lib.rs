@@ -955,15 +955,19 @@ impl<'a, T: RacyStorage> Iterator for RacyIter<'a, T> {
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        // SAFETY: end is always geq to ptr.
-        let exact = unsafe { self.end.offset_from_unsigned(self.ptr.as_ptr()) };
+        // SAFETY: end is always geq to ptr, and both point into the same slice
+        // of T's.
+        let exact = unsafe {
+            self.end
+                .cast::<T>()
+                .offset_from_unsigned(self.ptr.as_ptr().cast::<T>())
+        };
         (exact, Some(exact))
     }
 
     #[inline]
     fn count(self) -> usize {
-        // SAFETY: end is always geq to ptr.
-        unsafe { self.end.offset_from_unsigned(self.ptr.as_ptr()) }
+        self.len()
     }
 }
 

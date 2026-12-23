@@ -1855,7 +1855,8 @@ impl Viewable for U8Clamped {
     }
 
     fn from_bits(bits: u64) -> Self {
-        U8Clamped(bits.clamp(0, 255) as u8)
+        // Note: negative integers are sign extended.
+        U8Clamped((bits as i64).clamp(0, 255) as u8)
     }
 
     #[inline(always)]

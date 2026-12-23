@@ -172,3 +172,8 @@ fn loose_equality_tests() {
 fn number_operator_tests() {
     run_test_file("numberOperators.test.js");
 }
+
+#[test]
+fn typed_array_tests() {
+    run_test_file("typedArrays.test.js");
+}

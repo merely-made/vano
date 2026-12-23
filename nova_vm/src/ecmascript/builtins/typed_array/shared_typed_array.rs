@@ -14,8 +14,8 @@ use crate::ecmascript::SHARED_FLOAT_16_ARRAY_DISCRIMINANT;
 use crate::{
     ecmascript::{
         Agent, AnyArrayBuffer, AnyTypedArray, ArgumentsList, BigInt, CachedBufferByteLength,
-        DataBlock, Function, InternalMethods, InternalSlots, JsError, JsResult, Number, Numeric,
-        Object, ObjectShape, OrdinaryObject, Primitive, PropertyDescriptor, PropertyKey,
+        DataBlock, Function, InternalMethods, InternalSlots, JsResult, Number, Numeric, Object,
+        ObjectShape, OrdinaryObject, Primitive, PropertyDescriptor, PropertyKey,
         PropertyLookupCache, PropertyOffset, ProtoIntrinsics, SHARED_BIGINT_64_ARRAY_DISCRIMINANT,
         SHARED_BIGUINT_64_ARRAY_DISCRIMINANT, SHARED_FLOAT_32_ARRAY_DISCRIMINANT,
         SHARED_FLOAT_64_ARRAY_DISCRIMINANT, SHARED_INT_8_ARRAY_DISCRIMINANT,
@@ -26,11 +26,12 @@ use crate::{
         TryGetResult, TryHasResult, TryResult, TypedArray, TypedArrayAbstractOperations,
         TypedArrayArrayLength, U8Clamped, Value, Viewable, ViewedArrayBufferByteLength,
         ViewedArrayBufferByteOffset, call_function, canonicalize_numeric_index_string,
-        create_byte_data_block, for_normal_typed_array, js_result_into_try,
-        ordinary_define_own_property, ordinary_delete, ordinary_get, ordinary_get_own_property,
-        ordinary_has_property_entry, ordinary_prevent_extensions, ordinary_set, ordinary_try_get,
-        ordinary_try_has_property, ordinary_try_set, set, to_big_int, to_big_int_primitive,
-        to_boolean, to_number, to_number_primitive, typed_array_create_from_data_block,
+        compare_with_comparator, create_byte_data_block, for_normal_typed_array,
+        js_result_into_try, merge_sort, ordinary_define_own_property, ordinary_delete,
+        ordinary_get, ordinary_get_own_property, ordinary_has_property_entry,
+        ordinary_prevent_extensions, ordinary_set, ordinary_try_get, ordinary_try_has_property,
+        ordinary_try_set, set, set_kept_elements, to_big_int, to_big_int_primitive, to_boolean,
+        to_number, to_number_primitive, typed_array_create_from_data_block,
         typed_array_species_create_with_length, unwrap_try,
     },
     engine::{Bindable, GcScope, HeapRootData, NoGcScope, Scopable, Scoped, bindable_handle},
@@ -1297,50 +1298,6 @@ impl<'a, T: Viewable> InternalMethods<'a> for GenericSharedTypedArray<'a, T> {
     }
 }
 
-macro_rules! delegate_shared_data_block {
-    ($T: ty, $U: ident, $slice: ident, $expr: expr) => {
-        if core::any::TypeId::of::<$T>() == core::any::TypeId::of::<u8>()
-            || core::any::TypeId::of::<$T>() == core::any::TypeId::of::<i8>()
-        {
-            type $U = u8;
-            let $slice = $slice;
-            $expr
-        } else if core::any::TypeId::of::<$T>() == core::any::TypeId::of::<u16>()
-            || core::any::TypeId::of::<$T>() == core::any::TypeId::of::<i16>()
-        {
-            type $U = u16;
-            let (head, $slice, _) = $slice.align_to::<u16>();
-            assert!(head.is_empty(), "TypedArray is not properly aligned");
-            $expr
-        } else if core::any::TypeId::of::<$T>() == core::any::TypeId::of::<u32>()
-            || core::any::TypeId::of::<$T>() == core::any::TypeId::of::<i32>()
-            || core::any::TypeId::of::<$T>() == core::any::TypeId::of::<f32>()
-        {
-            type $U = u32;
-            let (head, $slice, _) = $slice.align_to::<u32>();
-            assert!(head.is_empty(), "TypedArray is not properly aligned");
-            $expr
-        } else if core::any::TypeId::of::<$T>() == core::any::TypeId::of::<u64>()
-            || core::any::TypeId::of::<$T>() == core::any::TypeId::of::<i64>()
-            || core::any::TypeId::of::<$T>() == core::any::TypeId::of::<f64>()
-        {
-            type $U = u64;
-            let (head, $slice, _) = $slice.align_to::<u64>();
-            assert!(head.is_empty(), "TypedArray is not properly aligned");
-            $expr
-        } else {
-            #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<$T>() == core::any::TypeId::of::<f16>() {
-                type $U = u16;
-                let (head, $slice, _) = $slice.align_to::<u16>();
-                assert!(head.is_empty(), "TypedArray is not properly aligned");
-                $expr
-            }
-            unreachable!("Unexpected read type")
-        }
-    };
-}
-
 impl<'a, T: Viewable> TypedArrayAbstractOperations<'a> for GenericSharedTypedArray<'a, T> {
     type ElementType = T;
 
@@ -1449,11 +1406,9 @@ impl<'a, T: Viewable> TypedArrayAbstractOperations<'a> for GenericSharedTypedArr
         count: usize,
     ) {
         let slice = self.as_slice(agent);
-        delegate_shared_data_block!(T, _T, slice, {
-            let src_slice = slice.slice(start_index, start_index + count);
-            let dst_slice = slice.slice(target_index, target_index + count);
-            dst_slice.copy_from_racy_slice(&src_slice);
-        });
+        let src_slice = slice.slice(start_index, start_index + count);
+        let dst_slice = slice.slice(target_index, target_index + count);
+        dst_slice.copy_from_racy_slice(&src_slice);
         // let before_len = len as usize;
         // if before_len != slice.len() {
         //     let end_bound = (len - target_index).max(0).min(before_len - target_index);
@@ -1549,41 +1504,11 @@ impl<'a, T: Viewable> TypedArrayAbstractOperations<'a> for GenericSharedTypedArr
         let gc = gc.into_nogc();
         let a = a.bind(gc);
 
-        let expected_byte_length = captured * size_of::<T>();
-        if captured != len {
-            kept.realloc(expected_byte_length)
-        }
-
-        let byte_offset = a.byte_offset(agent);
-        let buffer = a.viewed_array_buffer(agent);
-        match buffer {
-            AnyArrayBuffer::ArrayBuffer(ab) => {
-                let is_resizable = ab.is_resizable(agent);
-                let byte_length = ab.byte_length(agent);
-
-                if byte_offset == 0 && !is_resizable && byte_length == expected_byte_length {
-                    // User cannot detect the switcharoo!
-                    let db = ab.get_mut(agent).get_data_block_mut();
-                    core::mem::swap(db, &mut kept);
-                } else {
-                    // SAFETY: All viewable types are trivially transmutable.
-                    let (head, dst, _) =
-                        unsafe { ab.as_mut_slice(agent)[byte_offset..].align_to_mut::<T>() };
-                    assert!(head.is_empty());
-                    // SAFETY: All viewable types are trivially transmutable.
-                    let (head, kept_slice, _) = unsafe { kept.align_to::<T>() };
-                    assert!(head.is_empty());
-                    dst[..captured].copy_from_slice(&kept_slice[..captured]);
-                }
-            }
-            AnyArrayBuffer::SharedArrayBuffer(sab) => {
-                let slice = sab
-                    .as_slice(agent)
-                    .slice_from(byte_offset)
-                    .slice_to(expected_byte_length);
-                slice.copy_from_slice(&kept[..expected_byte_length]);
-            }
-        }
+        // 10. Let n be 0.
+        // 11. For each element e of kept, do
+        //  a. Perform ! Set(A, ! ToString(𝔽(n)), e, true).
+        //  b. Set n to n + 1.
+        set_kept_elements::<T>(agent, a, &kept, captured);
 
         // 12. Return A.
         Ok(a.into())
@@ -1961,54 +1886,21 @@ impl<'a, T: Viewable> TypedArrayAbstractOperations<'a> for GenericSharedTypedArr
         for item in slice.iter() {
             items.push(T::from_storage(item.load(Ordering::Unordered)));
         }
-        let mut error: Option<JsError> = None;
         let ta = ta.scope(agent, gc.nogc());
-        items.sort_by(|a, b| {
-            if error.is_some() {
-                return std::cmp::Ordering::Equal;
-            }
-            let a_val = a.into_ne_value(agent, gc.nogc());
-            let b_val = b.into_ne_value(agent, gc.nogc());
-            let result = call_function(
-                agent,
-                comparator.get(agent),
-                Value::Undefined,
-                Some(ArgumentsList::from_mut_slice(&mut [
-                    a_val.unbind().into(),
-                    b_val.unbind().into(),
-                ])),
-                gc.reborrow(),
-            )
-            .unbind()
-            .and_then(|v| v.to_number(agent, gc.reborrow()));
-            let num = match result {
-                Ok(n) => n,
-                Err(e) => {
-                    error = Some(e.unbind());
-                    return std::cmp::Ordering::Equal;
-                }
-            };
-            if num.is_nan_(agent) {
-                std::cmp::Ordering::Equal
-            } else if num.is_sign_positive_(agent) {
-                std::cmp::Ordering::Greater
-            } else if num.is_sign_negative_(agent) {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        });
-        if let Some(error) = error {
-            return Err(error);
-        }
+        merge_sort(&mut items, |x, y| {
+            let x = x.into_ne_value(agent, gc.nogc()).unbind().into();
+            let y = y.into_ne_value(agent, gc.nogc()).unbind().into();
+            compare_with_comparator(agent, &comparator, x, y, gc.reborrow())
+                .map(|ordering| ordering.is_lt())
+                .unbind()
+        })?;
         // SAFETY: not shared.
         let ta = unsafe { ta.take(agent) }.bind(gc.into_nogc());
-        let slice = ta.as_slice(agent);
-        let len = len.min(slice.len());
-        let items = &items[..len];
+        // Note: shared memory can only have grown.
+        let slice = ta.as_slice(agent).slice_to(len);
         // SAFETY: T::Storage is a different representation of T.
-        let items = unsafe { core::mem::transmute::<&[T], &[T::Storage]>(items) };
-        slice.copy_from_slice(&items[..len]);
+        let items = unsafe { core::mem::transmute::<&[T], &[T::Storage]>(&items) };
+        slice.copy_from_slice(items);
         Ok(())
     }
 
@@ -2095,7 +1987,7 @@ pub(crate) fn copy_from_shared_typed_array<Source: Viewable, Target: Viewable>(
         let (head, source, _) = source.align_to::<Source::Storage>();
         assert!(head.is_empty());
         assert_eq!(target.len(), source.len());
-        if Target::IS_FLOAT {
+        if Target::IS_FLOAT || Source::IS_FLOAT {
             for (source, target) in source.iter().zip(target.iter_mut()) {
                 let src = Source::from_storage(source.load(Ordering::Unordered));
                 *target = Target::from_f64(src.into_f64());
@@ -2109,7 +2001,7 @@ pub(crate) fn copy_from_shared_typed_array<Source: Viewable, Target: Viewable>(
     };
 }
 
-fn copy_into_shared_typed_array<Source: Viewable, Target: Viewable>(
+pub(crate) fn copy_into_shared_typed_array<Source: Viewable, Target: Viewable>(
     source: &[u8],
     target: RacySlice<'_, Target::Storage>,
 ) {
@@ -2124,7 +2016,7 @@ fn copy_into_shared_typed_array<Source: Viewable, Target: Viewable>(
         let (head, source, _) = unsafe { source.align_to::<Source>() };
         assert!(head.is_empty());
         assert_eq!(target.len(), source.len());
-        if Target::IS_FLOAT {
+        if Target::IS_FLOAT || Source::IS_FLOAT {
             for (source, target) in source.iter().zip(target.iter()) {
                 let value = Target::into_storage(Target::from_f64(source.into_f64()));
                 target.store(value, Ordering::Unordered);

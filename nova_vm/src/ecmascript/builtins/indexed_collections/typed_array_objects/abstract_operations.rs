@@ -701,7 +701,6 @@ pub(crate) fn initialize_typed_array_from_array_buffer<'gc, T: Viewable>(
 
     // 6. If IsDetachedBuffer(buffer) is true, throw a TypeError exception.
     if buffer.is_detached(agent) {
-        eprintln!("{buffer:?}");
         return Err(agent.throw_exception_with_static_message(
             ExceptionType::TypeError,
             "attempting to access detached ArrayBuffer",
@@ -1059,11 +1058,11 @@ pub(crate) fn typed_array_create_from_constructor_with_buffer<'a>(
     }
     .unbind()?
     .bind(gc.nogc());
-    let length = length.map(|l| i64::try_from(l).unwrap());
+    // Note: the length is only checked when it is the only argument.
     typed_array_create_from_constructor_internal(
         agent,
         new_typed_array.unbind(),
-        length,
+        None,
         gc.into_nogc(),
     )
 }

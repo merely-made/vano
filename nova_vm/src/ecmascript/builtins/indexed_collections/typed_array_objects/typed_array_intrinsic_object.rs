@@ -11,17 +11,18 @@ use crate::{
     ecmascript::{
         Agent, AnyTypedArray, ArgumentsList, ArrayIterator, BUILTIN_STRING_MEMORY, Behaviour,
         Builtin, BuiltinGetter, BuiltinIntrinsic, BuiltinIntrinsicConstructor,
-        CollectionIteratorKind, ExceptionType, InternalMethods, JsResult, Number, Numeric, Object,
-        Primitive, PropertyKey, Realm, SmallInteger, String, TryGetResult,
-        TypedArrayAbstractOperations, Value, builders::BuiltinFunctionBuilder,
-        builders::OrdinaryObjectBuilder, call_function, find_via_predicate, for_any_typed_array,
-        get, get_iterator_from_method, get_method, invoke, is_callable, is_constructor,
-        iterator_to_list, length_of_array_like, same_value_zero, set, throw_not_callable,
-        to_big_int, to_big_int_primitive, to_boolean, to_integer_or_infinity, to_number,
-        to_number_primitive, to_object, to_string, try_get, try_length_of_array_like,
-        try_result_into_js, try_to_integer_or_infinity, try_to_string,
-        try_typed_array_species_create_with_length, typed_array_create_from_data_block, unwrap_try,
-        unwrap_try_get_value, unwrap_try_get_value_or_unset,
+        CollectionIteratorKind, ExceptionType, InternalMethods, JsResult, MAX_RESERVED_ITEMS,
+        MAX_STRING_BYTES, Number, Numeric, Object, Primitive, PropertyKey, Realm, SmallInteger,
+        String, TryGetResult, TypedArrayAbstractOperations, Value,
+        builders::BuiltinFunctionBuilder, builders::OrdinaryObjectBuilder, call_function,
+        find_via_predicate, for_any_typed_array, get, get_iterator_from_method, get_method, invoke,
+        is_callable, is_constructor, iterator_to_list, length_of_array_like, same_value_zero, set,
+        throw_invalid_string_length, throw_not_callable, to_big_int, to_big_int_primitive,
+        to_boolean, to_integer_or_infinity, to_number, to_number_primitive, to_object, to_string,
+        try_get, try_length_of_array_like, try_result_into_js, try_to_integer_or_infinity,
+        try_to_string, try_typed_array_species_create_with_length,
+        typed_array_create_from_data_block, unwrap_try, unwrap_try_get_value,
+        unwrap_try_get_value_or_unset,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::{IntrinsicConstructorIndexes, IntrinsicFunctionIndexes, WellKnownSymbols},
@@ -736,7 +737,7 @@ impl TypedArrayPrototype {
         agent: &mut Agent,
         this_value: Value,
         arguments: ArgumentsList,
-        gc: GcScope<'gc, '_>,
+        mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         let target = arguments.get(0).bind(gc.nogc());
         let start = arguments.get(1).bind(gc.nogc());
@@ -749,7 +750,7 @@ impl TypedArrayPrototype {
             .bind(gc.nogc());
         // 3. Let len be TypedArrayLength(taRecord).
         let len = ta_record.typed_array_length(agent);
-        let (o, new_len, target_index, start_index, end_index) = if let (
+        let (o, target_index, start_index, end_index) = if let (
             Value::Integer(relative_target),
             Value::Integer(relative_start),
             relative_end @ Value::Integer(_) | relative_end @ Value::Undefined,
@@ -762,13 +763,7 @@ impl TypedArrayPrototype {
             } else {
                 len
             };
-            (
-                ta_record.object.unbind().bind(gc.into_nogc()),
-                len,
-                target_index,
-                start_index,
-                end_index,
-            )
+            (ta_record.object, target_index, start_index, end_index)
         } else {
             Self::copy_within_slow_path(
                 agent,
@@ -777,18 +772,42 @@ impl TypedArrayPrototype {
                 target.unbind(),
                 start.unbind(),
                 end.unbind(),
-                gc,
-            )?
+                gc.reborrow(),
+            )
+            .unbind()?
+            .bind(gc.nogc())
         };
+        let o = o.unbind();
+        let gc = gc.into_nogc();
+        let o = o.bind(gc);
         // 16. Let count be min(endIndex - startIndex, len - targetIndex).
         let count = end_index
             .saturating_sub(start_index)
             .min(len.saturating_sub(target_index));
         // 17. If count > 0, then
         if count > 0 {
+            // c. Set taRecord to MakeTypedArrayWithBufferWitnessRecord(O, seq-cst).
+            let ta_record = make_typed_array_with_buffer_witness_record(agent, o, Ordering::SeqCst);
+            // d. If IsTypedArrayOutOfBounds(taRecord) is true, throw a TypeError exception.
+            if ta_record.is_typed_array_out_of_bounds(agent) {
+                return Err(agent.throw_exception_with_static_message(
+                    ExceptionType::TypeError,
+                    "TypedArray out of bounds",
+                    gc,
+                ));
+            }
+            // e. Set len to TypedArrayLength(taRecord).
+            let len = ta_record.typed_array_length(agent);
+            // f. NOTE: Side-effects of the above steps may have reduced the
+            //    size of O, in which case copying should proceed with the
+            //    longest still-applicable prefix.
             // g. Set count to min(count, len - startIndex, len - targetIndex).
-            let count = count.min(new_len - start_index).min(new_len - target_index);
-            o.copy_within(agent, start_index, target_index, count)
+            let count = count
+                .min(len.saturating_sub(start_index))
+                .min(len.saturating_sub(target_index));
+            if count > 0 {
+                o.copy_within(agent, start_index, target_index, count)
+            }
         }
         Ok(o.into())
     }
@@ -802,7 +821,7 @@ impl TypedArrayPrototype {
         start: Value,
         end: Value,
         mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, (AnyTypedArray<'gc>, usize, usize, usize, usize)> {
+    ) -> JsResult<'gc, (AnyTypedArray<'gc>, usize, usize, usize)> {
         let o = o.scope(agent, gc.nogc());
         let end = end.scope(agent, gc.nogc());
         let start = start.scope(agent, gc.nogc());
@@ -841,16 +860,7 @@ impl TypedArrayPrototype {
         // SAFETY: not shared.
         let o = unsafe { o.take(agent) }.bind(gc);
 
-        let ta_record = make_typed_array_with_buffer_witness_record(agent, o, Ordering::SeqCst);
-        if ta_record.is_typed_array_out_of_bounds(agent) {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::TypeError,
-                "Callback is not callable",
-                gc,
-            ));
-        }
-        let len = ta_record.typed_array_length(agent);
-        Ok((ta_record.object, len, target_index, start_index, end_index))
+        Ok((o, target_index, start_index, end_index))
     }
 
     /// ### [23.2.3.7 %TypedArray%.prototype.entries ( )](https://tc39.es/ecma262/#sec-%typedarray%.prototype.entries)
@@ -1538,7 +1548,10 @@ impl TypedArrayPrototype {
                 // separators.
                 let sep = sep_string.as_wtf8_(agent).to_owned();
                 let count = len.saturating_sub(1);
-                let byte_count = count * sep.len();
+                let byte_count = count.saturating_mul(sep.len());
+                if byte_count > MAX_STRING_BYTES {
+                    return Err(throw_invalid_string_length(agent, gc.into_nogc()));
+                }
                 let mut buf = Wtf8Buf::with_capacity(byte_count);
                 for _ in 0..count {
                     buf.push_wtf8(sep);
@@ -1558,13 +1571,16 @@ impl TypedArrayPrototype {
 
         let sep = sep_string.as_wtf8_(agent).to_owned();
         // 6. Let R be the empty String.
-        let mut r = Wtf8Buf::with_capacity(after_len * 3);
+        let mut r = Wtf8Buf::with_capacity(after_len.min(MAX_RESERVED_ITEMS) * 3);
         // 7. Let k be 0.
         // 8. Repeat, while k < len,
         for k in 0..len {
             // a. If k > 0, set R to the string-concatenation of R and sep.
             if k > 0 {
                 r.push_wtf8(sep);
+            }
+            if r.len() > MAX_STRING_BYTES {
+                return Err(throw_invalid_string_length(agent, gc));
             }
             // c. If element is not undefined, then
             if k >= after_len {
@@ -2255,7 +2271,8 @@ impl TypedArrayPrototype {
         )
         .unbind()?
         {
-            if recheck_length {
+            // 14. If countBytes > 0, then
+            if recheck_length && count > 0 {
                 // a. Set taRecord to MakeTypedArrayWithBufferWitnessRecord(O, seq-cst).
                 let ta_record =
                     make_typed_array_with_buffer_witness_record(agent, o, Ordering::SeqCst);
@@ -2272,7 +2289,9 @@ impl TypedArrayPrototype {
                 // d. Set countBytes to max(endIndex - startIndex, 0).
                 count = end_index.saturating_sub(start_index);
             }
-            o.set_into_data_block(agent, &mut data_block, start_index, count);
+            if count > 0 {
+                o.set_into_data_block(agent, &mut data_block, start_index, count);
+            }
             for_any_typed_array!(
                 o,
                 o,
@@ -2317,7 +2336,9 @@ impl TypedArrayPrototype {
                 // d. Set countBytes to max(endIndex - startIndex, 0).
                 count = end_index.saturating_sub(start_index);
             }
-            a.slice(agent, o, start_index, count);
+            if count > 0 {
+                a.slice(agent, o, start_index, count);
+            }
             a
         };
         // 15. Return A.
@@ -2692,7 +2713,8 @@ impl TypedArrayPrototype {
         // 3. Let separator be the implementation-defined list-separator String
         //    value appropriate for the host environment's current locale (such
         //    as ", ").
-        let separator = ", ";
+        // Note: web browsers use a plain comma.
+        let separator = ",";
         // 4. Let R be the empty String.
         let mut r = Wtf8Buf::new();
         // 5. Let k be 0.

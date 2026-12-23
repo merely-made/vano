@@ -18,20 +18,21 @@ use crate::{
     ecmascript::{
         Agent, AnyArrayBuffer, AnyTypedArray, ArgumentsList, ArrayBuffer,
         BIGINT_64_ARRAY_DISCRIMINANT, BIGUINT_64_ARRAY_DISCRIMINANT, BigInt,
-        CachedBufferByteLength, DataBlock, FLOAT_32_ARRAY_DISCRIMINANT,
+        CachedBufferByteLength, DataBlock, ExceptionType, FLOAT_32_ARRAY_DISCRIMINANT,
         FLOAT_64_ARRAY_DISCRIMINANT, Function, INT_8_ARRAY_DISCRIMINANT, INT_16_ARRAY_DISCRIMINANT,
-        INT_32_ARRAY_DISCRIMINANT, InternalMethods, InternalSlots, JsError, JsResult, Number,
-        Numeric, Object, ObjectShape, OrdinaryObject, Primitive, PropertyDescriptor, PropertyKey,
+        INT_32_ARRAY_DISCRIMINANT, InternalMethods, InternalSlots, JsResult, Number, Numeric,
+        Object, ObjectShape, OrdinaryObject, Primitive, PropertyDescriptor, PropertyKey,
         PropertyLookupCache, PropertyOffset, ProtoIntrinsics, SetAtOffsetProps, SetResult,
         TryError, TryGetResult, TryHasResult, TryResult, TypedArrayAbstractOperations,
         TypedArrayArrayLength, TypedArrayRecord, U8Clamped, UINT_8_ARRAY_DISCRIMINANT,
         UINT_8_CLAMPED_ARRAY_DISCRIMINANT, UINT_16_ARRAY_DISCRIMINANT, UINT_32_ARRAY_DISCRIMINANT,
         Value, Viewable, ViewedArrayBufferByteLength, ViewedArrayBufferByteOffset, call_function,
-        canonicalize_numeric_index_string, create_byte_data_block, js_result_into_try,
-        ordinary_define_own_property, ordinary_delete, ordinary_get, ordinary_get_own_property,
-        ordinary_has_property_entry, ordinary_prevent_extensions, ordinary_set, ordinary_try_get,
-        ordinary_try_has_property, ordinary_try_set, set, to_big_int, to_big_int_primitive,
-        to_boolean, to_number, to_number_primitive, typed_array_create_from_data_block,
+        canonicalize_numeric_index_string, compare_with_comparator, create_byte_data_block,
+        js_result_into_try, merge_sort, ordinary_define_own_property, ordinary_delete,
+        ordinary_get, ordinary_get_own_property, ordinary_has_property_entry,
+        ordinary_prevent_extensions, ordinary_set, ordinary_try_get, ordinary_try_has_property,
+        ordinary_try_set, set, to_big_int, to_big_int_primitive, to_boolean, to_number,
+        to_number_primitive, typed_array_create_from_data_block,
         typed_array_species_create_with_length, unwrap_try,
     },
     engine::{Bindable, GcScope, HeapRootData, NoGcScope, Scopable, Scoped, bindable_handle},
@@ -1522,6 +1523,7 @@ impl<'a, T: Viewable> TypedArrayAbstractOperations<'a> for GenericTypedArray<'a,
 
         // 6. Let captured be 0.
         let mut captured = 0;
+        let mut captured_undefined = false;
         // 7. Let k be 0.
         // 8. Repeat, while k < len,
         for k in 0..len {
@@ -1549,7 +1551,9 @@ impl<'a, T: Viewable> TypedArrayAbstractOperations<'a> for GenericTypedArray<'a,
             .bind(gc.nogc());
             let selected = to_boolean(agent, result);
             if selected {
-                kept_slice[captured] = value.unwrap_or(T::default());
+                // Note: elements that no longer exist are undefined.
+                captured_undefined |= value.is_none();
+                kept_slice[captured] = value.unwrap_or_else(|| T::from_f64(f64::NAN));
                 captured += 1;
             }
         }
@@ -1564,42 +1568,19 @@ impl<'a, T: Viewable> TypedArrayAbstractOperations<'a> for GenericTypedArray<'a,
         let gc = gc.into_nogc();
         let a = a.bind(gc);
 
-        if captured != len {
-            kept.realloc(captured * size_of::<T>())
+        if T::IS_BIGINT && captured_undefined {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Cannot convert undefined to a BigInt",
+                gc,
+            ));
         }
 
-        let byte_offset = a.byte_offset(agent);
-        let expected_byte_length = captured * size_of::<T>();
-        let buffer = a.viewed_array_buffer(agent);
-        match buffer {
-            AnyArrayBuffer::ArrayBuffer(ab) => {
-                let is_resizable = buffer.is_resizable(agent);
-                let byte_length = buffer.byte_length(agent, Ordering::Unordered);
-
-                if byte_offset == 0 && !is_resizable && byte_length == expected_byte_length {
-                    // User cannot detect the switcharoo!
-                    let db = ab.get_mut(agent).get_data_block_mut();
-                    core::mem::swap(db, &mut kept);
-                } else {
-                    // SAFETY: All viewable types are trivially transmutable.
-                    let (head, dst, _) =
-                        unsafe { ab.as_mut_slice(agent)[byte_offset..].align_to_mut::<T>() };
-                    assert!(head.is_empty());
-                    // SAFETY: All viewable types are trivially transmutable.
-                    let (head, kept_slice, _) = unsafe { kept.align_to::<T>() };
-                    assert!(head.is_empty());
-                    dst[..captured].copy_from_slice(&kept_slice[..captured]);
-                }
-            }
-            #[cfg(feature = "shared-array-buffer")]
-            AnyArrayBuffer::SharedArrayBuffer(sab) => {
-                let slice = sab
-                    .as_slice(agent)
-                    .slice_from(byte_offset)
-                    .slice_to(expected_byte_length);
-                slice.copy_from_slice(&kept[..expected_byte_length]);
-            }
-        }
+        // 10. Let n be 0.
+        // 11. For each element e of kept, do
+        //  a. Perform ! Set(A, ! ToString(𝔽(n)), e, true).
+        //  b. Set n to n + 1.
+        set_kept_elements::<T>(agent, a, &kept, captured);
 
         // 12. Return A.
         Ok(a.into())
@@ -1982,46 +1963,14 @@ impl<'a, T: Viewable> TypedArrayAbstractOperations<'a> for GenericTypedArray<'a,
         let ta = self.bind(gc.nogc());
         let slice = &ta.as_slice(agent)[..len];
         let mut items: Vec<T> = slice.to_vec();
-        let mut error: Option<JsError> = None;
         let ta = ta.scope(agent, gc.nogc());
-        items.sort_by(|a, b| {
-            if error.is_some() {
-                return std::cmp::Ordering::Equal;
-            }
-            let a_val = a.into_ne_value(agent, gc.nogc());
-            let b_val = b.into_ne_value(agent, gc.nogc());
-            let result = call_function(
-                agent,
-                comparator.get(agent),
-                Value::Undefined,
-                Some(ArgumentsList::from_mut_slice(&mut [
-                    a_val.unbind().into(),
-                    b_val.unbind().into(),
-                ])),
-                gc.reborrow(),
-            )
-            .unbind()
-            .and_then(|v| v.to_number(agent, gc.reborrow()));
-            let num = match result {
-                Ok(n) => n,
-                Err(e) => {
-                    error = Some(e.unbind());
-                    return std::cmp::Ordering::Equal;
-                }
-            };
-            if num.is_nan_(agent) {
-                std::cmp::Ordering::Equal
-            } else if num.is_sign_positive_(agent) {
-                std::cmp::Ordering::Greater
-            } else if num.is_sign_negative_(agent) {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        });
-        if let Some(error) = error {
-            return Err(error);
-        }
+        merge_sort(&mut items, |x, y| {
+            let x = x.into_ne_value(agent, gc.nogc()).unbind().into();
+            let y = y.into_ne_value(agent, gc.nogc()).unbind().into();
+            compare_with_comparator(agent, &comparator, x, y, gc.reborrow())
+                .map(|ordering| ordering.is_lt())
+                .unbind()
+        })?;
         // SAFETY: not shared.
         let ta = unsafe { ta.take(agent) }.bind(gc.into_nogc());
         if !ta.is_detached(agent) {
@@ -2046,17 +1995,78 @@ impl<'a, T: Viewable> TypedArrayAbstractOperations<'a> for GenericTypedArray<'a,
     ) -> JsResult<'gc, TypedArray<'gc>> {
         let byte_length = (len as u64).saturating_mul(self.typed_array_element_size() as u64);
         let mut data_block = create_byte_data_block(agent, byte_length, gc)?;
-        let source = &self.as_slice(agent)[..len];
+        // Note: the buffer may have shrunk after len was read; elements that no
+        // longer exist are undefined, which isn't a valid BigInt.
+        let copied = self.as_slice(agent).len().min(len);
+        if T::IS_BIGINT && copied < len {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Cannot convert undefined to a BigInt",
+                gc,
+            ));
+        }
+        let source = &self.as_slice(agent)[..copied];
         // SAFETY: Viewables can be safely transmuted from bytes.
         let (head, target, tail) = unsafe { data_block.align_to_mut::<T>() };
         // SAFETY: cannot have any head or tail since we created length by
         // multiplying with `size_of::<T>()`, and allocation is done 8-byte
         // aligned.
         unsafe { assert_unchecked(head.is_empty() && tail.is_empty() && target.len() == len) };
+        let (target, missing) = target.split_at_mut(copied);
         target.copy_from_slice(source);
+        if !missing.is_empty() {
+            missing.fill(T::from_f64(f64::NAN));
+        }
         let result = typed_array_create_from_data_block(agent, self, data_block).bind(gc);
         // SAFETY: we know the type matches.
         Ok(unsafe { result.cast::<T>().into() })
+    }
+}
+
+/// Writes the elements that %TypedArray%.prototype.filter kept into the new
+/// TypedArray A.
+///
+/// A comes from a constructor that user code can choose: its elements can have
+/// another type than the kept ones, and other objects can share its buffer.
+pub(crate) fn set_kept_elements<T: Viewable>(
+    agent: &mut Agent,
+    a: AnyTypedArray,
+    kept: &DataBlock,
+    captured: usize,
+) {
+    if captured == 0 {
+        return;
+    }
+    let kept = &kept[..captured * size_of::<T>()];
+    match TypedArray::try_from(a) {
+        Ok(a) => for_normal_typed_array!(
+            a,
+            a,
+            copy_between_typed_arrays::<T, Target>(kept, &mut a.as_mut_slice(agent)[..captured]),
+            Target
+        ),
+        #[cfg(feature = "shared-array-buffer")]
+        Err(_) => {
+            use crate::ecmascript::builtins::typed_array::{
+                SharedTypedArray, copy_into_shared_typed_array, for_shared_typed_array,
+            };
+
+            let Ok(a) = SharedTypedArray::try_from(a) else {
+                // SAFETY: every TypedArray is either shared or not.
+                unsafe { unreachable_unchecked() }
+            };
+            for_shared_typed_array!(
+                a,
+                a,
+                copy_into_shared_typed_array::<T, Target>(
+                    kept,
+                    a.as_slice(agent).slice_to(captured)
+                ),
+                Target
+            )
+        }
+        #[cfg(not(feature = "shared-array-buffer"))]
+        Err(_) => unreachable!(),
     }
 }
 
@@ -2066,7 +2076,7 @@ fn copy_within_buffer<Source: Viewable, Target: Viewable>(
     target_byte_offset: usize,
     len: usize,
 ) {
-    let source_offset = source_byte_offset / size_of::<Target>();
+    let source_offset = source_byte_offset / size_of::<Source>();
     let target_offset = target_byte_offset / size_of::<Target>();
     if core::any::TypeId::of::<Target>() == core::any::TypeId::of::<Source>() {
         // SAFETY: all viewables are safe to transmute from u8.
@@ -2084,7 +2094,7 @@ fn copy_within_buffer<Source: Viewable, Target: Viewable>(
         let (head, target, _) = unsafe { buffer.align_to_mut::<Target>() };
         assert!(head.is_empty());
         let target = &raw mut target[target_offset..target_offset + len];
-        if Target::IS_FLOAT {
+        if Target::IS_FLOAT || Source::IS_FLOAT {
             for i in 0..len {
                 // SAFETY: copying data within buffer from T -> U
                 unsafe {
