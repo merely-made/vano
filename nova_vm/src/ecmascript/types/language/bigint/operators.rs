@@ -2,116 +2,62 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use num_bigint::Sign;
+
 use super::BigInt;
-use crate::ecmascript::execution::Agent;
-use num_bigint::ToBigInt;
+use crate::{
+    ecmascript::{Agent, ExceptionType, JsResult},
+    engine::NoGcScope,
+    heap::ArenaAccess,
+};
 
-fn left_shift_bigint_u32<'gc>(agent: &mut Agent, x: &num_bigint::BigInt, y: u32) -> BigInt<'gc> {
-    BigInt::from_num_bigint(agent, x << y)
-}
-
-fn right_shift_bigint_u32<'gc>(agent: &mut Agent, x: &num_bigint::BigInt, y: u32) -> BigInt<'gc> {
-    BigInt::from_num_bigint(agent, x >> y)
-}
-
-fn left_shift_i64_u32<'gc>(agent: &mut Agent, x: i64, y: u32) -> BigInt<'gc> {
-    // `checked_shl` doesn't detect bits shifted out of the top, so check that
-    // the shift round-trips.
-    match x.checked_shl(y) {
-        Some(r) if r >> y == x => BigInt::from_i64(agent, r),
-        _ => left_shift_bigint_u32(agent, &x.to_bigint().unwrap(), y),
+/// Multiply a BigInt with 2<sup>amount</sup>.
+pub(crate) fn shift_up<'gc>(
+    agent: &mut Agent,
+    x: BigInt<'gc>,
+    amount: u64,
+    gc: NoGcScope<'gc, '_>,
+) -> JsResult<'gc, BigInt<'gc>> {
+    let bits = match x {
+        BigInt::BigInt(x) => x.get(agent).bits(),
+        BigInt::SmallBigInt(x) => {
+            let int = x.into_i64();
+            // Note: The sign bits of the result must stay sign bits.
+            if int == 0 || amount < u64::from(int.unsigned_abs().leading_zeros()) {
+                return Ok(BigInt::from_i64(agent, int << (amount & 0x3F)));
+            }
+            u64::from(u64::BITS - int.unsigned_abs().leading_zeros())
+        }
+    };
+    if bits.saturating_add(amount) > BigInt::MAX_BITS {
+        return Err(agent.throw_exception_with_static_message(
+            ExceptionType::RangeError,
+            "Maximum BigInt size exceeded",
+            gc,
+        ));
     }
+    let result = match x {
+        BigInt::BigInt(x) => &x.get(agent).data << amount,
+        BigInt::SmallBigInt(x) => num_bigint::BigInt::from(x.into_i64()) << amount,
+    };
+    Ok(BigInt::from_num_bigint(agent, result))
 }
 
-fn right_shift_i64_u32<'gc>(agent: &mut Agent, x: i64, y: u32) -> BigInt<'gc> {
-    if let Some(r) = x.checked_shr(y) {
-        BigInt::from_i64(agent, r)
-    } else {
-        right_shift_bigint_u32(agent, &x.to_bigint().unwrap(), y)
+/// Divide a BigInt by 2<sup>amount</sup>, rounding down.
+pub(crate) fn shift_down<'gc>(agent: &mut Agent, x: BigInt<'gc>, amount: u64) -> BigInt<'gc> {
+    match x {
+        BigInt::BigInt(x) => {
+            let data = &x.get(agent).data;
+            if amount >= data.bits() {
+                let is_negative = data.sign() == Sign::Minus;
+                BigInt::from_i64(agent, if is_negative { -1 } else { 0 })
+            } else {
+                let result = data >> amount;
+                BigInt::from_num_bigint(agent, result)
+            }
+        }
+        BigInt::SmallBigInt(x) => BigInt::from_i64(agent, x.into_i64() >> amount.min(63)),
     }
-}
-
-/// Attempts to convert `rhs` into a valid shifting value
-/// within the range ±u32::MAX else returning none.
-fn to_shift_rhs_operand(rhs: impl TryInto<i64>) -> Option<i64> {
-    if let Ok(rhs) = rhs.try_into() {
-        // Makes sure the rhs operand is within ±u32::MAX, anything outside of
-        // that is just unrealistic to deal with as a bigint and would require
-        // ~4gb of memory so this is where we draw the line.
-        if (-(u32::MAX as i64)..=(u32::MAX as i64)).contains(&rhs) {
-            Some(rhs)
-        } else {
-            None
-        }
-    } else {
-        // Any bigint which can't be represented as an i64 is going to be too
-        // large to use as the rhs operand of a right shift.
-        None
-    }
-}
-
-pub(crate) fn left_shift_i64<'gc>(
-    agent: &mut Agent,
-    x: i64,
-    y: impl TryInto<i64>,
-) -> Option<BigInt<'gc>> {
-    to_shift_rhs_operand(y).map(|y| {
-        // SAFETY: We know that y is within the range ±u32::MAX
-        match (y.unsigned_abs() as u32, y.is_negative()) {
-            (y, false) => left_shift_i64_u32(agent, x, y),
-            // A negative rhs operand when doing a left shift means is the same as
-            // right shifting by the negation of that amount.
-            (y, true) => right_shift_i64_u32(agent, x, y),
-        }
-    })
-}
-
-pub(crate) fn right_shift_i64<'gc>(
-    agent: &mut Agent,
-    x: i64,
-    y: impl TryInto<i64>,
-) -> Option<BigInt<'gc>> {
-    to_shift_rhs_operand(y).map(|y| {
-        // SAFETY: We know that y is within the range ±u32::MAX
-        match (y.unsigned_abs() as u32, y.is_negative()) {
-            (y, false) => right_shift_i64_u32(agent, x, y),
-            // A negative rhs operand when doing a right shift means is the same as
-            // left shifting by the negation of that amount.
-            (y, true) => left_shift_i64_u32(agent, x, y),
-        }
-    })
-}
-
-pub(crate) fn left_shift_bigint<'gc>(
-    agent: &mut Agent,
-    x: &num_bigint::BigInt,
-    y: impl TryInto<i64>,
-) -> Option<BigInt<'gc>> {
-    to_shift_rhs_operand(y).map(|y| {
-        // SAFETY: We know that y is within the range ±u32::MAX
-        match (y.unsigned_abs() as u32, y.is_negative()) {
-            (y, false) => left_shift_bigint_u32(agent, x, y),
-            // A negative rhs operand when doing a left shift means is the same as
-            // right shifting by the negation of that amount.
-            (y, true) => right_shift_bigint_u32(agent, x, y),
-        }
-    })
-}
-
-pub(crate) fn right_shift_bigint<'gc>(
-    agent: &mut Agent,
-    x: &num_bigint::BigInt,
-    y: impl TryInto<i64>,
-) -> Option<BigInt<'gc>> {
-    to_shift_rhs_operand(y).map(|y| {
-        // SAFETY: We know that y is within the range ±u32::MAX
-        match (y.unsigned_abs() as u32, y.is_negative()) {
-            (y, false) => right_shift_bigint_u32(agent, x, y),
-            // A negative rhs operand when doing a right shift means is the same as
-            // left shifting by the negation of that amount.
-            (y, true) => left_shift_bigint_u32(agent, x, y),
-        }
-    })
 }
 
 macro_rules! bigint_bitwise_op {

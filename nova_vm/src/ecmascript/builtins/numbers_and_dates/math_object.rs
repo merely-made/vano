@@ -929,61 +929,55 @@ impl MathObject {
         mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         // 1. Let coerced be a new empty List.
-
-        // 2. For each element arg of args, do
-        // 4. Let onlyZero be true.
-        let mut sum_of_squares = 0.0;
-        let mut only_zero = true;
-        let mut contains_infinity = false;
-        let mut contains_nan = false;
+        let mut coerced = Vec::with_capacity(arguments.len());
         let arguments = arguments
             .iter()
             .map(|arg| arg.scope(agent, gc.nogc()))
             .collect::<Vec<_>>();
+        // 2. For each element arg of args, do
         for arg in arguments {
             // a. Let n be ? ToNumber(arg).
             let n = to_number(agent, arg.get(agent), gc.reborrow())
                 .unbind()?
                 .into_f64_(agent);
-
-            // 3. For each element number of coerced, do
-            if n.is_infinite() {
-                // a. If number is either +∞𝔽 or -∞𝔽, return +∞𝔽.
-                contains_infinity = true;
-            } else if n.is_nan() {
-                // a. If number is NaN, return NaN.
-                contains_nan = true;
-            } else if n != 0.0 {
-                // b. If number is neither +0𝔽 nor -0𝔽, set onlyZero to false.
-                only_zero = false;
-                // b. Append n to coerced.
-                sum_of_squares += n * n;
-            }
+            // b. Append n to coerced.
+            coerced.push(n.abs());
         }
 
         // 3. For each element number of coerced, do
         // a. If number is either +∞𝔽 or -∞𝔽, return +∞𝔽.
-        if contains_infinity {
+        if coerced.contains(&f64::INFINITY) {
             return Ok(Value::pos_inf());
         }
 
+        // 4. Let onlyZero be true.
         // 5. For each element number of coerced, do
-        if contains_nan {
-            // a. If number is NaN, return NaN.
+        // a. If number is NaN, return NaN.
+        if coerced.iter().any(|number| number.is_nan()) {
             return Ok(Value::nan());
         }
 
+        // b. If number is neither +0𝔽 nor -0𝔽, set onlyZero to false.
         // 6. If onlyZero is true, return +0𝔽.
-        if only_zero {
+        let max = coerced.iter().copied().fold(0.0, f64::max);
+        if max == 0.0 {
             return Ok(Value::pos_zero());
         }
 
         // 7. Return an implementation-approximated Number value representing the square root of the sum of squares of the mathematical values of the elements of coerced.
-        Ok(Value::from_f64(
-            agent,
-            sum_of_squares.sqrt(),
-            gc.into_nogc(),
-        ))
+        // Note: the squares of large and small numbers aren't Numbers, so we
+        // measure everything by the largest one. What each addition rounds off
+        // is taken into the next one.
+        let mut sum = 0.0;
+        let mut compensation = 0.0;
+        for number in coerced {
+            let number = number / max;
+            let summand = number * number - compensation;
+            let next = sum + summand;
+            compensation = (next - sum) - summand;
+            sum = next;
+        }
+        Ok(Value::from_f64(agent, sum.sqrt() * max, gc.into_nogc()))
     }
 
     /// ### [21.3.2.20 Math.imul ( x, y )](https://tc39.es/ecma262/#sec-math.imul)

@@ -626,7 +626,22 @@ pub(crate) fn to_integer_number_or_infinity<'a>(
     }
 
     // 5. Return truncate(ℝ(number)).
-    Ok(number.unbind().truncate(agent, gc))
+    Ok(truncate_to_integer(agent, number.unbind(), gc))
+}
+
+/// Truncate a finite Number. The result is a mathematical integer, which has no
+/// negative zero.
+fn truncate_to_integer<'a>(
+    agent: &mut Agent,
+    number: Number<'a>,
+    gc: NoGcScope<'a, '_>,
+) -> Number<'a> {
+    let integer = number.truncate(agent, gc);
+    if integer.is_neg_zero_(agent) {
+        Number::from(0)
+    } else {
+        integer
+    }
 }
 
 /// ### [7.1.5 ToIntegerOrInfinity ( argument )](https://tc39.es/ecma262/#sec-tointegerorinfinity)
@@ -657,7 +672,30 @@ pub(crate) fn number_convert_to_integer_or_infinity<'a>(
     }
 
     // 5. Return truncate(ℝ(number)).
-    number.unbind().truncate(agent, gc)
+    truncate_to_integer(agent, number, gc)
+}
+
+/// Take the integral part of a Number modulo 2<sup>64</sup>. The result is 0
+/// for NaN and the infinities.
+///
+/// ToInt32, ToUint32 and so on take the integral part of the Number modulo a
+/// smaller power of two, which are the lowest bits of this result.
+pub(crate) fn f64_to_u64_modular(number: f64) -> u64 {
+    let int = number as i64;
+    if int != i64::MIN && int != i64::MAX {
+        return int as u64;
+    }
+    // The magnitude is at least 2^63 (or it's an infinity), so the number is
+    // its mantissa shifted up by an exponent of at least 11.
+    let bits = number.to_bits();
+    let exponent = ((bits >> 52) & 0x7FF) as u32 - 1075;
+    let mantissa = (bits & ((1 << 52) - 1)) | (1 << 52);
+    let int = mantissa.checked_shl(exponent).unwrap_or(0);
+    if number.is_sign_negative() {
+        int.wrapping_neg()
+    } else {
+        int
+    }
 }
 
 /// ### [7.1.6 ToInt32 ( argument )](https://tc39.es/ecma262/#sec-toint32)
@@ -695,7 +733,7 @@ pub(crate) fn to_int32_number(agent: &Agent, number: Number) -> i32 {
     // 3. Let int be truncate(ℝ(number)).
     // 4. Let int32bit be int modulo 2^32.
     // 5. If int32bit ≥ 2^31, return 𝔽(int32bit - 2^32); otherwise return 𝔽(int32bit).
-    number.into_f64_(agent).trunc() as i64 as i32
+    f64_to_u64_modular(number.into_f64_(agent)) as i32
 }
 
 /// ### [7.1.7 ToUint32 ( argument )](https://tc39.es/ecma262/#sec-touint32)
@@ -734,7 +772,7 @@ pub(crate) fn to_uint32_number(agent: &Agent, number: Number) -> u32 {
     // 3. Let int be truncate(ℝ(number)).
     // 4. Let int32bit be int modulo 2^32.
     // 5. Return 𝔽(int32bit).
-    number.into_f64_(agent).trunc() as i64 as u32
+    f64_to_u64_modular(number.into_f64_(agent)) as u32
 }
 
 /// ### [7.1.8 ToInt16 ( argument )](https://tc39.es/ecma262/#sec-toint16)
@@ -770,7 +808,7 @@ pub(crate) fn to_int16_number(agent: &Agent, number: Number) -> i16 {
     // 3. Let int be truncate(ℝ(number)).
     // 4. Let int16bit be int modulo 2^16.
     // 5. If int16bit ≥ 2^15, return 𝔽(int16bit - 2^16); otherwise return 𝔽(int16bit).
-    number.into_f64_(agent).trunc() as i64 as i16
+    f64_to_u64_modular(number.into_f64_(agent)) as i16
 }
 
 /// ### [7.1.9 ToUint16 ( argument )](https://tc39.es/ecma262/#sec-touint16)
@@ -806,7 +844,7 @@ pub(crate) fn to_uint16_number(agent: &Agent, number: Number) -> u16 {
     // 3. Let int be truncate(ℝ(number)).
     // 4. Let int16bit be int modulo 2^16.
     // Return 𝔽(int16bit).
-    number.into_f64_(agent).trunc() as i64 as u16
+    f64_to_u64_modular(number.into_f64_(agent)) as u16
 }
 
 /// ### [7.1.10 ToInt8 ( argument )](https://tc39.es/ecma262/#sec-toint8)
@@ -842,7 +880,7 @@ pub(crate) fn to_int8_number(agent: &Agent, number: Number) -> i8 {
     // 3. Let int be truncate(ℝ(number)).
     // 4. Let int8bit be int modulo 2^8.
     // 5. If int8bit ≥ 2^7, return 𝔽(int8bit - 2^8); otherwise return 𝔽(int8bit).
-    number.into_f64_(agent).trunc() as i64 as i8
+    f64_to_u64_modular(number.into_f64_(agent)) as i8
 }
 
 /// ### [7.1.11 ToUint8 ( argument )](https://tc39.es/ecma262/#sec-touint8)
@@ -878,7 +916,7 @@ pub(crate) fn to_uint8_number(agent: &Agent, number: Number) -> u8 {
     // 3. Let int be truncate(ℝ(number)).
     // 4. Let int8bit be int modulo 2^8.
     // 5. Return 𝔽(int8bit).
-    number.into_f64_(agent).trunc() as i64 as u8
+    f64_to_u64_modular(number.into_f64_(agent)) as u8
 }
 
 /// ### [7.1.12 ToUint8Clamp ( argument )](https://tc39.es/ecma262/#sec-touint8clamp)
@@ -962,8 +1000,21 @@ pub(crate) fn to_big_int_primitive<'a>(
                 Ok(BigInt::from(0))
             }
         }
-        Primitive::String(idx) => string_to_big_int(agent, idx.into(), gc),
-        Primitive::SmallString(data) => string_to_big_int(agent, data.into(), gc),
+        Primitive::String(_) | Primitive::SmallString(_) => {
+            let prim = String::try_from(prim).unwrap();
+            // Let n be StringToBigInt(prim).
+            if let Some(n) = string_to_big_int(agent, prim, gc) {
+                // Return n.
+                Ok(n)
+            } else {
+                // If n is undefined, throw a SyntaxError exception.
+                let message = format!(
+                    "Cannot convert {} to a BigInt",
+                    prim.to_string_lossy_(agent)
+                );
+                Err(agent.throw_exception(ExceptionType::SyntaxError, message, gc))
+            }
+        }
         Primitive::Symbol(_) => Err(agent.throw_exception_with_static_message(
             ExceptionType::TypeError,
             "Cannot convert Symbol to BigInt",
@@ -985,56 +1036,38 @@ pub(crate) fn string_to_big_int<'a>(
     agent: &mut Agent,
     argument: String,
     nogc: NoGcScope<'a, '_>,
-) -> JsResult<'a, BigInt<'a>> {
+) -> Option<BigInt<'a>> {
     // 1. Let text be StringToCodePoints(str).
     // 2. Let literal be ParseText(text, StringIntegerLiteral).
     // 3. If literal is a List of errors, return undefined.
 
-    // Parsing for StringIntegerLiteral (https://tc39.es/ecma262/#prod-StringIntegerLiteral)
-    // StringIntegerLiteral is either whitespace only or a StrIntegerLiteral surrounded by
-    // optional whitespace.
+    // StringIntegerLiteral is either whitespace only or a StrIntegerLiteral
+    // surrounded by optional whitespace.
+    let literal = argument.to_string_lossy_(agent);
+    let literal = literal.trim_matches(is_trimmable_whitespace);
+    if literal.is_empty() {
+        return Some(BigInt::zero());
+    }
 
-    let literal = argument.to_string_lossy_(agent); // Extra line literally just for displaying error
+    // StrIntegerLiteral is either a SignedInteger or a NonDecimalIntegerLiteral
+    // without a sign. Neither of them can have numeric separators.
+    let (radix, sign, digits) = match literal.as_bytes() {
+        [b'0', b'b' | b'B', digits @ ..] => (2, Sign::Plus, digits),
+        [b'0', b'o' | b'O', digits @ ..] => (8, Sign::Plus, digits),
+        [b'0', b'x' | b'X', digits @ ..] => (16, Sign::Plus, digits),
+        [b'+', digits @ ..] => (10, Sign::Plus, digits),
+        [b'-', digits @ ..] => (10, Sign::Minus, digits),
+        digits => (10, Sign::Plus, digits),
+    };
+    if digits.is_empty() || !digits.iter().all(|digit| (*digit as char).is_digit(radix)) {
+        return None;
+    }
 
     // 4. Let mv be the MV of literal.
     // 5. Assert: mv is an integer.
-
-    // Rules for MV (https://tc39.es/ecma262/#sec-runtime-semantics-mv-for-stringintegerliteral)
-    // Trim whitespace to get rid of optional whitespace.
-    let mv = literal.trim_matches(is_trimmable_whitespace);
-
-    // If mv is empty result is Zero
-    if mv.is_empty() {
-        return Ok(BigInt::from(0));
-    }
-
-    // MV should now be StrIntegerLiteral
-    // I.e. Either a SignedInteger or a (Binary/Octal/Hex)IntegerLiteral
-
-    // Check for non decimal integer
-    let mut s = mv.bytes();
-    let base = match (s.next(), s.next()) {
-        (Some(b'0'), Some(b'b' | b'B')) => Some(2),
-        (Some(b'0'), Some(b'o' | b'O')) => Some(8),
-        (Some(b'0'), Some(b'x' | b'X')) => Some(16),
-        _ => None,
-    };
-
-    // Left with digits only in a particular base
-    let string_to_convert = if base.is_some() { &mv[2..] } else { mv };
-
+    let mv = num_bigint::BigUint::parse_bytes(digits, radix)?;
     // 6. Return ℤ(mv).
-    // Parse with the required radix calculated from the base
-    let num_big_int =
-        num_bigint::BigInt::parse_bytes(string_to_convert.as_bytes(), base.unwrap_or(10));
-
-    if let Some(num_big_int) = num_big_int {
-        Ok(BigInt::from_num_bigint(agent, num_big_int))
-    } else {
-        let message =
-            String::from_string(agent, format!("Cannot convert {literal} to a BigInt"), nogc);
-        Err(agent.throw_exception_with_message(ExceptionType::SyntaxError, message, nogc))
-    }
+    Some(BigInt::from_num_bigint(agent, num_bigint::BigInt::from_biguint(sign, mv)).bind(nogc))
 }
 
 /// ### [7.1.15 ToBigInt64 ( argument )](https://tc39.es/ecma262/#sec-tobigint64)

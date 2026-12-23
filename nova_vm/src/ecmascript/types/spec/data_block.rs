@@ -32,9 +32,10 @@ use num_bigint::Sign;
 
 use crate::{
     ecmascript::{
-        Agent, BigInt, ExceptionType, JsResult, Number, Numeric, Value, to_big_int64_big_int,
-        to_big_uint64_big_int, to_int8_number, to_int16_number, to_int32_number,
-        to_uint8_clamp_number, to_uint8_number, to_uint16_number, to_uint32_number,
+        Agent, BigInt, ExceptionType, JsResult, Number, Numeric, Value, f64_to_u64_modular,
+        to_big_int64_big_int, to_big_uint64_big_int, to_int8_number, to_int16_number,
+        to_int32_number, to_uint8_clamp_number, to_uint8_number, to_uint16_number,
+        to_uint32_number,
     },
     engine::{NoGcScope, trivially_bindable},
     heap::ArenaAccess,
@@ -1764,10 +1765,7 @@ impl Viewable for u8 {
     }
 
     fn from_f64(value: f64) -> Self {
-        if !value.is_finite() {
-            return 0;
-        }
-        value.trunc() as i64 as Self
+        f64_to_u64_modular(value) as Self
     }
 
     #[inline(always)]
@@ -1986,10 +1984,7 @@ impl Viewable for i8 {
     }
 
     fn from_f64(value: f64) -> Self {
-        if !value.is_finite() {
-            return 0;
-        }
-        value.trunc() as i64 as Self
+        f64_to_u64_modular(value) as Self
     }
 
     #[inline(always)]
@@ -2097,10 +2092,7 @@ impl Viewable for u16 {
     }
 
     fn from_f64(value: f64) -> Self {
-        if !value.is_finite() {
-            return 0;
-        }
-        value.trunc() as i64 as Self
+        f64_to_u64_modular(value) as Self
     }
 
     #[inline(always)]
@@ -2208,10 +2200,7 @@ impl Viewable for i16 {
     }
 
     fn from_f64(value: f64) -> Self {
-        if !value.is_finite() {
-            return 0;
-        }
-        value.trunc() as i64 as Self
+        f64_to_u64_modular(value) as Self
     }
 
     #[inline(always)]
@@ -2319,10 +2308,7 @@ impl Viewable for u32 {
     }
 
     fn from_f64(value: f64) -> Self {
-        if !value.is_finite() {
-            return 0;
-        }
-        value.trunc() as i64 as Self
+        f64_to_u64_modular(value) as Self
     }
 
     #[inline(always)]
@@ -2430,10 +2416,7 @@ impl Viewable for i32 {
     }
 
     fn from_f64(value: f64) -> Self {
-        if !value.is_finite() {
-            return 0;
-        }
-        value.trunc() as i64 as Self
+        f64_to_u64_modular(value) as Self
     }
 
     #[inline(always)]
@@ -2553,10 +2536,7 @@ impl Viewable for u64 {
     }
 
     fn from_f64(value: f64) -> Self {
-        if !value.is_finite() {
-            return 0;
-        }
-        value.trunc() as i64 as Self
+        f64_to_u64_modular(value) as Self
     }
 
     #[inline(always)]
@@ -2682,10 +2662,7 @@ impl Viewable for i64 {
     }
 
     fn from_f64(value: f64) -> Self {
-        if !value.is_finite() {
-            return 0;
-        }
-        value.trunc() as i64 as Self
+        f64_to_u64_modular(value) as Self
     }
 
     #[inline(always)]

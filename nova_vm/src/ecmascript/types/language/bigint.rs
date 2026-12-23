@@ -7,9 +7,7 @@ mod operators;
 mod small_bigint;
 
 pub(crate) use data::*;
-use operators::{
-    bigint_bitwise_op, left_shift_bigint, left_shift_i64, right_shift_bigint, right_shift_i64,
-};
+use operators::{bigint_bitwise_op, shift_down, shift_up};
 pub use small_bigint::*;
 
 use crate::{
@@ -23,8 +21,9 @@ use crate::{
         WorkQueues, arena_vec_access,
     },
 };
-use core::ops::Neg;
+use core::{cmp::Ordering, ops::Neg};
 use num_bigint::{Sign, TryFromBigIntError};
+use num_traits::ToPrimitive;
 use std::ops::{BitAnd, BitOr, BitXor};
 
 /// ### [6.1.6.2 The BigInt Type](https://tc39.es/ecma262/#sec-ecmascript-language-types-bigint-type)
@@ -35,48 +34,6 @@ use std::ops::{BitAnd, BitOr, BitXor};
 pub struct HeapBigInt<'a>(BaseIndex<'a, BigIntHeapData>);
 primitive_handle!(HeapBigInt, BigInt);
 arena_vec_access!(HeapBigInt, BigIntHeapData, bigints, BigIntHeapData);
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum BigIntMathematicalValue {
-    Integer(i64),
-    Number(f64),
-}
-
-impl<'a> HeapBigInt<'a> {
-    pub(crate) fn mathematical_value(
-        self,
-        agent: &Agent,
-        _: NoGcScope<'a, '_>,
-    ) -> BigIntMathematicalValue {
-        let sign = self.get(agent).sign();
-        let mut iter = self.get(agent).iter_u64_digits();
-        if iter.len() == 1 {
-            let data = iter.next().unwrap();
-            return if data < i64::MAX as u64 {
-                let data = data as i64;
-                if sign == Sign::Minus {
-                    BigIntMathematicalValue::Integer(data.neg())
-                } else {
-                    BigIntMathematicalValue::Integer(data)
-                }
-            } else {
-                let data = data as f64;
-                if sign == Sign::Minus {
-                    BigIntMathematicalValue::Number(data.neg())
-                } else {
-                    BigIntMathematicalValue::Number(data)
-                }
-            };
-        }
-        let mut base = 0.0f64;
-        let sign = if sign == Sign::Minus { -1.0 } else { 1.0 };
-        for (repeat, part) in iter.enumerate() {
-            let multiplier = sign * 2f64.powi(repeat as i32 * 64);
-            base += (part as f64) * multiplier;
-        }
-        BigIntMathematicalValue::Number(base)
-    }
-}
 
 impl<'a> From<HeapBigInt<'a>> for BigInt<'a> {
     fn from(value: HeapBigInt<'a>) -> Self {
@@ -164,6 +121,39 @@ impl<'a> BigInt<'a> {
         Self::SmallBigInt(SmallBigInt::zero())
     }
 
+    /// The largest number of bits that a BigInt can have. The specification
+    /// sets no limit; this is the one that V8 uses.
+    pub(crate) const MAX_BITS: u64 = 1 << 30;
+
+    /// Convert to the Number that is closest to this BigInt.
+    pub(crate) fn to_f64(self, agent: &Agent) -> f64 {
+        match self {
+            // Values over the f64 range are converted to an infinity.
+            BigInt::BigInt(b) => b.get(agent).data.to_f64().unwrap(),
+            BigInt::SmallBigInt(b) => b.into_i64() as f64,
+        }
+    }
+
+    /// Compare the mathematical values of this BigInt and a Number. Returns
+    /// None if the Number is NaN.
+    pub(crate) fn partial_cmp_f64(self, agent: &Agent, other: f64) -> Option<Ordering> {
+        match self {
+            BigInt::BigInt(b) => b.get(agent).partial_cmp(&other),
+            BigInt::SmallBigInt(b) => {
+                if other.is_nan() {
+                    return None;
+                }
+                // The conversion saturates, and all SmallBigInts are well
+                // within the bounds of i64.
+                let int = other.trunc();
+                b.into_i64()
+                    .cmp(&(int as i64))
+                    .then_with(|| int.total_cmp(&other))
+                    .into()
+            }
+        }
+    }
+
     /// Create a new BigInt from an i64.
     #[inline]
     pub fn from_i64(agent: &mut Agent, value: i64) -> Self {
@@ -207,6 +197,15 @@ impl<'a> BigInt<'a> {
                 .heap
                 .create(BigIntHeapData { data: value.into() })
                 .bind(gc)
+        }
+    }
+
+    /// Create a new BigInt from the integral part of a finite f64.
+    pub(crate) fn from_f64(agent: &mut Agent, value: f64) -> Self {
+        if let Ok(result) = SmallBigInt::try_from(value) {
+            Self::SmallBigInt(result)
+        } else {
+            Self::from_num_bigint(agent, f64_to_exact_bigint(value))
         }
     }
 
@@ -311,52 +310,58 @@ impl<'a> BigInt<'a> {
             ));
         }
 
-        let BigInt::SmallBigInt(exponent) = exponent else {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::RangeError,
-                "exponent over bounds",
-                gc,
-            ));
-        };
-        let Ok(exponent) = u32::try_from(exponent.into_i64()) else {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::RangeError,
-                "exponent over bounds",
-                gc,
-            ));
-        };
-
-        if exponent == 1 {
-            // Uninteresting pow.
-            return Ok(base);
+        // 2. If base is 0ℤ and exponent is 0ℤ, return 1ℤ.
+        if exponent.is_zero(agent) {
+            return Ok(BigInt::SmallBigInt(1.into()));
         }
-
-        match base {
-            BigInt::SmallBigInt(base) => {
-                // 2. If base is 0ℤ and exponent is 0ℤ, return 1ℤ.
-                // 3. Return base raised to the power exponent.
-                let base = base.into_i64();
-                if base == 0 && exponent == 0 || base == 1 {
-                    return Ok(BigInt::SmallBigInt(1.into()));
+        if let BigInt::SmallBigInt(base) = base {
+            // These bases can have any exponent.
+            match base.into_i64() {
+                0 | 1 => return Ok(BigInt::SmallBigInt(base)),
+                -1 => {
+                    let is_odd = exponent.lowest_u64_bits(agent) & 1 == 1;
+                    return Ok(BigInt::SmallBigInt(if is_odd { base } else { 1.into() }));
                 }
-                if let Some(result) = base.checked_pow(exponent) {
-                    Ok(Self::from_i64(agent, result))
-                } else if let Some(result) = (base as i128).checked_pow(exponent) {
-                    Ok(agent.heap.create(BigIntHeapData {
-                        data: result.into(),
-                    }))
-                } else {
-                    Ok(agent.heap.create(BigIntHeapData {
-                        data: num_bigint::BigInt::from(base).pow(exponent),
-                    }))
-                }
+                _ => {}
             }
-            BigInt::BigInt(base) => Ok(agent.heap.create(BigIntHeapData {
-                data: base.get(agent).pow(exponent),
-            })),
         }
-        // NOTE: The BigInt implementation does not support native
-        // exponentiation.
+
+        // The result has at least this many bits.
+        let min_bits = |exponent: i64| {
+            let base_bits = match base {
+                BigInt::SmallBigInt(base) => {
+                    u64::from(u64::BITS - base.into_i64().unsigned_abs().leading_zeros())
+                }
+                BigInt::BigInt(base) => base.get(agent).bits(),
+            };
+            (base_bits - 1).saturating_mul(exponent as u64)
+        };
+        let exponent = match exponent {
+            BigInt::SmallBigInt(exponent) if min_bits(exponent.into_i64()) < Self::MAX_BITS => {
+                // SAFETY: Every base has at least two bits, so the exponent
+                // is less than MAX_BITS.
+                unsafe { u32::try_from(exponent.into_i64()).unwrap_unchecked() }
+            }
+            _ => {
+                return Err(agent.throw_exception_with_static_message(
+                    ExceptionType::RangeError,
+                    "Maximum BigInt size exceeded",
+                    gc,
+                ));
+            }
+        };
+
+        // 3. Return base raised to the power exponent.
+        let result = match base {
+            BigInt::SmallBigInt(base) => {
+                if let Some(result) = base.into_i64().checked_pow(exponent) {
+                    return Ok(Self::from_i64(agent, result));
+                }
+                num_bigint::BigInt::from(base.into_i64()).pow(exponent)
+            }
+            BigInt::BigInt(base) => base.get(agent).pow(exponent),
+        };
+        Ok(Self::from_num_bigint(agent, result))
     }
 
     /// ### [6.1.6.2.4 BigInt::multiply ( x, y )](https://tc39.es/ecma262/#sec-numeric-types-bigint-multiply)
@@ -387,9 +392,8 @@ impl<'a> BigInt<'a> {
                 // Optimise out the few special cases.
                 0 => BigInt::SmallBigInt(x),
                 1 => BigInt::BigInt(y),
-                x => agent.heap.create(BigIntHeapData {
-                    data: x * &y.get(agent).data,
-                }),
+                // Note: Multiplying by -1 can produce a stack bigint.
+                x => Self::from_num_bigint(agent, x * &y.get(agent).data),
             },
             (BigInt::BigInt(x), BigInt::BigInt(y)) => agent.heap.create(BigIntHeapData {
                 data: &x.get(agent).data * &y.get(agent).data,
@@ -414,9 +418,9 @@ impl<'a> BigInt<'a> {
                         gc,
                     )),
                     1 => Ok(BigInt::SmallBigInt(x)),
-                    y => Ok(BigInt::SmallBigInt(
-                        SmallBigInt::try_from(x.into_i64() / y).unwrap(),
-                    )),
+                    // Note: Dividing the smallest stack bigint by -1 produces
+                    // a heap bigint.
+                    y => Ok(Self::from_i64(agent, x.into_i64() / y)),
                 }
             }
             (BigInt::SmallBigInt(x), BigInt::BigInt(y)) => {
@@ -565,31 +569,14 @@ impl<'a> BigInt<'a> {
         y: Self,
         gc: NoGcScope<'a, '_>,
     ) -> JsResult<'a, Self> {
-        if let Some(r) = match (x, y) {
-            (BigInt::SmallBigInt(x), BigInt::SmallBigInt(y)) => {
-                left_shift_i64(agent, x.into_i64(), y.into_i64())
-            }
-            (BigInt::BigInt(x), BigInt::BigInt(y)) => {
-                let x = x.get(agent).data.clone();
-                let y = y.get(agent).data.clone();
-                left_shift_bigint(agent, &x, y)
-            }
-            (BigInt::BigInt(x), BigInt::SmallBigInt(y)) => {
-                let x = x.get(agent).data.clone();
-                left_shift_bigint(agent, &x, y.into_i64())
-            }
-            (BigInt::SmallBigInt(x), BigInt::BigInt(y)) => {
-                let y = y.get(agent).data.clone();
-                left_shift_i64(agent, x.into_i64(), y)
-            }
-        } {
-            Ok(r)
+        // 1. If y < 0ℤ, then
+        //    a. Return ℤ(floor(ℝ(x) / 2**(-ℝ(y)))).
+        // 2. Return ℤ(ℝ(x) × 2**ℝ(y)).
+        let (is_down, amount) = y.shift_amount(agent);
+        if is_down {
+            Ok(shift_down(agent, x, amount))
         } else {
-            Err(agent.throw_exception_with_static_message(
-                ExceptionType::RangeError,
-                "BigInt is too large to allocate",
-                gc,
-            ))
+            shift_up(agent, x, amount, gc)
         }
     }
 
@@ -603,31 +590,46 @@ impl<'a> BigInt<'a> {
         y: Self,
         gc: NoGcScope<'a, '_>,
     ) -> JsResult<'a, Self> {
-        if let Some(r) = match (x, y) {
-            (BigInt::SmallBigInt(x), BigInt::SmallBigInt(y)) => {
-                right_shift_i64(agent, x.into_i64(), y.into_i64())
-            }
-            (BigInt::BigInt(x), BigInt::BigInt(y)) => {
-                let x = x.get(agent).data.clone();
-                let y = y.get(agent).data.clone();
-                right_shift_bigint(agent, &x, y)
-            }
-            (BigInt::BigInt(x), BigInt::SmallBigInt(y)) => {
-                let x = x.get(agent).data.clone();
-                right_shift_bigint(agent, &x, y.into_i64())
-            }
-            (BigInt::SmallBigInt(x), BigInt::BigInt(y)) => {
-                let y = y.get(agent).data.clone();
-                right_shift_i64(agent, x.into_i64(), y)
-            }
-        } {
-            Ok(r)
+        // 1. Return BigInt::leftShift(x, -y).
+        let (is_up, amount) = y.shift_amount(agent);
+        if is_up {
+            shift_up(agent, x, amount, gc)
         } else {
-            Err(agent.throw_exception_with_static_message(
-                ExceptionType::RangeError,
-                "BigInt is too large to allocate",
-                gc,
-            ))
+            Ok(shift_down(agent, x, amount))
+        }
+    }
+
+    /// Returns `true` if the BigInt is negative, and its magnitude. Magnitudes
+    /// that don't fit are cut down to `u64::MAX`: no BigInt has that many bits.
+    fn shift_amount(self, agent: &Agent) -> (bool, u64) {
+        match self {
+            BigInt::BigInt(b) => {
+                let data = &b.get(agent).data;
+                (
+                    data.sign() == Sign::Minus,
+                    data.magnitude().to_u64().unwrap_or(u64::MAX),
+                )
+            }
+            BigInt::SmallBigInt(b) => {
+                let int = b.into_i64();
+                (int.is_negative(), int.unsigned_abs())
+            }
+        }
+    }
+
+    /// Take the BigInt modulo 2<sup>64</sup>.
+    pub(crate) fn lowest_u64_bits(self, agent: &Agent) -> u64 {
+        match self {
+            BigInt::BigInt(b) => {
+                let data = &b.get(agent).data;
+                let bits = data.iter_u64_digits().next().unwrap_or(0);
+                if data.sign() == Sign::Minus {
+                    bits.wrapping_neg()
+                } else {
+                    bits
+                }
+            }
+            BigInt::SmallBigInt(b) => b.into_i64() as u64,
         }
     }
 
@@ -658,8 +660,9 @@ impl<'a> BigInt<'a> {
     {
         // 1. If ℝ(x) < ℝ(y), return true; otherwise return false.
         match (x, y) {
-            (BigInt::BigInt(_), BigInt::SmallBigInt(_)) => false,
-            (BigInt::SmallBigInt(_), BigInt::BigInt(_)) => true,
+            // A heap bigint is further from zero than any stack bigint.
+            (BigInt::BigInt(x), BigInt::SmallBigInt(_)) => x.get(agent).data.sign() == Sign::Minus,
+            (BigInt::SmallBigInt(_), BigInt::BigInt(y)) => y.get(agent).data.sign() == Sign::Plus,
             (BigInt::BigInt(b1), BigInt::BigInt(b2)) => b1.get(agent).data < b2.get(agent).data,
             (BigInt::SmallBigInt(b1), BigInt::SmallBigInt(b2)) => b1.into_i64() < b2.into_i64(),
         }

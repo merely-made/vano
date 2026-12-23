@@ -5,6 +5,8 @@
 use core::{ops::ControlFlow, str};
 
 use ahash::AHashSet;
+use num_bigint::BigUint;
+use num_traits::{Num, ToPrimitive};
 use oxc_ast::ast;
 use oxc_ecmascript::BoundNames;
 use wtf8::{CodePoint, Wtf8Buf};
@@ -1164,10 +1166,12 @@ impl GlobalObject {
         let radix = arguments.get(1).bind(gc.nogc());
 
         // OPTIMIZATION: If the string is empty, undefined, null or a boolean, return NaN.
-        if string.is_undefined()
-            || string.is_null()
-            || string.is_boolean()
-            || string.is_empty_string()
+        // Note: with a radix of 16, "false" starts with two digits.
+        if radix.is_undefined()
+            && (string.is_undefined()
+                || string.is_null()
+                || string.is_boolean()
+                || string.is_empty_string())
         {
             return Ok(Value::nan());
         }
@@ -1273,7 +1277,11 @@ impl GlobalObject {
                 let math_int = <$unsigned>::from_str_radix(z, r).unwrap();
 
                 Ok(if sign == -1 {
-                    if math_int <= (<$signed>::MAX as $unsigned) {
+                    if math_int == 0 {
+                        // 15. If mathInt = 0, then
+                        // a. If sign = -1, return -0𝔽.
+                        Value::from(-0.0f32)
+                    } else if math_int <= (<$signed>::MAX as $unsigned) {
                         Value::try_from(-(math_int as $signed)).unwrap()
                     } else {
                         Value::try_from(-(math_int as $signed_large)).unwrap()
@@ -1324,7 +1332,7 @@ impl GlobalObject {
                     7..11 => parse_known_safe_radix_and_length!(i64, i64, i64),
 
                     _ => {
-                        let math_int = i128::from_str_radix(z, r).unwrap() as f64;
+                        let math_int = digits_to_f64(z, r);
 
                         // 15. If mathInt = 0, then
                         // a. If sign = -1, return -0𝔽.
@@ -2005,4 +2013,24 @@ fn decode_hex_byte(high: CodePoint, low: CodePoint) -> Option<u8> {
         },
         _ => None,
     }
+}
+
+/// Returns the Number for a text that has only digits in the given radix. A
+/// number that is too large for a Number gives infinity.
+fn digits_to_f64(digits: &str, radix: u32) -> f64 {
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return 0.0;
+    }
+    if radix == 10 {
+        return digits.parse().unwrap();
+    }
+    // The largest finite Number has this many binary digits.
+    if digits.len() > f64::MAX_EXP as usize {
+        return f64::INFINITY;
+    }
+    BigUint::from_str_radix(digits, radix)
+        .ok()
+        .and_then(|number| number.to_f64())
+        .unwrap()
 }

@@ -28,9 +28,9 @@ impl DerefMut for BigIntHeapData {
     }
 }
 
-/// Convert f64 to exact BigInt for precise comparison.
+/// Convert a finite f64 to the BigInt that has the same integral part.
 /// f64 (IEEE 754 double): 1 sign bit, 11 exponent bits, 52 mantissa bits.
-fn f64_to_exact_bigint(value: f64) -> BigInt {
+pub(super) fn f64_to_exact_bigint(value: f64) -> BigInt {
     if value == 0.0 {
         return BigInt::from(0);
     }

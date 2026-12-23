@@ -764,6 +764,9 @@ impl<'a> Number<'a> {
         if let (Self::Integer(x), Self::Integer(y)) = (x, y) {
             let x = x.into_i64();
             let y = y.into_i64();
+            if (x == 0 && y < 0) || (x < 0 && y == 0) {
+                return Self::neg_zero();
+            }
             let result = x.checked_mul(y);
             if let Some(result) = result {
                 if let Ok(result) = SmallInteger::try_from(result) {

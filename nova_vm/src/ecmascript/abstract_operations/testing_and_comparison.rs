@@ -4,14 +4,16 @@
 
 //! ## [7.2 Testing and Comparison Operations](https://tc39.es/ecma262/#sec-testing-and-comparison-operations)
 
+use core::cmp::Ordering;
+
 use crate::{
     ecmascript::{
         Agent, BigInt, ExceptionType, Function, InternalMethods, JsResult, NonRevokedProxy, Number,
-        Numeric, Object, PreferredType, Primitive, String, Value, string_to_big_int,
-        string_to_number, to_numeric_primitive, to_primitive, validate_non_revoked_proxy,
+        Object, PreferredType, Primitive, String, Value, string_to_big_int, string_to_number,
+        to_numeric_primitive, to_primitive, validate_non_revoked_proxy,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
-    heap::{ArenaAccess, PrimitiveHeapAccess},
+    heap::PrimitiveHeapAccess,
 };
 
 #[cfg(feature = "regexp")]
@@ -53,23 +55,25 @@ pub(crate) fn is_array<'a, 'gc>(
     argument: impl Into<Value<'a>>,
     gc: NoGcScope<'gc, '_>,
 ) -> JsResult<'gc, bool> {
-    let argument = argument.into().bind(gc);
+    let mut argument = argument.into().bind(gc);
 
-    match argument {
-        // 1. If argument is not an Object, return false.
-        // 2. If argument is an Array exotic object, return true.
-        Value::Array(_) => Ok(true),
-        // 3. If argument is a Proxy exotic object, then
-        Value::Proxy(proxy) => {
-            // a. Perform ? ValidateNonRevokedProxy(argument).
-            // b. Let proxyTarget be argument.[[ProxyTarget]].
-            let NonRevokedProxy { target, handler: _ } =
-                validate_non_revoked_proxy(agent, proxy, gc)?;
-            // c. Return ? IsArray(proxyTarget).
-            is_array(agent, target, gc)
-        }
-        // 4. Return false.
-        _ => Ok(false),
+    loop {
+        argument = match argument {
+            // 1. If argument is not an Object, return false.
+            // 2. If argument is an Array exotic object, return true.
+            Value::Array(_) => return Ok(true),
+            // 3. If argument is a Proxy exotic object, then
+            Value::Proxy(proxy) => {
+                // a. Perform ? ValidateNonRevokedProxy(argument).
+                // b. Let proxyTarget be argument.[[ProxyTarget]].
+                let NonRevokedProxy { target, handler: _ } =
+                    validate_non_revoked_proxy(agent, proxy, gc)?;
+                // c. Return ? IsArray(proxyTarget).
+                target.into()
+            }
+            // 4. Return false.
+            _ => return Ok(false),
+        };
     }
 }
 
@@ -450,8 +454,10 @@ pub(crate) fn is_less_than<'a, const LEFT_FIRST: bool>(
             };
 
             // i. Let ny be StringToBigInt(py).
-            let ny = string_to_big_int(agent, py, gc).unbind()?.bind(gc);
             // ii. If ny is undefined, return undefined.
+            let Some(ny) = string_to_big_int(agent, py, gc) else {
+                return Ok(None);
+            };
             // iii. Return BigInt::lessThan(px, ny).
             return Ok(Some(BigInt::less_than(agent, px, ny)));
         }
@@ -466,8 +472,10 @@ pub(crate) fn is_less_than<'a, const LEFT_FIRST: bool>(
             };
 
             // i. Let nx be StringToBigInt(px).
-            let nx = string_to_big_int(agent, px, gc).unbind()?.bind(gc);
             // ii. If nx is undefined, return undefined.
+            let Some(nx) = string_to_big_int(agent, px, gc) else {
+                return Ok(None);
+            };
             // iii. Return BigInt::lessThan(nx, py).
             return Ok(Some(BigInt::less_than(agent, nx, py)));
         }
@@ -502,48 +510,18 @@ pub(crate) fn is_less_than<'a, const LEFT_FIRST: bool>(
         assert!(nx.is_bigint() && ny.is_number() || nx.is_number() && ny.is_bigint());
 
         // h. If nx or ny is NaN, return undefined.
-        if nx.is_nan(agent) || ny.is_nan(agent) {
-            return Ok(None);
-        }
-
         // i. If nx is -∞𝔽 or ny is +∞𝔽, return true.
-        if nx.is_neg_infinity(agent) || ny.is_pos_infinity(agent) {
-            return Ok(Some(true));
-        }
-
         // j. If nx is +∞𝔽 or ny is -∞𝔽, return false.
-        if nx.is_pos_infinity(agent) || ny.is_neg_infinity(agent) {
-            return Ok(Some(false));
-        }
-
         // k. If ℝ(nx) < ℝ(ny), return true; otherwise return false.
-        Ok(Some(match (nx, ny) {
-            (Numeric::Number(x), Numeric::Number(y)) => x != y && x.get(agent) < y.get(agent),
-            (Numeric::Number(x), Numeric::Integer(y)) => *x.get(agent) < y.into_i64() as f64,
-            (Numeric::Number(x), Numeric::SmallF64(y)) => *x.get(agent) < y.into_f64(),
-            (Numeric::Integer(x), Numeric::Number(y)) => (x.into_i64() as f64) < *y.get(agent),
-            (Numeric::Integer(x), Numeric::Integer(y)) => x.into_i64() < y.into_i64(),
-            (Numeric::Number(x), Numeric::BigInt(y)) => y.get(agent).ge(x.get(agent)),
-            (Numeric::Number(x), Numeric::SmallBigInt(y)) => *x.get(agent) < y.into_i64() as f64,
-            (Numeric::Integer(x), Numeric::SmallF64(y)) => (x.into_i64() as f64) < y.into_f64(),
-            (Numeric::Integer(x), Numeric::BigInt(y)) => y.get(agent).ge(&x.into_i64()),
-            (Numeric::Integer(x), Numeric::SmallBigInt(y)) => x.into_i64() < y.into_i64(),
-            (Numeric::SmallF64(x), Numeric::Number(y)) => x.into_f64() < *y.get(agent),
-            (Numeric::SmallF64(x), Numeric::Integer(y)) => x.into_f64() < y.into_i64() as f64,
-            (Numeric::SmallF64(x), Numeric::SmallF64(y)) => x.into_f64() < y.into_f64(),
-            (Numeric::SmallF64(x), Numeric::BigInt(y)) => y.get(agent).ge(&x.into_f64()),
-            (Numeric::SmallF64(x), Numeric::SmallBigInt(y)) => x.into_f64() < y.into_i64() as f64,
-            (Numeric::BigInt(x), Numeric::Number(y)) => x.get(agent).le(y.get(agent)),
-            (Numeric::BigInt(x), Numeric::Integer(y)) => x.get(agent).le(&y.into_i64()),
-            (Numeric::BigInt(x), Numeric::SmallF64(y)) => x.get(agent).le(&y.into_f64()),
-            (Numeric::BigInt(x), Numeric::BigInt(y)) => x.get(agent).data < y.get(agent).data,
-            (Numeric::BigInt(x), Numeric::SmallBigInt(y)) => x.get(agent).le(&y.into_i64()),
-            (Numeric::SmallBigInt(x), Numeric::Number(y)) => (x.into_i64() as f64) < *y.get(agent),
-            (Numeric::SmallBigInt(x), Numeric::Integer(y)) => x.into_i64() < y.into_i64(),
-            (Numeric::SmallBigInt(x), Numeric::SmallF64(y)) => (x.into_i64() as f64) < y.into_f64(),
-            (Numeric::SmallBigInt(x), Numeric::BigInt(y)) => y.get(agent).ge(&x.into_i64()),
-            (Numeric::SmallBigInt(x), Numeric::SmallBigInt(y)) => x.into_i64() < y.into_i64(),
-        }))
+        let ordering = if let Ok(nx) = BigInt::try_from(nx) {
+            let ny = Number::try_from(ny).unwrap().into_f64_(agent);
+            nx.partial_cmp_f64(agent, ny)
+        } else {
+            let nx = Number::try_from(nx).unwrap().into_f64_(agent);
+            let ny = BigInt::try_from(ny).unwrap();
+            ny.partial_cmp_f64(agent, nx).map(Ordering::reverse)
+        };
+        Ok(ordering.map(Ordering::is_lt))
     }
 }
 
@@ -606,7 +584,7 @@ pub(crate) fn is_loosely_equal<'a>(
         // a. Let n be StringToBigInt(y).
         // b. If n is undefined, return false.
         let gc = gc.into_nogc();
-        if let Ok(n) = string_to_big_int(agent, y, gc) {
+        if let Some(n) = string_to_big_int(agent, y, gc) {
             // c. Return ! IsLooselyEqual(x, n).
             // Note: IsLooselyEqual with two BigInts calls IsStrictlyEqual
             // which eventually calls BigInt::euqla
@@ -624,7 +602,7 @@ pub(crate) fn is_loosely_equal<'a>(
         // a. Let n be StringToBigInt(x).
         // b. If n is undefined, return false.
         let gc = gc.into_nogc();
-        if let Ok(n) = string_to_big_int(agent, x, gc) {
+        if let Some(n) = string_to_big_int(agent, x, gc) {
             // c. Return ! IsLooselyEqual(x, n).
             // Note: IsLooselyEqual with two BigInts calls IsStrictlyEqual
             // which eventually calls BigInt::euqla
@@ -637,13 +615,13 @@ pub(crate) fn is_loosely_equal<'a>(
     // 9. If x is a Boolean, return ! IsLooselyEqual(! ToNumber(x), y).
     if let Ok(x) = bool::try_from(x) {
         let x = if x { 1 } else { 0 };
-        return Ok(is_loosely_equal(agent, x, y, gc).unwrap());
+        return is_loosely_equal(agent, x, y, gc);
     }
 
     // 10. If y is a Boolean, return ! IsLooselyEqual(x, ! ToNumber(y)).
     if let Ok(y) = bool::try_from(y) {
         let y = if y { 1 } else { 0 };
-        return Ok(is_loosely_equal(agent, x, y, gc).unwrap());
+        return is_loosely_equal(agent, x, y, gc);
     }
 
     // 11. If x is either a String, a Number, a BigInt, or a Symbol and y is an Object, return ! IsLooselyEqual(x, ? ToPrimitive(y)).
@@ -652,7 +630,7 @@ pub(crate) fn is_loosely_equal<'a>(
         let y = to_primitive(agent, y, None, gc.reborrow())
             .unbind()?
             .bind(gc.nogc());
-        return Ok(is_loosely_equal(agent, x.get(agent), y.unbind(), gc).unwrap());
+        return is_loosely_equal(agent, x.get(agent), y.unbind(), gc);
     }
 
     // 12. If x is an Object and y is either a String, a Number, a BigInt, or a Symbol, return ! IsLooselyEqual(? ToPrimitive(x), y).
@@ -661,7 +639,7 @@ pub(crate) fn is_loosely_equal<'a>(
         let x = to_primitive(agent, x, None, gc.reborrow())
             .unbind()?
             .bind(gc.nogc());
-        return Ok(is_loosely_equal(agent, x.unbind(), y.get(agent), gc).unwrap());
+        return is_loosely_equal(agent, x.unbind(), y.get(agent), gc);
     }
 
     // 13. If x is a BigInt and y is a Number, or if x is a Number and y is a BigInt, then
@@ -673,19 +651,8 @@ pub(crate) fn is_loosely_equal<'a>(
         None
     } {
         // a. If x is not finite or y is not finite, return false.
-        // Note: BigInt is always finite.
-        if !b.is_finite_(agent) {
-            return Ok(false);
-        }
-
         // b. If ℝ(x) = ℝ(y), return true; otherwise return false.
-        let b = b.to_real(agent);
-
-        // Compare BigInt with f64 using precise comparison.
-        return Ok(match a {
-            BigInt::BigInt(heap_big_int) => heap_big_int.get(agent) == &b,
-            BigInt::SmallBigInt(small_big_int) => small_big_int.into_i64() as f64 == b,
-        });
+        return Ok(a.partial_cmp_f64(agent, b.into_f64_(agent)) == Some(Ordering::Equal));
     }
 
     // 14. Return false.

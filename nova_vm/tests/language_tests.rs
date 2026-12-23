@@ -157,3 +157,18 @@ fn closed_object_tests() {
 fn array_method_tests() {
     run_test_file("arrayMethods.test.js");
 }
+
+#[test]
+fn big_int_operator_tests() {
+    run_test_file("bigIntOperators.test.js");
+}
+
+#[test]
+fn loose_equality_tests() {
+    run_test_file("looseEquality.test.js");
+}
+
+#[test]
+fn number_operator_tests() {
+    run_test_file("numberOperators.test.js");
+}

@@ -4,7 +4,7 @@
 
 use crate::{
     ecmascript::{
-        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, BigIntMathematicalValue, Builtin,
+        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, BigInt, Builtin,
         BuiltinIntrinsicConstructor, Function, JsResult, Number, Numeric, Object, Primitive,
         PrimitiveObject, PrimitiveObjectData, ProtoIntrinsics, Realm, SmallInteger, String, Value,
         builders::BuiltinFunctionBuilder, is_integral_number, ordinary_create_from_constructor,
@@ -82,13 +82,8 @@ impl NumberConstructor {
             // b. If prim is a BigInt, let n be 𝔽(ℝ(prim)).
             match prim {
                 Numeric::BigInt(b) => {
-                    let b = b.mathematical_value(agent, gc.nogc());
-                    match b {
-                        BigIntMathematicalValue::Integer(i) => {
-                            Number::from_i64(agent, i, gc.nogc())
-                        }
-                        BigIntMathematicalValue::Number(f) => Number::from_f64(agent, f, gc.nogc()),
-                    }
+                    let n = BigInt::from(b).to_f64(agent);
+                    Number::from_f64(agent, n, gc.nogc())
                 }
                 Numeric::SmallBigInt(b) => Number::from_i64(agent, b.into_i64(), gc.nogc()),
                 Numeric::Number(n) => n.into(),
