@@ -49,19 +49,20 @@ array_buffer_handle!(ArrayBuffer);
 arena_vec_access!(ArrayBuffer, 'a, ArrayBufferHeapData, array_buffers);
 
 /// A block over embedder-owned bytes; `None` if `ptr` is not aligned to 8.
-/// A zero-length block uses an aligned dangling pointer instead of `ptr`.
+/// A zero-length block keeps an aligned `ptr`, by which a host can tell its
+/// empty buffers apart, and gets an aligned dangling pointer otherwise.
 ///
 /// ## Safety
 ///
 /// `ptr` must be valid for reads and writes of `byte_length` bytes for as long
 /// as the block is in use.
 unsafe fn foreign_block(ptr: NonNull<u8>, byte_length: usize) -> Option<DataBlock> {
-    let ptr = if byte_length == 0 {
-        NonNull::<u64>::dangling().cast::<u8>()
-    } else if ptr.align_offset(8) != 0 {
-        return None;
-    } else {
+    let ptr = if ptr.align_offset(8) == 0 {
         ptr
+    } else if byte_length == 0 {
+        NonNull::<u64>::dangling().cast::<u8>()
+    } else {
+        return None;
     };
     // SAFETY: aligned, and valid for `byte_length` bytes by the contract.
     Some(unsafe { DataBlock::foreign(ptr, byte_length) })
@@ -89,8 +90,9 @@ impl<'ab> ArrayBuffer<'ab> {
     /// detach it; the embedder detaches it with [`detach`](Self::detach).
     ///
     /// Returns `None` if `ptr` is not aligned to 8, which typed arrays over the
-    /// buffer require. A zero-length buffer does not use `ptr`, so any pointer
-    /// serves for one.
+    /// buffer require. A zero-length buffer never reads `ptr`, so any pointer
+    /// serves for one. It keeps an aligned one, and
+    /// [`as_slice`](Self::as_slice) gives it back.
     ///
     /// ## Safety
     ///
