@@ -92,3 +92,8 @@ fn class_code_tests() {
 fn bound_function_tests() {
     run_test_file("boundFunction.test.js");
 }
+
+#[test]
+fn class_field_variable_tests() {
+    run_test_file("classFieldVariables.test.js");
+}

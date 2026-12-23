@@ -34,9 +34,10 @@ use crate::{
     engine::{Bindable, NoGcScope},
 };
 use num_traits::Num;
-use oxc_ast::ast;
+use oxc_ast::{AstKind, ast};
 use oxc_ecmascript::BoundNames;
-use oxc_semantic::{NodeId, ScopeFlags, SymbolFlags};
+use oxc_semantic::{AstNodes, NodeId, ScopeFlags, SymbolFlags};
+use oxc_span::GetSpan;
 use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 use template_literals::get_template_object;
 use wtf8::{CodePoint, Wtf8Buf};
@@ -623,11 +624,17 @@ fn variable_escapes_scope(
             return true;
         }
         let mut scope = nodes.get_node(ref_id).scope_id();
+        let mut inner_node = ref_id;
         while scope != decl_scope {
             let flags = scoping.scope_flags(scope);
             if flags.is_var() || flags.contains_direct_eval() || flags.is_with() {
                 return true;
             }
+            let scope_node = scoping.get_node_id(scope);
+            if is_in_instance_field(nodes, inner_node, scope_node) {
+                return true;
+            }
+            inner_node = scope_node;
             let Some(s) = scoping.scope_parent_id(scope) else {
                 panic!("reference in a different scope?")
             };
@@ -646,6 +653,29 @@ fn variable_escapes_scope(
                 return true;
             }
         }
+    }
+    false
+}
+
+/// Returns true if `node` is in the initializer of an instance field of the
+/// class at `class_node`. These initializers run when an instance is made, like
+/// a method, but the syntax tree has no function scope for them.
+fn is_in_instance_field(nodes: &AstNodes, mut node: NodeId, class_node: NodeId) -> bool {
+    if !matches!(nodes.kind(class_node), AstKind::Class(_)) {
+        return false;
+    }
+    while node != class_node {
+        let parent = nodes.parent_id(node);
+        if let AstKind::PropertyDefinition(field) = nodes.kind(parent)
+            && !field.r#static
+        {
+            // A computed name is evaluated together with the class.
+            return field
+                .value
+                .as_ref()
+                .is_some_and(|value| value.span().contains_inclusive(nodes.kind(node).span()));
+        }
+        node = parent;
     }
     false
 }
