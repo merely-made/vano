@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use oxc_ast::ast::RegExpFlags;
-use wtf8::Wtf8Buf;
 
 use crate::{
     ecmascript::{Matcher, OrdinaryObject, PropertyDescriptor, String, Value, execution::Agent},
@@ -147,20 +146,6 @@ impl<'a> RegExpHeapData<'a> {
             original_flags: flags,
             last_index: RegExpLastIndex::ZERO,
         }
-    }
-
-    pub(super) fn create_regexp_string(&self, agent: &Agent) -> Wtf8Buf {
-        let string_length = self.original_source.len_(agent);
-        let flags_length = self.original_flags.bits().count_ones();
-        let mut regexp_string =
-            Wtf8Buf::with_capacity(1 + string_length + 1 + flags_length as usize);
-        regexp_string.push_char('/');
-        regexp_string.push_wtf8(self.original_source.as_wtf8_(agent));
-        regexp_string.push_char('/');
-        self.original_flags.iter_names().for_each(|(flag, _)| {
-            regexp_string.push_str(flag);
-        });
-        regexp_string
     }
 }
 

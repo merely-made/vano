@@ -5,10 +5,9 @@
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, ExceptionType, JsResult,
-        Number, Object, Realm, String, Value, advance_string_index,
-        builders::OrdinaryObjectBuilder, create_iter_result_object, get, reg_exp_exec, set,
-        to_length, to_string, try_get, try_get_result_into_value, try_result_into_js,
-        try_result_into_option_js, try_to_string,
+        Object, Realm, String, Value, advance_string_index, builders::OrdinaryObjectBuilder,
+        create_iter_result_object, get, reg_exp_exec, set, to_length, to_string, try_get,
+        try_get_result_into_value, try_result_into_js, try_result_into_option_js, try_to_string,
     },
     engine::{Bindable, GcScope, Scopable},
     heap::WellKnownSymbols,
@@ -149,11 +148,13 @@ impl RegExpStringIteratorPrototype {
                 full_unicode,
             );
             // c. Perform ? Set(R, "lastIndex", 𝔽(nextIndex), true).
+            // Note: nextIndex can be 2**53, which is not a small integer.
+            let next_index = Value::from_f64(agent, next_index as f64, gc.nogc());
             set(
                 agent,
                 scoped_o.get(agent).iterating_regexp(agent),
                 BUILTIN_STRING_MEMORY.lastIndex.to_property_key(),
-                Number::try_from(next_index).unwrap().into(),
+                next_index.unbind(),
                 true,
                 gc.reborrow(),
             )

@@ -555,11 +555,13 @@ impl RegExpPrototype {
                         full_unicode,
                     );
                     // c. Perform ? Set(rx, "lastIndex", 𝔽(nextIndex), true).
+                    // Note: nextIndex can be 2**53, which is not a small integer.
+                    let next_index = Value::from_f64(agent, next_index as f64, gc.nogc());
                     set(
                         agent,
                         rx.get(agent),
                         BUILTIN_STRING_MEMORY.lastIndex.to_property_key(),
-                        Number::try_from(next_index).unwrap().into(),
+                        next_index.unbind(),
                         true,
                         gc.reborrow(),
                     )
@@ -823,11 +825,13 @@ impl RegExpPrototype {
                 let next_index =
                     advance_string_index(agent, s.get(agent), this_index, full_unicode);
                 // d. Perform ? Set(rx, "lastIndex", 𝔽(nextIndex), true).
+                // Note: nextIndex can be 2**53, which is not a small integer.
+                let next_index = Value::from_f64(agent, next_index as f64, gc.nogc());
                 set(
                     agent,
                     rx.get(agent),
                     BUILTIN_STRING_MEMORY.lastIndex.to_property_key(),
-                    Number::try_from(next_index).unwrap().into(),
+                    next_index.unbind(),
                     true,
                     gc.reborrow(),
                 )
@@ -1480,14 +1484,6 @@ impl RegExpPrototype {
                 gc.into_nogc(),
             ));
         };
-        if let Object::RegExp(r) = r {
-            // Fast path for RegExp objects: This is not actually proper as it
-            // does not take into account prototype mutations.
-            let regexp_string = r.create_regexp_string(agent);
-            return Ok(String::from_wtf8_buf(agent, regexp_string, nogc)
-                .unbind()
-                .into());
-        }
         let scoped_r = r.scope(agent, nogc);
         // 3. Let pattern be ? ToString(? Get(R, "source")).
         let pattern = get(
@@ -1514,12 +1510,13 @@ impl RegExpPrototype {
             .unbind()?
             .bind(gc.nogc());
         // 5. Let result be the string-concatenation of "/", pattern, "/", and flags.
-        let result = format!(
-            "/{}/{}",
-            pattern.get(agent).bind(gc.nogc()).to_string_lossy_(agent),
-            flags.to_string_lossy_(agent)
-        );
-        let result = String::from_string(agent, result, gc.into_nogc());
+        let pattern = pattern.get(agent).bind(gc.nogc());
+        let mut result = Wtf8Buf::with_capacity(pattern.len_(agent) + flags.len_(agent) + 2);
+        result.push_char('/');
+        result.push_wtf8(pattern.as_wtf8_(agent));
+        result.push_char('/');
+        result.push_wtf8(flags.as_wtf8_(agent));
+        let result = String::from_wtf8_buf(agent, result, gc.into_nogc());
         // 6. Return result.
         Ok(result.into())
     }
@@ -1686,20 +1683,39 @@ fn escape_reg_exp_pattern<'a>(
     let p_wtf8 = p.as_wtf8_(agent);
     let byte_length = p_wtf8.len();
     let mut s = Wtf8Buf::with_capacity(byte_length + (byte_length >> 4));
+    let mut follows_backslash = false;
+    let mut is_in_class = false;
     for cp in p_wtf8.code_points() {
-        if let Some(c) = cp.to_char() {
-            match c {
-                '\u{0008}' => s.push_str("\\b"),
-                '\t' => s.push_str("\\t"),
-                '\n' => s.push_str("\\n"),
-                '\u{000C}' => s.push_str("\\f"),
-                '\u{000D}' => s.push_str("\\r"),
-                '/' => s.push_str("\\/"),
-                _ => s.push_char(c),
+        let line_terminator = match cp.to_u32() {
+            0x0A => Some("n"),
+            0x0D => Some("r"),
+            0x2028 => Some("u2028"),
+            0x2029 => Some("u2029"),
+            _ => None,
+        };
+        if let Some(escape) = line_terminator {
+            // Note: a backslash before the character is the one of the escape
+            // then; both forms match the same.
+            if !follows_backslash {
+                s.push_char('\\');
             }
-        } else {
-            s.push(cp);
+            s.push_str(escape);
+            follows_backslash = false;
+            continue;
         }
+        if follows_backslash {
+            follows_backslash = false;
+        } else {
+            match cp.to_char() {
+                Some('\\') => follows_backslash = true,
+                Some('[') => is_in_class = true,
+                Some(']') => is_in_class = false,
+                // A slash doesn't end the literal within a class.
+                Some('/') if !is_in_class => s.push_char('\\'),
+                _ => {}
+            }
+        }
+        s.push(cp);
     }
     String::from_wtf8_buf(agent, s, gc)
     // 6. Return S.

@@ -191,15 +191,22 @@ pub(crate) fn reg_exp_initialize<'a>(
     };
 
     let allocator = Allocator::new();
+    let pattern_text = p.to_string_lossy_(agent);
+    // Note: the parser accepts these when the pattern has the "u" or "v" flag.
+    let backslashes = pattern_text
+        .bytes()
+        .rev()
+        .take_while(|byte| *byte == b'\\')
+        .count();
+    if backslashes % 2 == 1 {
+        return Err(agent.throw_exception_with_static_message(
+            ExceptionType::SyntaxError,
+            "Invalid regular expression: \\ at end of pattern",
+            gc.into_nogc(),
+        ));
+    }
     // 13. Let parseResult be ParsePattern(patternText, u, v).
-    match LiteralParser::new(
-        &allocator,
-        &p.to_string_lossy_(agent),
-        flags,
-        Options::default(),
-    )
-    .parse()
-    {
+    match LiteralParser::new(&allocator, &pattern_text, flags, Options::default()).parse() {
         Ok(_) => {
             // 15. Assert: parseResult is a Pattern Parse Node.
         }

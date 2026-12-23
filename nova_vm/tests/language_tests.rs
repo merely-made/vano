@@ -182,3 +182,9 @@ fn typed_array_tests() {
 fn number_text_tests() {
     run_test_file("numberTexts.test.js");
 }
+
+#[test]
+#[cfg(feature = "regexp")]
+fn reg_exp_text_tests() {
+    run_test_file("regExpText.test.js");
+}

@@ -28,7 +28,6 @@ use crate::{
     },
 };
 use oxc_ast::ast::RegExpFlags;
-use wtf8::Wtf8Buf;
 
 use super::ordinary::{
     PropertyLookupCache, ordinary_define_own_property, ordinary_get_own_property,
@@ -58,13 +57,6 @@ object_handle!(RegExp);
 arena_vec_access!(RegExp, 'a, RegExpHeapData, regexps);
 
 impl<'a> RegExp<'a> {
-    /// Fast-path for RegExp object debug stringifying; this does not take into
-    /// account any prototype-modifications.
-    #[inline(always)]
-    pub(crate) fn create_regexp_string(self, agent: &Agent) -> Wtf8Buf {
-        self.get(agent).create_regexp_string(agent)
-    }
-
     /// ### \[\[OriginalSource]]
     pub(crate) fn original_source(self, agent: &Agent) -> String<'a> {
         self.get(agent).original_source
