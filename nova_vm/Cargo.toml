@@ -84,7 +84,13 @@ typescript = []
 temporal = ["dep:temporal_rs"]
 
 # Enables features defined by [Annex B](https://tc39.es/ecma262/#sec-additional-ecmascript-features-for-web-browsers)
-annex-b = ["annex-b-string", "annex-b-global", "annex-b-date", "annex-b-regexp"]
+annex-b = [
+    "annex-b-string",
+    "annex-b-global",
+    "annex-b-date",
+    "annex-b-regexp",
+    "annex-b-language",
+]
 # Adds the additional properties to the global object as defined by Annex B section [B.2.1](https://tc39.es/ecma262/#sec-additional-properties-of-the-global-object)
 annex-b-global = []
 # Adds the additional properties to the string prototype as defined by Annex B section [B.2.2](https://tc39.es/ecma262/#sec-additional-properties-of-the-string.prototype-object)
@@ -95,6 +101,11 @@ annex-b-date = ["date"]
 # - [B.1.2](https://tc39.es/ecma262/#sec-regular-expressions-patterns)
 # - [B.2.4](https://tc39.es/ecma262/#sec-additional-properties-of-the-regexp.prototype-object)
 annex-b-regexp = ["regexp"]
+# Changes how sloppy mode code declares functions and variables as defined by Annex B section:
+# - [B.3.2](https://tc39.es/ecma262/#sec-block-level-function-declarations-web-legacy-compatibility-semantics)
+# - [B.3.3](https://tc39.es/ecma262/#sec-functiondeclarations-in-ifstatement-statement-clauses)
+# - [B.3.4](https://tc39.es/ecma262/#sec-variablestatements-in-catch-blocks)
+annex-b-language = []
 
 # Enables all currently supported proposals
 proposals = [

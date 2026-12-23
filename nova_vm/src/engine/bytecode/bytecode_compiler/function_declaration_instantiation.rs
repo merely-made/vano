@@ -11,9 +11,10 @@ use oxc_span::Ident;
 
 use crate::{
     ecmascript::{
-        BUILTIN_STRING_MEMORY, Contains, ContainsExpression, ContainsSymbol, FunctionAstRef,
-        LexicallyDeclaredNames, LexicallyScopedDeclaration, LexicallyScopedDeclarations, Value,
-        VarDeclaredNames, VarScopedDeclaration, VarScopedDeclarations,
+        BUILTIN_STRING_MEMORY, BlockLevelFunction, Contains, ContainsExpression, ContainsSymbol,
+        FunctionAstRef, LexicallyDeclaredNames, LexicallyScopedDeclaration,
+        LexicallyScopedDeclarations, Value, VarDeclaredNames, VarScopedDeclaration,
+        VarScopedDeclarations, block_level_functions,
     },
     engine::{
         Instruction,
@@ -135,6 +136,29 @@ pub(crate) fn instantiation<'s>(
     if arguments_object_needed {
         arguments_object_needed = ctx.scope_contains_direct_eval(func.scope_id())
             || Contains::contains(&func, ContainsSymbol::Arguments);
+    }
+
+    // Note: section B.3.2 gives functions in blocks a var binding too. This has
+    // to be known before any variable is created, because it decides where
+    // variables of the same name live.
+    let mut block_level_functions = if cfg!(feature = "annex-b-language") && !strict {
+        block_level_functions(&body.statements)
+    } else {
+        vec![]
+    };
+    if !block_level_functions.is_empty() {
+        let mut parameter_names = AHashSet::with_capacity(formals.parameters_count());
+        formals.bound_names(&mut |identifier| {
+            parameter_names.insert(identifier.name);
+        });
+        // OPTIMISATION: Without a use of the function outside of its block it's
+        // impossible to detect the var binding being missing.
+        block_level_functions.retain(|f| !is_only_used_in_block(ctx, f));
+        for f in &mut block_level_functions {
+            // 29.a.i.2. If [...] and paramNames does not contain funcName, then
+            f.can_be_var &= !parameter_names.contains(&f.name);
+        }
+        ctx.set_block_level_functions(block_level_functions.iter().copied());
     }
 
     // 5. Let parameterNames be the BoundNames of formals.
@@ -319,6 +343,29 @@ pub(crate) fn instantiation<'s>(
             }
         });
 
+        // 29.a.i.2. (B.3.2)
+        for f in &block_level_functions {
+            // b. If instantiatedVariableNames does not contain funcName and
+            //    funcName is not "arguments", then
+            // iii. Append funcName to instantiatedVariableNames.
+            if !needs_var_binding(f) || !instantiated_var_names.insert(f.name) {
+                continue;
+            }
+            let func_name = ctx.create_string(&f.name);
+            // i. Perform ! variableEnv.CreateMutableBinding(funcName, false).
+            ctx.add_instruction_with_identifier(
+                Instruction::CreateMutableBinding,
+                func_name.to_property_key(),
+            );
+            // ii. Perform ! variableEnv.InitializeBinding(funcName, undefined).
+            ctx.add_instruction_with_identifier(
+                Instruction::ResolveBinding,
+                func_name.to_property_key(),
+            );
+            ctx.add_instruction_with_constant(Instruction::StoreConstant, Value::Undefined);
+            ctx.add_instruction(Instruction::InitializeReferencedBinding);
+        }
+
         // d. Let varEnv be env.
         // 30. If strict is false, then
         //   a. Let lexEnv be NewDeclarativeEnvironment(varEnv).
@@ -377,6 +424,21 @@ pub(crate) fn instantiation<'s>(
             //    parameter.
             ctx.add_instruction_with_constant(Instruction::LoadConstant, n_string);
         });
+
+        // 29.a.i.2. (B.3.2)
+        for f in &block_level_functions {
+            // b. If instantiatedVariableNames does not contain funcName and
+            //    funcName is not "arguments", then
+            // iii. Append funcName to instantiatedVariableNames.
+            if !needs_var_binding(f) || !instantiated_var_names.insert(f.name) {
+                continue;
+            }
+            // i. Perform ! variableEnv.CreateMutableBinding(funcName, false).
+            // ii. Perform ! variableEnv.InitializeBinding(funcName, undefined).
+            let func_name = ctx.create_string(&f.name);
+            ctx.add_instruction_with_constant(Instruction::LoadConstant, Value::Undefined);
+            ctx.add_instruction_with_constant(Instruction::LoadConstant, func_name);
+        }
 
         // 30. If strict is false, then
         //   a. Let lexEnv be NewDeclarativeEnvironment(varEnv).
@@ -474,4 +536,50 @@ pub(crate) fn instantiation<'s>(
         let f = f.id.as_ref().unwrap().compile(ctx);
         f.put_value(ctx, ValueOutput::Value).unwrap();
     }
+}
+
+/// Returns true if the function also gets a var binding, and the function that
+/// declares it does not have a binding of that name on its own.
+fn needs_var_binding(f: &BlockLevelFunction) -> bool {
+    f.can_be_var && f.name != Ident::new_const("arguments")
+}
+
+/// Returns true if every use of a function in a block is in that block.
+///
+/// The parser moves the symbol of such a function to the scope that would hold
+/// the var binding, unless that scope already has a binding of the same name.
+fn is_only_used_in_block(ctx: &CompileContext, f: &BlockLevelFunction) -> bool {
+    if f.is_if_branch {
+        // There is no block around the function in the source text.
+        return false;
+    }
+    let agent = ctx.get_agent();
+    let sc = ctx.get_source_code();
+    let scoping = sc.get_scoping(agent);
+    let nodes = sc.get_nodes(agent);
+    let symbol = f.function.id.as_ref().unwrap().symbol_id();
+    let block_scope = nodes
+        .get_node(scoping.symbol_declaration(symbol))
+        .scope_id();
+    let var_scope = scoping.symbol_scope_id(symbol);
+    if block_scope == var_scope
+        || !scoping.symbol_redeclarations(symbol).is_empty()
+        || scoping.scope_flags(var_scope).contains_direct_eval()
+    {
+        return false;
+    }
+    let is_shadowed = scoping
+        .scope_ancestors(block_scope)
+        .take_while(|scope| *scope != var_scope)
+        .any(|scope| scoping.scope_has_binding(scope, f.name));
+    if is_shadowed {
+        // The parser resolves uses in the block to a binding around it.
+        return false;
+    }
+    scoping.get_resolved_references(symbol).all(|reference| {
+        scoping
+            .scope_ancestors(nodes.get_node(reference.node_id()).scope_id())
+            .take_while(|scope| *scope != var_scope)
+            .any(|scope| scope == block_scope)
+    })
 }

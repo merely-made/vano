@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use core::str;
+use core::{ops::ControlFlow, str};
 
 use ahash::AHashSet;
 use oxc_ast::ast;
@@ -11,12 +11,13 @@ use wtf8::{CodePoint, Wtf8Buf};
 
 use crate::{
     ecmascript::{
-        Agent, BUILTIN_STRING_MEMORY, Contains, ContainsSymbol, ECMAScriptCodeEvaluationState,
-        Environment, ExceptionType, ExecutionContext, Function, JsResult,
-        LexicallyScopedDeclaration, ParseResult, Primitive, PrivateEnvironment, Realm,
-        STRING_DISCRIMINANT, SourceCode, SourceCodeType, String, Value, VarScopedDeclaration,
-        builders::BuiltinFunctionBuilder, get_this_environment, instantiate_function_object,
-        is_trimmable_whitespace, new_declarative_environment, script_lexically_scoped_declarations,
+        Agent, BUILTIN_STRING_MEMORY, BlockLevelFunction, Contains, ContainsSymbol,
+        ECMAScriptCodeEvaluationState, Environment, ExceptionType, ExecutionContext, Function,
+        JsResult, LexicallyScopedDeclaration, ParseResult, Primitive, PrivateEnvironment, Realm,
+        STRING_DISCRIMINANT, SourceCode, SourceCodeType, String, TryHasBindingContinue, Value,
+        VarScopedDeclaration, block_level_functions, builders::BuiltinFunctionBuilder,
+        get_this_environment, instantiate_function_object, is_trimmable_whitespace,
+        new_declarative_environment, script_lexically_scoped_declarations,
         script_var_declared_names, script_var_scoped_declarations, to_int32, to_int32_number,
         to_number, to_number_primitive, to_string,
     },
@@ -403,11 +404,18 @@ pub(crate) fn perform_eval<'gc>(
         // context stack.
         let body = unsafe { core::mem::transmute::<&[ast::Statement], &[ast::Statement]>(body) };
 
+        let mut block_level_functions = if cfg!(feature = "annex-b-language") && !strict_eval {
+            block_level_functions(body)
+        } else {
+            vec![]
+        };
+
         // 28. Let result be Completion(EvalDeclarationInstantiation(body, varEnv, lexEnv, privateEnv, strictEval)).
         // SAFETY: SourceCode is rooted for the duration of this call.
         let result = eval_declaration_instantiation(
             agent,
             body,
+            &mut block_level_functions,
             ecmascript_code.variable_environment,
             ecmascript_code.lexical_environment,
             ecmascript_code.private_environment,
@@ -421,8 +429,14 @@ pub(crate) fn perform_eval<'gc>(
         match result {
             Ok(_) => {
                 let source_code = agent.current_source_code(gc.nogc());
-                let exe = Executable::compile_eval_body(agent, body, source_code, gc.nogc())
-                    .scope(agent, gc.nogc());
+                let exe = Executable::compile_eval_body(
+                    agent,
+                    body,
+                    block_level_functions,
+                    source_code,
+                    gc.nogc(),
+                )
+                .scope(agent, gc.nogc());
                 // a. Set result to Completion(Evaluation of body).
                 // 30. If result is a normal completion and result.[[Value]] is empty, then
                 // a. Set result to NormalCompletion(undefined).
@@ -459,6 +473,14 @@ fn create_id(x: String) -> u64 {
     }
 }
 
+/// Returns true if section [B.3.4](https://tc39.es/ecma262/#sec-variablestatements-in-catch-blocks)
+/// is supported, and the environment is the Environment Record for a Catch
+/// clause.
+fn is_catch_clause_environment(agent: &Agent, env: Environment) -> bool {
+    cfg!(feature = "annex-b-language")
+        && matches!(env, Environment::Declarative(env) if env.is_catch_clause(agent))
+}
+
 /// ### [19.2.1.3 EvalDeclarationInstantiation ( body, varEnv, lexEnv, privateEnv, strict )](https://tc39.es/ecma262/#sec-evaldeclarationinstantiation)
 ///
 /// The abstract operation EvalDeclarationInstantiation takes arguments body
@@ -466,9 +488,11 @@ fn create_id(x: String) -> u64 {
 /// Declarative Environment Record), privateEnv (a PrivateEnvironment Record or
 /// null), and strict (a Boolean) and returns either a normal completion
 /// containing UNUSED or a throw completion.
+#[allow(clippy::too_many_arguments)]
 fn eval_declaration_instantiation<'a>(
     agent: &mut Agent,
     script: &[ast::Statement],
+    block_level_functions: &mut [BlockLevelFunction],
     var_env: Environment,
     lex_env: Environment,
     private_env: Option<PrivateEnvironment>,
@@ -519,7 +543,11 @@ fn eval_declaration_instantiation<'a>(
         // d. Repeat, while thisEnv and varEnv are not the same Environment Record,
         while this_env != var_env {
             // i. If thisEnv is not an Object Environment Record, then
-            if !matches!(this_env, Environment::Object(_)) {
+            // NOTE: B.3.4 allows eval code to declare variables that have the
+            // name of a CatchParameter around it.
+            if !matches!(this_env, Environment::Object(_))
+                && !is_catch_clause_environment(agent, this_env)
+            {
                 // 1. NOTE: The environment of with statements cannot contain
                 //    any lexical declaration so it doesn't need to be checked
                 //    for var/let hoisting conflicts.
@@ -535,8 +563,6 @@ fn eval_declaration_instantiation<'a>(
                         .unwrap()
                     {
                         // i. Throw a SyntaxError exception.
-                        // ii. NOTE: Annex B.3.4 defines alternate semantics
-                        //     for the above step.
                         return Err(agent.throw_exception(
                             ExceptionType::SyntaxError,
                             format!("Redeclaration of variable '{name}'"),
@@ -676,7 +702,131 @@ fn eval_declaration_instantiation<'a>(
 
     drop(declared_var_names_strings);
 
-    // 13. NOTE: Annex B.3.2.3 adds additional steps at this point.
+    // 13. If strict is false and the host is a web browser or otherwise
+    //     supports Block-Level Function Declarations Web Legacy Compatibility
+    //     Semantics, then
+    // NOTE: The caller only passes functions if this is the case.
+    if !block_level_functions.is_empty() {
+        // a. Let declaredFuncOrVariableNames be the list-concatenation of
+        //    declaredFuncNames and declaredVariableNames.
+        let mut declared_names = var_names.iter().copied().collect::<AHashSet<_>>();
+        // b. For each FunctionDeclaration funcDecl that is directly contained
+        //    in the StatementList of any Block, CaseClause, or DefaultClause x
+        //    such that body Contains x is true, do
+        for function in block_level_functions {
+            // ii. If replacing the FunctionDeclaration funcDecl with a
+            //     VariableStatement that has funcName as a BindingIdentifier
+            //     would not produce any Early Errors for body, then
+            if !function.can_be_var {
+                continue;
+            }
+            // i. Let funcName be the StringValue of the BindingIdentifier of
+            //    funcDecl.
+            let func_name =
+                String::from_str(agent, function.name.as_str(), gc.nogc()).scope(agent, gc.nogc());
+            // 1. Let bindingExists be false.
+            // 2. Set thisEnv to lexEnv.
+            // 3. Assert: The following loop will terminate.
+            // 4. Repeat, while thisEnv is not varEnv,
+            // NOTE: Looking at these environments cannot run script. Only an
+            // Object Environment Record or a Global Environment Record could.
+            // The former are skipped, and the latter can only be varEnv.
+            let var_env = scoped_var_env.get(agent).bind(gc.nogc());
+            let mut this_env = scoped_lex_env.get(agent).bind(gc.nogc());
+            let mut binding_exists = false;
+            while this_env != var_env {
+                // a. If thisEnv is not an Object Environment Record, then
+                // i. If ! thisEnv.HasBinding(funcName) is true, then
+                // i. If thisEnv is not the Environment Record for a Catch
+                //    clause, set bindingExists to true.
+                if !matches!(this_env, Environment::Object(_))
+                    && !is_catch_clause_environment(agent, this_env)
+                    && matches!(
+                        this_env.try_has_binding(agent, func_name.get(agent), None, gc.nogc()),
+                        ControlFlow::Continue(TryHasBindingContinue::Result(true))
+                    )
+                {
+                    binding_exists = true;
+                    break;
+                }
+                // b. Set thisEnv to thisEnv.[[OuterEnv]].
+                this_env = this_env.get_outer_env(agent).unwrap();
+            }
+            if binding_exists {
+                function.can_be_var = false;
+                continue;
+            }
+            // 5. If bindingExists is false and varEnv is a Global Environment
+            //    Record, then
+            if let Environment::Global(var_env) = var_env {
+                // a. If HasLexicalDeclaration(varEnv, funcName) is false, then
+                // i. Let funcDefinable be ? CanDeclareGlobalVar(varEnv, funcName).
+                // b. Else,
+                // i. Let funcDefinable be false.
+                function.can_be_var = !var_env.has_lexical_declaration(agent, func_name.get(agent))
+                    && var_env
+                        .unbind()
+                        .can_declare_global_var(agent, func_name.get(agent), gc.reborrow())
+                        .unbind()?
+                        .bind(gc.nogc());
+            }
+            // 6. Else,
+            // a. Let funcDefinable be true.
+            // 7. If bindingExists is false and funcDefinable is true, then
+            // a. If declaredFuncOrVariableNames does not contain funcName, then
+            // iii. Append funcName to declaredFuncOrVariableNames.
+            if !function.can_be_var || !declared_names.insert(function.name) {
+                continue;
+            }
+            // i. If varEnv is a Global Environment Record, then
+            if let Environment::Global(var_env) = scoped_var_env.get(agent).bind(gc.nogc()) {
+                // i. Perform ? CreateGlobalVarBinding(varEnv, funcName, true).
+                let func_name = func_name.get(agent).bind(gc.nogc());
+                let cache = PropertyLookupCache::new(agent, func_name.to_property_key());
+                var_env
+                    .unbind()
+                    .create_global_var_binding(
+                        agent,
+                        func_name.unbind(),
+                        cache.unbind(),
+                        true,
+                        gc.reborrow(),
+                    )
+                    .unbind()?
+                    .bind(gc.nogc());
+            } else {
+                // ii. Else,
+                // i. Set bindingExists to ! varEnv.HasBinding(funcName).
+                // ii. If bindingExists is false, then
+                if !scoped_var_env
+                    .get(agent)
+                    .has_binding(agent, func_name.get(agent), gc.reborrow())
+                    .unwrap()
+                {
+                    // i. Perform ! varEnv.CreateMutableBinding(funcName, true).
+                    scoped_var_env
+                        .get(agent)
+                        .create_mutable_binding(agent, func_name.get(agent), true, gc.reborrow())
+                        .unwrap();
+                    // ii. Perform ! varEnv.InitializeBinding(funcName, undefined).
+                    scoped_var_env
+                        .get(agent)
+                        .initialize_binding(
+                            agent,
+                            func_name.get(agent),
+                            None,
+                            Value::Undefined,
+                            gc.reborrow(),
+                        )
+                        .unwrap();
+                }
+            }
+            // b. When the FunctionDeclaration funcDecl is evaluated, perform
+            //    the steps of EvaluateBlockLevelFunction in place of the
+            //    FunctionDeclaration Evaluation algorithm.
+        }
+    }
+
     // 14. NOTE: No abnormal terminations occur after this algorithm step
     //     unless varEnv is a Global Environment Record and the global object
     //     is a Proxy exotic object.

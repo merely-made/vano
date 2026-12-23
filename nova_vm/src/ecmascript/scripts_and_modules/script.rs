@@ -6,12 +6,13 @@
 
 use crate::{
     ecmascript::{
-        AbstractModule, Agent, BUILTIN_STRING_MEMORY, ECMAScriptCode, Environment, ExceptionType,
-        ExecutionContext, GlobalEnvironment, JsResult, LexicallyScopedDeclaration, LoadedModules,
-        ModuleRequest, ParseResult, PropertyLookupCache, Realm, ScriptOrModule, SourceCode,
-        SourceCodeType, String, Value, VarScopedDeclaration, instantiate_function_object,
-        script_lexically_declared_names, script_lexically_scoped_declarations,
-        script_var_declared_names, script_var_scoped_declarations,
+        AbstractModule, Agent, BUILTIN_STRING_MEMORY, BlockLevelFunction, ECMAScriptCode,
+        Environment, ExceptionType, ExecutionContext, GlobalEnvironment, JsResult,
+        LexicallyScopedDeclaration, LoadedModules, ModuleRequest, ParseResult, PropertyLookupCache,
+        Realm, ScriptOrModule, SourceCode, SourceCodeType, String, Value, VarScopedDeclaration,
+        block_level_functions, instantiate_function_object, script_lexically_declared_names,
+        script_lexically_scoped_declarations, script_var_declared_names,
+        script_var_scoped_declarations,
     },
     engine::{Bindable, Executable, GcScope, NoGcScope, Scopable, Vm, bindable_handle},
     heap::{
@@ -338,13 +339,27 @@ pub fn script_evaluation<'a>(
     // 11. Let script be scriptRecord.[[ECMAScriptCode]].
     // NOTE: We cannot define the script here due to reference safety.
 
+    let mut block_level_functions = if cfg!(feature = "annex-b-language") && !is_strict_mode {
+        // SAFETY: script is currently on the execution stack and is thus
+        // indirectly rooted, and its statements do not move.
+        block_level_functions(unsafe { script.unbind().get(agent).ecmascript_code.as_ref() })
+    } else {
+        vec![]
+    };
+
     // 12. Let result be Completion(GlobalDeclarationInstantiation(script, globalEnv)).
     // SAFETY: script is currently on the execution stack and is thus
     // indirectly rooted.
     let result = unsafe {
-        global_declaration_instantiation(agent, script.unbind(), global_env.unbind(), gc.reborrow())
-            .unbind()
-            .bind(gc.nogc())
+        global_declaration_instantiation(
+            agent,
+            script.unbind(),
+            &mut block_level_functions,
+            global_env.unbind(),
+            gc.reborrow(),
+        )
+        .unbind()
+        .bind(gc.nogc())
     };
 
     let Some(ScriptOrModule::Script(script)) = agent.running_execution_context().script_or_module
@@ -357,7 +372,8 @@ pub fn script_evaluation<'a>(
     let result: JsResult<Value> = match result {
         Ok(_) => {
             let bytecode =
-                Executable::compile_script(agent, script, gc.nogc()).scope(agent, gc.nogc());
+                Executable::compile_script(agent, script, block_level_functions, gc.nogc())
+                    .scope(agent, gc.nogc());
             // a. Set result to Completion(Evaluation of script).
             // b. If result.[[Type]] is normal and result.[[Value]] is empty, then
             // i. Set result to NormalCompletion(undefined).
@@ -409,6 +425,7 @@ fn create_id(agent: &Agent, script: Script, gc: NoGcScope) -> u64 {
 unsafe fn global_declaration_instantiation<'a>(
     agent: &mut Agent,
     script: Script,
+    block_level_functions: &mut [BlockLevelFunction],
     env: GlobalEnvironment,
     mut gc: GcScope<'a, '_>,
 ) -> JsResult<'a, ()> {
@@ -571,7 +588,66 @@ unsafe fn global_declaration_instantiation<'a>(
     //     global object is an ordinary object. However, if the global object is
     //     a Proxy exotic object it may exhibit behaviours that cause abnormal
     //     terminations in some of the following steps.
-    // 12. NOTE: Annex B.3.2.2 adds additional steps at this point.
+    // 12. If the host is a web browser or otherwise supports Block-Level
+    //     Function Declarations Web Legacy Compatibility Semantics, then
+    // a. Let strict be ScriptIsStrict of script.
+    // b. If strict is false, then
+    // NOTE: The caller only passes functions if this is the case.
+    if !block_level_functions.is_empty() {
+        // i. Let declaredFuncOrVariableNames be the list-concatenation of
+        //    declaredFuncNames and declaredVariableNames.
+        let mut declared_names = var_names.iter().copied().collect::<AHashSet<_>>();
+        // ii. For each FunctionDeclaration funcDecl that is directly contained
+        //     in the StatementList of any Block, CaseClause, or DefaultClause
+        //     x such that script Contains x is true, do
+        for function in block_level_functions {
+            // 2. If replacing the FunctionDeclaration funcDecl with a
+            //    VariableStatement that has funcName as a BindingIdentifier
+            //    would not produce any Early Errors for script, then
+            if !function.can_be_var {
+                continue;
+            }
+            // 1. Let funcName be the StringValue of the BindingIdentifier of
+            //    funcDecl.
+            let func_name =
+                String::from_str(agent, function.name.as_str(), gc.nogc()).scope(agent, gc.nogc());
+            // a. If HasLexicalDeclaration(envRecord, funcName) is false, then
+            // i. Let funcDefinable be ? CanDeclareGlobalVar(envRecord, funcName).
+            function.can_be_var = !scoped_env
+                .get(agent)
+                .has_lexical_declaration(agent, func_name.get(agent))
+                && scoped_env
+                    .get(agent)
+                    .can_declare_global_var(agent, func_name.get(agent), gc.reborrow())
+                    .unbind()?
+                    .bind(gc.nogc());
+            // ii. If funcDefinable is true, then
+            // 1. NOTE: A var binding for funcName is only instantiated here if
+            //    it is neither a VarDeclaredName nor the name of another
+            //    FunctionDeclaration.
+            // 2. If declaredFuncOrVariableNames does not contain funcName, then
+            // b. Append funcName to declaredFuncOrVariableNames.
+            if function.can_be_var && declared_names.insert(function.name) {
+                // a. Perform ? CreateGlobalVarBinding(envRecord, funcName, false).
+                let func_name = func_name.get(agent).bind(gc.nogc());
+                let cache = PropertyLookupCache::new(agent, func_name.to_property_key());
+                scoped_env
+                    .get(agent)
+                    .create_global_var_binding(
+                        agent,
+                        func_name.unbind(),
+                        cache.unbind(),
+                        false,
+                        gc.reborrow(),
+                    )
+                    .unbind()?
+                    .bind(gc.nogc());
+            }
+            // 3. When the FunctionDeclaration funcDecl is evaluated, perform
+            //    the steps of EvaluateBlockLevelFunction in place of the
+            //    FunctionDeclaration Evaluation algorithm.
+        }
+    }
 
     // 14. Let privateEnv be null.
     let private_env = None;

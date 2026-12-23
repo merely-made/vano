@@ -49,6 +49,11 @@ fn block_function_declaration_tests() {
 }
 
 #[test]
+fn block_function_variable_tests() {
+    run_test_file("blockFunctionVariable.test.js");
+}
+
+#[test]
 fn class_private_accessor_tests() {
     run_test_file("classPrivateAccessor.test.js");
 }

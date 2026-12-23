@@ -21,8 +21,9 @@ use crate::{
         initialize_ecmascript_function_class_field_initializers, is_callable, is_constructor,
         is_less_than, is_loosely_equal, is_private_reference, is_property_reference,
         is_strictly_equal, is_super_reference, is_unresolvable_reference, iterator_complete,
-        iterator_value, make_constructor, make_method, new_class_static_element_environment,
-        new_declarative_environment, new_private_environment, ordinary_function_create,
+        iterator_value, make_constructor, make_method, new_catch_clause_environment,
+        new_class_static_element_environment, new_declarative_environment,
+        new_private_environment, ordinary_function_create,
         ordinary_object_create_with_intrinsics, perform_eval, private_element_find, put_value,
         resolve_binding, resolve_private_identifier, resolve_this_binding, set, set_function_name,
         throw_callee_not_callable, throw_no_proxy_private_names,
@@ -2293,9 +2294,46 @@ pub(super) fn execute_initialize_variable_environment<'gc>(
     agent.set_current_lexical_environment(lex_env.into());
 }
 
+/// ### [B.3.2.1 Changes to FunctionDeclarationInstantiation](https://tc39.es/ecma262/#step-functiondeclarationinstantiation-alt-funcdecl-eval)
+///
+/// The steps that evaluate the FunctionDeclaration in a block, if the function
+/// also has a var binding. Scripts and eval code use the same steps.
+pub(super) fn execute_evaluate_block_level_function<'gc>(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    executable: Scoped<Executable>,
+    instr: Instr,
+    gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
+    let name = executable.fetch_identifier(agent, instr.get_first_index(), gc.nogc());
+    // 1. Let funcEnv be the running execution context's VariableEnvironment.
+    let func_env = agent.current_variable_environment(gc.nogc());
+    // 2. Let blockEnv be the running execution context's LexicalEnvironment.
+    let block_env = agent.current_lexical_environment(gc.nogc());
+    // 3. Let funcObj be ! blockEnv.GetBindingValue(funcName, false).
+    let func_obj = unwrap_try(block_env.try_get_binding_value(agent, name, None, false, gc.nogc()));
+    // 4. Perform ? funcEnv.SetMutableBinding(funcName, funcObj, false).
+    // 5. Return UNUSED.
+    let name = name.unbind();
+    let func_env = func_env.unbind();
+    let func_obj = func_obj.unbind();
+    with_vm_gc(
+        agent,
+        vm,
+        |agent, gc| func_env.set_mutable_binding(agent, name, None, func_obj, false, gc),
+        gc,
+    )
+}
+
 pub(super) fn execute_enter_declarative_environment(agent: &mut Agent, gc: NoGcScope) {
     let outer_env = agent.current_lexical_environment(gc);
     let new_env = new_declarative_environment(agent, Some(outer_env), gc);
+    agent.set_current_lexical_environment(new_env.into());
+}
+
+pub(super) fn execute_enter_catch_clause_environment(agent: &mut Agent, gc: NoGcScope) {
+    let outer_env = agent.current_lexical_environment(gc);
+    let new_env = new_catch_clause_environment(agent, outer_env, gc);
     agent.set_current_lexical_environment(new_env.into());
 }
 

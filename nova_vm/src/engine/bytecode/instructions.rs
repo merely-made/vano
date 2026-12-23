@@ -330,6 +330,11 @@ pub(crate) enum Instruction {
     /// Performs steps 3 and 4 from the [UnaryExpression - Runtime Semantics](https://tc39.es/ecma262/#sec-unary-minus-operator-runtime-semantics-evaluation).
     UnaryMinus,
 
+    /// Evaluate a FunctionDeclaration in a block that also has a var binding:
+    /// perform SetMutableBinding in the running execution context's
+    /// VariableEnvironment with the given identifier, and the value that the
+    /// LexicalEnvironment has for it.
+    EvaluateBlockLevelFunction,
     /// Create a new VariableEnvironment and initialize it with variable names
     /// and values from the stack, where each name comes before the value.
     /// The first immediate argument is the number of variables to initialize.
@@ -347,6 +352,9 @@ pub(crate) enum Instruction {
     /// spec requires that creation of bindings in the environment is done
     /// first. This is immaterial because creating the bindings cannot fail.
     EnterDeclarativeEnvironment,
+    /// Like EnterDeclarativeEnvironment, but the new environment is the
+    /// Environment Record for a Catch clause.
+    EnterCatchClauseEnvironment,
     /// Enter a new FunctionEnvironment with the top of the stack as the this
     /// binding and `[[FunctionObject]]`. This is used for class static
     /// initializers.
@@ -584,6 +592,7 @@ impl Instruction {
             | Self::CreateMutableBinding
             | Self::DirectEvalCall
             | Self::EnterPrivateEnvironment
+            | Self::EvaluateBlockLevelFunction
             | Self::EvaluateCall
             | Self::EvaluateNew
             | Self::EvaluatePropertyAccessWithIdentifierKey
@@ -655,6 +664,7 @@ impl Instruction {
                 | Self::ClassDefinePrivateProperty
                 | Self::CreateImmutableBinding
                 | Self::CreateMutableBinding
+                | Self::EvaluateBlockLevelFunction
                 | Self::EvaluatePropertyAccessWithIdentifierKey
                 | Self::MakePrivateReference
                 | Self::MakeSuperPropertyReferenceWithIdentifierKey
@@ -1198,6 +1208,7 @@ impl TryFrom<u8> for Instruction {
         const COPYDATAPROPERTIESINTOOBJECT: u8 = Instruction::CopyDataPropertiesIntoObject.as_u8();
         const DELETE: u8 = Instruction::Delete.as_u8();
         const DIRECTEVALCALL: u8 = Instruction::DirectEvalCall.as_u8();
+        const EVALUATEBLOCKLEVELFUNCTION: u8 = Instruction::EvaluateBlockLevelFunction.as_u8();
         const EVALUATECALL: u8 = Instruction::EvaluateCall.as_u8();
         const EVALUATENEW: u8 = Instruction::EvaluateNew.as_u8();
         const EVALUATESUPER: u8 = Instruction::EvaluateSuper.as_u8();
@@ -1294,6 +1305,7 @@ impl TryFrom<u8> for Instruction {
         const INITIALIZEVARIABLEENVIRONMENT: u8 =
             Instruction::InitializeVariableEnvironment.as_u8();
         const ENTERDECLARATIVEENVIRONMENT: u8 = Instruction::EnterDeclarativeEnvironment.as_u8();
+        const ENTERCATCHCLAUSEENVIRONMENT: u8 = Instruction::EnterCatchClauseEnvironment.as_u8();
         const ENTERCLASSSTATICELEMENTENVIRONMENT: u8 =
             Instruction::EnterClassStaticElementEnvironment.as_u8();
         const ENTERPRIVATEENVIRONMENT: u8 = Instruction::EnterPrivateEnvironment.as_u8();
@@ -1361,6 +1373,7 @@ impl TryFrom<u8> for Instruction {
             COPYDATAPROPERTIESINTOOBJECT => Ok(Instruction::CopyDataPropertiesIntoObject),
             DELETE => Ok(Instruction::Delete),
             DIRECTEVALCALL => Ok(Instruction::DirectEvalCall),
+            EVALUATEBLOCKLEVELFUNCTION => Ok(Instruction::EvaluateBlockLevelFunction),
             EVALUATECALL => Ok(Instruction::EvaluateCall),
             EVALUATENEW => Ok(Instruction::EvaluateNew),
             EVALUATESUPER => Ok(Instruction::EvaluateSuper),
@@ -1459,6 +1472,7 @@ impl TryFrom<u8> for Instruction {
             INITIALIZEREFERENCEDBINDING => Ok(Instruction::InitializeReferencedBinding),
             INITIALIZEVARIABLEENVIRONMENT => Ok(Instruction::InitializeVariableEnvironment),
             ENTERDECLARATIVEENVIRONMENT => Ok(Instruction::EnterDeclarativeEnvironment),
+            ENTERCATCHCLAUSEENVIRONMENT => Ok(Instruction::EnterCatchClauseEnvironment),
             ENTERCLASSSTATICELEMENTENVIRONMENT => {
                 Ok(Instruction::EnterClassStaticElementEnvironment)
             }

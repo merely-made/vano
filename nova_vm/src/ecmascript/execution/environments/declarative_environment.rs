@@ -28,6 +28,9 @@ pub(crate) struct DeclarativeEnvironmentRecord {
 
     /// The environment's bindings.
     bindings: AHashMap<String<'static>, Binding>,
+
+    /// True if this is the Environment Record for a Catch clause.
+    is_catch_clause: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +55,7 @@ impl DeclarativeEnvironmentRecord {
         DeclarativeEnvironmentRecord {
             outer_env: outer_env.unbind(),
             bindings: AHashMap::default(),
+            is_catch_clause: false,
         }
     }
 
@@ -168,6 +172,7 @@ impl HeapMarkAndSweep for DeclarativeEnvironmentRecord {
         let Self {
             outer_env,
             bindings,
+            is_catch_clause: _,
         } = self;
         outer_env.mark_values(queues);
         bindings.mark_values(queues);
@@ -177,6 +182,7 @@ impl HeapMarkAndSweep for DeclarativeEnvironmentRecord {
         let Self {
             outer_env,
             bindings,
+            is_catch_clause: _,
         } = self;
         outer_env.sweep_values(compactions);
         bindings.sweep_values(compactions);
@@ -208,6 +214,11 @@ impl HeapMarkAndSweep for Binding {
 impl<'e> DeclarativeEnvironment<'e> {
     pub(crate) fn get_outer_env(self, agent: &Agent) -> Option<Environment<'e>> {
         self.get(agent).outer_env
+    }
+
+    /// Returns true if this is the Environment Record for a Catch clause.
+    pub(crate) fn is_catch_clause(self, agent: &Agent) -> bool {
+        self.get(agent).is_catch_clause
     }
 
     /// ### [9.1.1.1.1 HasBinding ( N )](https://tc39.es/ecma262/#sec-declarative-environment-records-hasbinding-n)
@@ -448,4 +459,17 @@ pub(crate) fn new_declarative_environment<'a>(
         .heap
         .environments
         .push_declarative_environment(DeclarativeEnvironmentRecord::new(outer_env), gc)
+}
+
+/// Creates the Environment Record for a Catch clause. It differs from any other
+/// Declarative Environment Record in that eval code can declare variables that
+/// have the name of the clause's parameter, see [B.3.4](https://tc39.es/ecma262/#sec-variablestatements-in-catch-blocks).
+pub(crate) fn new_catch_clause_environment<'a>(
+    agent: &mut Agent,
+    outer_env: Environment,
+    gc: NoGcScope<'a, '_>,
+) -> DeclarativeEnvironment<'a> {
+    let env = new_declarative_environment(agent, Some(outer_env), gc);
+    env.get_mut(agent).is_catch_clause = true;
+    env
 }

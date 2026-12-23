@@ -589,6 +589,9 @@ fn variable_escapes_scope(
     ctx: &CompileContext,
     identifier: &oxc_ast::ast::BindingIdentifier,
 ) -> bool {
+    if ctx.is_block_level_function_name(&identifier.name) {
+        return true;
+    }
     let agent = ctx.get_agent();
     let sc = ctx.get_source_code();
     let scoping = sc.get_scoping(agent);
@@ -2929,7 +2932,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::IfStat
         let jump_to_else = ctx.add_instruction_with_jump_slot(Instruction::JumpIfNot);
         let st = ctx.enter_if_statement();
         // a. Let stmtCompletion be Completion(Evaluation of the first Statement).
-        let consequent_stmt_completion = self.consequent.compile(ctx);
+        let consequent_stmt_completion = compile_if_branch(&self.consequent, ctx);
         st.exit(ctx, false);
         // 4. Else,
         let jump_over_else = if consequent_stmt_completion.is_continue() {
@@ -2941,7 +2944,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::IfStat
             ctx.set_jump_target_here(jump_to_else);
             // a. Let stmtCompletion be Completion(Evaluation of the second Statement).
             let st = ctx.enter_if_statement();
-            let _stmt_completion = alternate.compile(ctx);
+            let _stmt_completion = compile_if_branch(alternate, ctx);
             st.exit(ctx, false);
         } else {
             ctx.set_jump_target_here(jump_to_else);
@@ -2954,6 +2957,23 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::IfStat
             ctx.set_jump_target_here(jump_over_else);
         }
         ControlFlow::Continue(StatementContinue::Value)
+    }
+}
+
+/// ### [B.3.3 FunctionDeclarations in IfStatement Statement Clauses](https://tc39.es/ecma262/#sec-functiondeclarations-in-ifstatement-statement-clauses)
+///
+/// A FunctionDeclaration that is a branch of an IfStatement is processed as if
+/// it was the sole StatementListItem of a BlockStatement in that position.
+fn compile_if_branch<'s, 'gc>(
+    branch: &'s ast::Statement<'s>,
+    ctx: &mut CompileContext<'_, 's, 'gc, '_>,
+) -> StatementResult<'gc> {
+    if cfg!(feature = "annex-b-language")
+        && matches!(branch, ast::Statement::FunctionDeclaration(_))
+    {
+        block_declaration_instantiation::instantiation(ctx, branch, |ctx| branch.compile(ctx))
+    } else {
+        branch.compile(ctx)
     }
 }
 
@@ -4262,7 +4282,7 @@ fn catch_clause_evaluation<'s, 'gc>(
         // 4. Set the running execution context's LexicalEnvironment to catchEnv.
         // Note: We skip the declarative environment if there is no catch
         // param as it's not observable.
-        let catch_env = ctx.enter_lexical_scope();
+        let catch_env = ctx.enter_catch_clause_scope();
 
         // 3. For each element argName of the BoundNames of CatchParameter, do
         // a. Perform ! catchEnv.CreateMutableBinding(argName, false).
@@ -4486,9 +4506,17 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Statem
                     ControlFlow::Continue(StatementContinue::Empty)
                 }
             }
-            Self::FunctionDeclaration(_) => {
+            Self::FunctionDeclaration(f) => {
                 // Note: Function declaration statements are always hoisted.
-                // There is no work left to do here.
+                // There is no work left to do here, unless the function is in
+                // a block and section B.3.2 gives it a var binding too.
+                if ctx.sets_var_binding(f) {
+                    let name = ctx.create_string(&f.id.as_ref().unwrap().name);
+                    ctx.add_instruction_with_identifier(
+                        Instruction::EvaluateBlockLevelFunction,
+                        name.to_property_key(),
+                    );
+                }
                 ControlFlow::Continue(StatementContinue::Empty)
             }
             Self::BlockStatement(x) => x.compile(ctx),

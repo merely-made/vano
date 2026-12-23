@@ -4,8 +4,8 @@
 
 use crate::{
     ecmascript::{
-        Agent, CompileFunctionBodyData, ObjectShape, PropertyKey, PropertyLookupCache, Script,
-        SourceCode, SourceTextModule, String, Value,
+        Agent, BlockLevelFunction, CompileFunctionBodyData, ObjectShape, PropertyKey,
+        PropertyLookupCache, Script, SourceCode, SourceTextModule, String, Value,
     },
     engine::{
         Bindable, NoGcScope, Scoped, bindable_handle,
@@ -130,6 +130,7 @@ impl<'gc> Executable<'gc> {
     pub(crate) fn compile_script(
         agent: &mut Agent,
         script: Script,
+        block_level_functions: Vec<BlockLevelFunction<'gc>>,
         gc: NoGcScope<'gc, '_>,
     ) -> Self {
         if agent.options.print_internals {
@@ -141,6 +142,7 @@ impl<'gc> Executable<'gc> {
         let body = script.get_statements(agent, gc);
         let mut ctx = CompileContext::new(agent, source_code, gc);
 
+        ctx.set_block_level_functions(block_level_functions);
         ctx.compile_statements(body);
         ctx.do_implicit_return();
         ctx.finish()
@@ -190,9 +192,10 @@ impl<'gc> Executable<'gc> {
         ctx.finish()
     }
 
-    pub(crate) fn compile_eval_body(
+    pub(crate) fn compile_eval_body<'a>(
         agent: &mut Agent,
-        body: &[ast::Statement],
+        body: &'a [ast::Statement<'a>],
+        block_level_functions: Vec<BlockLevelFunction<'a>>,
         source_code: SourceCode<'gc>,
         gc: NoGcScope<'gc, '_>,
     ) -> Self {
@@ -203,6 +206,7 @@ impl<'gc> Executable<'gc> {
         }
         let mut ctx = CompileContext::new(agent, source_code, gc);
 
+        ctx.set_block_level_functions(block_level_functions);
         ctx.compile_statements(body);
         ctx.do_implicit_return();
         ctx.finish()

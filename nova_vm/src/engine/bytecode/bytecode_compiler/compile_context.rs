@@ -2,18 +2,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use ahash::AHashSet;
 #[cfg(feature = "regexp")]
 use oxc_ast::ast::RegExpFlags;
 use oxc_ast::ast::{self, LabelIdentifier, Statement};
 use oxc_semantic::ScopeId;
+use oxc_span::Ident;
 use wtf8::Wtf8Buf;
 
 #[cfg(feature = "regexp")]
 use crate::ecmascript::RegExp;
 use crate::{
     ecmascript::{
-        Agent, BigInt, CompileFunctionBodyData, Number, ObjectShape, PropertyKey,
-        PropertyLookupCache, SourceCode, String, Value,
+        Agent, BigInt, BlockLevelFunction, CompileFunctionBodyData, Number, ObjectShape,
+        PropertyKey, PropertyLookupCache, SourceCode, String, Value,
     },
     engine::{
         Executable, FunctionExpression, Instruction, NoGcScope,
@@ -97,6 +99,21 @@ pub(crate) struct CompileContext<'agent, 'script, 'gc, 'scope> {
     ///
     /// This affects generator yield and return behaviour.
     generator_kind: Option<GeneratorKind>,
+    /// Functions that blocks of the currently compiled code declare.
+    block_level_functions: BlockLevelFunctions<'script>,
+}
+
+/// Functions that need the semantics of section [B.3.2](https://tc39.es/ecma262/#sec-block-level-function-declarations-web-legacy-compatibility-semantics):
+/// next to the binding of their block, they can have a var binding.
+#[derive(Default)]
+struct BlockLevelFunctions<'script> {
+    /// Names of the functions. Variables with these names always live in an
+    /// environment and are found by name, because the parser resolves the
+    /// references to them without telling the two bindings of a function, or
+    /// what is declared in between, apart.
+    names: AHashSet<Ident<'script>>,
+    /// Scopes of the functions that do have a var binding.
+    with_var_binding: AHashSet<ScopeId>,
 }
 
 impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> {
@@ -115,7 +132,41 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
             control_flow_stack: Vec::new(),
             stack_variables: Vec::new(),
             generator_kind: None,
+            block_level_functions: BlockLevelFunctions::default(),
         }
+    }
+
+    /// Set the functions that blocks of the compiled code declare.
+    ///
+    /// This must happen before any of the code's variables are created.
+    pub(crate) fn set_block_level_functions(
+        &mut self,
+        functions: impl IntoIterator<Item = BlockLevelFunction<'script>>,
+    ) {
+        for f in functions {
+            self.block_level_functions.names.insert(f.name);
+            if f.can_be_var {
+                self.block_level_functions
+                    .with_var_binding
+                    .insert(f.function.scope_id());
+            }
+        }
+    }
+
+    /// Returns true if a block of the currently compiled code declares a
+    /// function with this name.
+    pub(super) fn is_block_level_function_name(&self, name: &Ident<'script>) -> bool {
+        !self.block_level_functions.names.is_empty()
+            && self.block_level_functions.names.contains(name)
+    }
+
+    /// Returns true if evaluating the FunctionDeclaration sets a var binding.
+    pub(super) fn sets_var_binding(&self, function: &ast::Function<'script>) -> bool {
+        !self.block_level_functions.with_var_binding.is_empty()
+            && self
+                .block_level_functions
+                .with_var_binding
+                .contains(&function.scope_id())
     }
 
     /// Set the compile context to be a type of generator.
@@ -238,6 +289,14 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
     /// Enter a lexical scope.
     pub(super) fn enter_lexical_scope(&mut self) -> LexicalScope {
         self.add_instruction(Instruction::EnterDeclarativeEnvironment);
+        self.control_flow_stack
+            .push(ControlFlowStackEntry::LexicalScope);
+        LexicalScope
+    }
+
+    /// Enter the lexical scope of a catch clause's parameter.
+    pub(super) fn enter_catch_clause_scope(&mut self) -> LexicalScope {
+        self.add_instruction(Instruction::EnterCatchClauseEnvironment);
         self.control_flow_stack
             .push(ControlFlowStackEntry::LexicalScope);
         LexicalScope

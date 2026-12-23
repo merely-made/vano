@@ -742,8 +742,14 @@ impl Vm {
             Instruction::InitializeVariableEnvironment => {
                 execute_initialize_variable_environment(agent, vm, instr, gc.into_nogc())
             }
+            Instruction::EvaluateBlockLevelFunction => {
+                execute_evaluate_block_level_function(agent, vm, executable, instr, gc)?;
+            }
             Instruction::EnterDeclarativeEnvironment => {
                 execute_enter_declarative_environment(agent, gc.into_nogc())
+            }
+            Instruction::EnterCatchClauseEnvironment => {
+                execute_enter_catch_clause_environment(agent, gc.into_nogc())
             }
             Instruction::EnterClassStaticElementEnvironment => {
                 execute_enter_class_static_element_environment(agent, vm, gc.into_nogc())
