@@ -67,14 +67,18 @@
 //! extension any longer, ECMAScript 2017 dropped the requirement for a throwing
 //! "caller" accessor.
 
+mod mapped;
+
+pub(crate) use mapped::*;
+
 use std::collections::TryReserveError;
 
 use ahash::AHashMap;
 
 use crate::{
     ecmascript::{
-        Agent, BUILTIN_STRING_MEMORY, InternalMethods, InternalSlots, Number, Object, ObjectRecord,
-        OrdinaryObject, Value,
+        Agent, BUILTIN_STRING_MEMORY, Function, InternalMethods, InternalSlots, Number, Object,
+        ObjectRecord, OrdinaryObject, Value,
     },
     engine::{Bindable, HeapRootData, NoGcScope, bindable_handle},
     heap::{
@@ -106,6 +110,21 @@ pub(crate) fn create_unmapped_arguments_object<'a, 'b>(
     arguments_list: &ScopedArgumentsList<'b>,
     gc: NoGcScope<'a, 'b>,
 ) -> Result<UnmappedArguments<'a>, TryReserveError> {
+    create_arguments_properties(agent, arguments_list, None, gc).map(UnmappedArguments)
+}
+
+/// Creates the ordinary object that has the properties of an arguments object.
+///
+/// These are the steps that CreateUnmappedArgumentsObject and
+/// CreateMappedArgumentsObject have in common. The value of the "callee"
+/// property is the function if one is given. Otherwise accessing the property
+/// throws.
+fn create_arguments_properties<'a, 'b>(
+    agent: &mut Agent,
+    arguments_list: &ScopedArgumentsList<'b>,
+    callee: Option<Function>,
+    gc: NoGcScope<'a, 'b>,
+) -> Result<OrdinaryObject<'a>, TryReserveError> {
     // 1. Let len be the number of elements in argumentsList.
     let len = arguments_list.len(agent);
     // SAFETY: GC is not allowed in this scope, and no other scoped values are
@@ -150,7 +169,7 @@ pub(crate) fn create_unmapped_arguments_object<'a, 'b>(
     // "length"
     values[0] = Some(len_value.unbind().into());
     // "callee"
-    values[1] = None;
+    values[1] = callee.map(|callee| callee.unbind().into());
     // Iterator
     values[2] = Some(array_prototype_values.unbind().into());
     // "length"
@@ -158,9 +177,13 @@ pub(crate) fn create_unmapped_arguments_object<'a, 'b>(
     // "callee"
     descriptors.insert(
         1,
-        ElementDescriptor::ReadWriteUnenumerableUnconfigurableAccessor {
-            get: throw_type_error.unbind().into(),
-            set: throw_type_error.unbind().into(),
+        if callee.is_some() {
+            ElementDescriptor::WritableUnenumerableConfigurableData
+        } else {
+            ElementDescriptor::ReadWriteUnenumerableUnconfigurableAccessor {
+                get: throw_type_error.unbind().into(),
+                set: throw_type_error.unbind().into(),
+            }
         },
     );
     // Iterator
@@ -191,8 +214,14 @@ pub(crate) fn create_unmapped_arguments_object<'a, 'b>(
     // [[Enumerable]]: false,
     // [[Configurable]]: false
     // }).
+    // NOTE: CreateMappedArgumentsObject defines "callee" as PropertyDescriptor {
+    // [[Value]]: func,
+    // [[Writable]]: true,
+    // [[Enumerable]]: false,
+    // [[Configurable]]: true
+    // }.
     // 9. Return obj.
-    Ok(UnmappedArguments(obj))
+    Ok(obj)
 }
 
 impl<'a> InternalSlots<'a> for UnmappedArguments<'a> {

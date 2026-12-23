@@ -12,7 +12,6 @@ use crate::ecmascript::Date;
 use crate::ecmascript::PLAIN_TIME_DISCRIMINANT;
 #[cfg(feature = "temporal")]
 use crate::ecmascript::TemporalPlainTime;
-use crate::ecmascript::UnmappedArguments;
 #[cfg(feature = "array-buffer")]
 use crate::ecmascript::{
     ARRAY_BUFFER_DISCRIMINANT, ArrayBuffer, BIGINT_64_ARRAY_DISCRIMINANT,
@@ -29,6 +28,7 @@ use crate::ecmascript::{
 };
 #[cfg(feature = "proposal-float16array")]
 use crate::ecmascript::{FLOAT_16_ARRAY_DISCRIMINANT, Float16Array};
+use crate::ecmascript::{MAPPED_ARGUMENTS_DISCRIMINANT, MappedArguments, UnmappedArguments};
 #[cfg(feature = "regexp")]
 use crate::ecmascript::{
     REGEXP_DISCRIMINANT, REGEXP_STRING_ITERATOR_DISCRIMINANT, RegExp, RegExpStringIterator,
@@ -100,6 +100,7 @@ pub(crate) enum WeakKey<'a> {
     BuiltinProxyRevokerFunction = BUILTIN_PROXY_REVOKER_FUNCTION,
     PrimitiveObject(PrimitiveObject<'a>) = PRIMITIVE_OBJECT_DISCRIMINANT,
     Arguments(UnmappedArguments<'a>) = ARGUMENTS_DISCRIMINANT,
+    MappedArguments(MappedArguments<'a>) = MAPPED_ARGUMENTS_DISCRIMINANT,
     Array(Array<'a>) = ARRAY_DISCRIMINANT,
     #[cfg(feature = "date")]
     Date(Date<'a>) = DATE_DISCRIMINANT,
@@ -219,6 +220,7 @@ impl<'a> From<WeakKey<'a>> for Value<'a> {
             WeakKey::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
             WeakKey::PrimitiveObject(d) => Self::PrimitiveObject(d),
             WeakKey::Arguments(d) => Self::Arguments(d),
+            WeakKey::MappedArguments(d) => Self::MappedArguments(d),
             WeakKey::Array(d) => Self::Array(d),
             #[cfg(feature = "date")]
             WeakKey::Date(d) => Self::Date(d),
@@ -331,6 +333,7 @@ impl<'a> From<Object<'a>> for WeakKey<'a> {
             Object::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
             Object::PrimitiveObject(d) => Self::PrimitiveObject(d),
             Object::Arguments(d) => Self::Arguments(d),
+            Object::MappedArguments(d) => Self::MappedArguments(d),
             Object::Array(d) => Self::Array(d),
             #[cfg(feature = "date")]
             Object::Date(d) => Self::Date(d),
@@ -447,6 +450,7 @@ impl<'a> TryFrom<WeakKey<'a>> for Object<'a> {
             WeakKey::BuiltinProxyRevokerFunction => Ok(Self::BuiltinProxyRevokerFunction),
             WeakKey::PrimitiveObject(d) => Ok(Self::PrimitiveObject(d)),
             WeakKey::Arguments(d) => Ok(Self::Arguments(d)),
+            WeakKey::MappedArguments(d) => Ok(Self::MappedArguments(d)),
             WeakKey::Array(d) => Ok(Self::Array(d)),
             #[cfg(feature = "date")]
             WeakKey::Date(d) => Ok(Self::Date(d)),
@@ -610,6 +614,7 @@ impl HeapMarkAndSweep for WeakKey<'static> {
             Self::BuiltinProxyRevokerFunction => {}
             Self::PrimitiveObject(d) => d.mark_values(queues),
             Self::Arguments(d) => d.mark_values(queues),
+            Self::MappedArguments(d) => d.mark_values(queues),
             Self::Array(d) => d.mark_values(queues),
             #[cfg(feature = "date")]
             Self::Date(d) => d.mark_values(queues),
@@ -720,6 +725,7 @@ impl HeapMarkAndSweep for WeakKey<'static> {
             Self::BuiltinProxyRevokerFunction => {}
             Self::PrimitiveObject(d) => d.sweep_values(compactions),
             Self::Arguments(d) => d.sweep_values(compactions),
+            Self::MappedArguments(d) => d.sweep_values(compactions),
             Self::Array(d) => d.sweep_values(compactions),
             #[cfg(feature = "date")]
             Self::Date(d) => d.sweep_values(compactions),
@@ -846,6 +852,9 @@ impl HeapSweepWeakReference for WeakKey<'static> {
                 .sweep_weak_reference(compactions)
                 .map(Self::PrimitiveObject),
             Self::Arguments(data) => data.sweep_weak_reference(compactions).map(Self::Arguments),
+            Self::MappedArguments(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::MappedArguments),
             Self::Array(data) => data.sweep_weak_reference(compactions).map(Self::Array),
             #[cfg(feature = "date")]
             Self::Date(data) => data.sweep_weak_reference(compactions).map(Self::Date),

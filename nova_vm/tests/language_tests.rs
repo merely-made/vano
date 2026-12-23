@@ -54,6 +54,11 @@ fn block_function_variable_tests() {
 }
 
 #[test]
+fn mapped_arguments_tests() {
+    run_test_file("mappedArguments.test.js");
+}
+
+#[test]
 fn class_private_accessor_tests() {
     run_test_file("classPrivateAccessor.test.js");
 }

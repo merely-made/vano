@@ -33,11 +33,11 @@ use crate::{
         BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
         BuiltinPromiseResolvingFunction, ECMAScriptFunction, EmbedderObject, Error,
         FinalizationRegistry, Function, Generator, HeapBigInt, HeapNumber, HeapString, JsResult,
-        Map, MapIterator, Module, Number, Numeric, Object, OrdinaryObject, Primitive,
-        PrimitiveObject, Promise, Proxy, SmallBigInt, SmallF64, SmallInteger, SmallString, String,
-        StringIterator, Symbol, TryResult, UnmappedArguments, to_big_int, to_big_int64,
-        to_big_uint64, to_int8, to_int16, to_int32, to_number, to_numeric, to_string, to_uint8,
-        to_uint8_clamp, to_uint16, to_uint32, try_result_into_js, try_to_string,
+        Map, MapIterator, MappedArguments, Module, Number, Numeric, Object, OrdinaryObject,
+        Primitive, PrimitiveObject, Promise, Proxy, SmallBigInt, SmallF64, SmallInteger,
+        SmallString, String, StringIterator, Symbol, TryResult, UnmappedArguments, to_big_int,
+        to_big_int64, to_big_uint64, to_int8, to_int16, to_int32, to_number, to_numeric, to_string,
+        to_uint8, to_uint8_clamp, to_uint16, to_uint32, try_result_into_js, try_to_string,
     },
     engine::{
         Bindable, GcScope, HeapRootData, HeapRootRef, NoGcScope, Rootable, Scoped, bindable_handle,
@@ -185,7 +185,11 @@ pub enum Value<'a> {
     /// An unmapped arguments object is an ordinary object with an additional
     /// internal slot \[\[ParameterMap]] whose value is always **undefined**.
     Arguments(UnmappedArguments<'a>),
-    // TODO: MappedArguments(MappedArgumentsObject),
+    /// ### [10.4.4 Arguments Exotic Objects](https://tc39.es/ecma262/#sec-arguments-exotic-objects)
+    ///
+    /// A mapped arguments object is an exotic object whose array index
+    /// properties share their values with the parameters of the function.
+    MappedArguments(MappedArguments<'a>),
     /// ### [10.4.2 Array Exotic Objects](https://tc39.es/ecma262/#sec-array-exotic-objects)
     Array(Array<'a>),
     #[cfg(feature = "date")]
@@ -459,6 +463,8 @@ pub(crate) const PRIMITIVE_OBJECT_DISCRIMINANT: u8 =
     value_discriminant(Value::PrimitiveObject(PrimitiveObject::_DEF));
 pub(crate) const ARGUMENTS_DISCRIMINANT: u8 =
     value_discriminant(Value::Arguments(UnmappedArguments::_DEF));
+pub(crate) const MAPPED_ARGUMENTS_DISCRIMINANT: u8 =
+    value_discriminant(Value::MappedArguments(MappedArguments::_DEF));
 pub(crate) const FINALIZATION_REGISTRY_DISCRIMINANT: u8 =
     value_discriminant(Value::FinalizationRegistry(FinalizationRegistry::_DEF));
 pub(crate) const MAP_DISCRIMINANT: u8 = value_discriminant(Value::Map(Map::_DEF));
@@ -1116,6 +1122,7 @@ impl Rootable for Value<'_> {
             Self::BuiltinProxyRevokerFunction => Err(HeapRootData::BuiltinProxyRevokerFunction),
             Self::PrimitiveObject(primitive_object) => Err(HeapRootData::from(primitive_object)),
             Self::Arguments(ordinary_object) => Err(HeapRootData::from(ordinary_object)),
+            Self::MappedArguments(arguments) => Err(HeapRootData::from(arguments)),
             Self::Array(array) => Err(HeapRootData::from(array)),
             #[cfg(feature = "date")]
             Self::Date(date) => Err(HeapRootData::from(date)),
@@ -1249,6 +1256,7 @@ impl Rootable for Value<'_> {
             HeapRootData::BuiltinProxyRevokerFunction => Some(Self::BuiltinProxyRevokerFunction),
             HeapRootData::PrimitiveObject(o) => Some(Self::from(o)),
             HeapRootData::Arguments(o) => Some(Self::from(o)),
+            HeapRootData::MappedArguments(o) => Some(Self::from(o)),
             HeapRootData::Array(o) => Some(Self::from(o)),
             #[cfg(feature = "date")]
             HeapRootData::Date(o) => Some(Self::from(o)),
@@ -1414,6 +1422,7 @@ impl HeapMarkAndSweep for Value<'static> {
             Self::RegExp(data) => data.mark_values(queues),
             Self::PrimitiveObject(data) => data.mark_values(queues),
             Self::Arguments(data) => data.mark_values(queues),
+            Self::MappedArguments(data) => data.mark_values(queues),
             Self::FinalizationRegistry(data) => data.mark_values(queues),
             Self::Map(data) => data.mark_values(queues),
             Self::Proxy(data) => data.mark_values(queues),
@@ -1533,6 +1542,7 @@ impl HeapMarkAndSweep for Value<'static> {
             Self::RegExp(data) => data.sweep_values(compactions),
             Self::PrimitiveObject(data) => data.sweep_values(compactions),
             Self::Arguments(data) => data.sweep_values(compactions),
+            Self::MappedArguments(data) => data.sweep_values(compactions),
             Self::FinalizationRegistry(data) => data.sweep_values(compactions),
             Self::Map(data) => data.sweep_values(compactions),
             Self::Proxy(data) => data.sweep_values(compactions),
@@ -1632,7 +1642,9 @@ fn map_object_to_static_string_repr(value: Value) -> String<'static> {
         | Object::BuiltinPromiseResolvingFunction(_)
         | Object::BuiltinPromiseFinallyFunction(_)
         | Object::BuiltinProxyRevokerFunction => BUILTIN_STRING_MEMORY._object_Function_,
-        Object::Arguments(_) => BUILTIN_STRING_MEMORY._object_Arguments_,
+        Object::Arguments(_) | Object::MappedArguments(_) => {
+            BUILTIN_STRING_MEMORY._object_Arguments_
+        }
         Object::Array(_) => BUILTIN_STRING_MEMORY._object_Array_,
         Object::Error(_) => BUILTIN_STRING_MEMORY._object_Error_,
         #[cfg(feature = "regexp")]

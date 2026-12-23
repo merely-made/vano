@@ -168,6 +168,14 @@ pub(crate) enum Instruction {
     /// in the iterator stack, and stores the created arguments object as the
     /// result value.
     CreateUnmappedArgumentsObject,
+    /// Performs CreateMappedArgumentsObject() on the arguments list present
+    /// in the iterator stack, and stores the created arguments object as the
+    /// result.
+    ///
+    /// The immediate argument is the number of formal parameters. The stack has
+    /// the parameter that each index is mapped to, or undefined if a later
+    /// parameter has the same name, with the first parameter on top.
+    CreateMappedArgumentsObject,
     /// Performs CopyDataProperties() with the source being the result value and
     /// the target object being at the top of the stack. The excluded names list
     /// will be empty.
@@ -589,6 +597,7 @@ impl Instruction {
             | Self::ClassInitializePrivateValue
             | Self::CopyDataPropertiesIntoObject
             | Self::CreateImmutableBinding
+            | Self::CreateMappedArgumentsObject
             | Self::CreateMutableBinding
             | Self::DirectEvalCall
             | Self::EnterPrivateEnvironment
@@ -1204,6 +1213,7 @@ impl TryFrom<u8> for Instruction {
         const BITWISENOT: u8 = Instruction::BitwiseNot.as_u8();
         const CREATEUNMAPPEDARGUMENTSOBJECT: u8 =
             Instruction::CreateUnmappedArgumentsObject.as_u8();
+        const CREATEMAPPEDARGUMENTSOBJECT: u8 = Instruction::CreateMappedArgumentsObject.as_u8();
         const COPYDATAPROPERTIES: u8 = Instruction::CopyDataProperties.as_u8();
         const COPYDATAPROPERTIESINTOOBJECT: u8 = Instruction::CopyDataPropertiesIntoObject.as_u8();
         const DELETE: u8 = Instruction::Delete.as_u8();
@@ -1369,6 +1379,7 @@ impl TryFrom<u8> for Instruction {
             AWAIT => Ok(Instruction::Await),
             BITWISENOT => Ok(Instruction::BitwiseNot),
             CREATEUNMAPPEDARGUMENTSOBJECT => Ok(Instruction::CreateUnmappedArgumentsObject),
+            CREATEMAPPEDARGUMENTSOBJECT => Ok(Instruction::CreateMappedArgumentsObject),
             COPYDATAPROPERTIES => Ok(Instruction::CopyDataProperties),
             COPYDATAPROPERTIESINTOOBJECT => Ok(Instruction::CopyDataPropertiesIntoObject),
             DELETE => Ok(Instruction::Delete),

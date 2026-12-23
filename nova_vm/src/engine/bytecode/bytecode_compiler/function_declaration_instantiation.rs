@@ -5,8 +5,8 @@
 use std::cell::Cell;
 
 use ahash::{AHashMap, AHashSet};
-use oxc_ast::ast::BindingIdentifier;
-use oxc_ecmascript::BoundNames;
+use oxc_ast::ast::{BindingIdentifier, FormalParameters};
+use oxc_ecmascript::{BoundNames, IsSimpleParameterList};
 use oxc_span::Ident;
 
 use crate::{
@@ -240,17 +240,19 @@ pub(crate) fn instantiation<'s>(
     // 22. If argumentsObjectNeeded is true, then
     if arguments_object_needed {
         // a. If strict is true or simpleParameterList is false, then
-        //     i. Let ao be CreateUnmappedArgumentsObject(argumentsList).
-        // b. Else,
-        //     i. NOTE: A mapped argument object is only provided for
-        //        non-strict functions that don't have a rest parameter, any
-        //        parameter default value initializers, or any destructured
-        //        parameters.
-        //     ii. Let ao be CreateMappedArgumentsObject(func, formals,
-        //         argumentsList, env).
-        // TODO: Currently, we always create an unmapped arguments object, even
-        // in non-strict mode.
-        ctx.add_instruction(Instruction::CreateUnmappedArgumentsObject);
+        if strict || !formals.is_simple_parameter_list() {
+            // i. Let ao be CreateUnmappedArgumentsObject(argumentsList).
+            ctx.add_instruction(Instruction::CreateUnmappedArgumentsObject);
+        } else {
+            // b. Else,
+            // i. NOTE: A mapped argument object is only provided for
+            //    non-strict functions that don't have a rest parameter, any
+            //    parameter default value initializers, or any destructured
+            //    parameters.
+            // ii. Let ao be CreateMappedArgumentsObject(func, formals,
+            //     argumentsList, env).
+            create_mapped_arguments_object(ctx, formals);
+        }
 
         // c. If strict is true, then
         if strict {
@@ -536,6 +538,34 @@ pub(crate) fn instantiation<'s>(
         let f = f.id.as_ref().unwrap().compile(ctx);
         f.put_value(ctx, ValueOutput::Value).unwrap();
     }
+}
+
+/// Performs CreateMappedArgumentsObject, which stores the arguments object as
+/// the result.
+fn create_mapped_arguments_object(ctx: &mut CompileContext, formals: &FormalParameters) {
+    // 12. Let parameterNames be the BoundNames of formals.
+    let mut parameter_names = Vec::with_capacity(formals.parameters_count());
+    formals.bound_names(&mut |identifier| parameter_names.push(identifier.name));
+    // 17. Let mappedNames be a new empty List.
+    let mut mapped_names = AHashSet::with_capacity(parameter_names.len());
+    // 18. Set index to numberOfParameters - 1.
+    // 19. Repeat, while index ≥ 0,
+    for name in parameter_names.iter().rev() {
+        // a. Let name be parameterNames[index].
+        // b. If mappedNames does not contain name, then
+        // i. Append name to mappedNames.
+        let name = if mapped_names.insert(*name) {
+            ctx.create_string(name).into()
+        } else {
+            Value::Undefined
+        };
+        ctx.add_instruction_with_constant(Instruction::LoadConstant, name);
+        // c. Set index to index - 1.
+    }
+    ctx.add_instruction_with_immediate(
+        Instruction::CreateMappedArgumentsObject,
+        parameter_names.len(),
+    );
 }
 
 /// Returns true if the function also gets a var binding, and the function that

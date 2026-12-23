@@ -25,9 +25,10 @@ use crate::ecmascript::{
     BUILTIN_PROMISE_FINALLY_FUNCTION_DISCRIMINANT, BUILTIN_PROMISE_RESOLVING_FUNCTION_DISCRIMINANT,
     BUILTIN_PROXY_REVOKER_FUNCTION, ECMASCRIPT_FUNCTION_DISCRIMINANT, EMBEDDER_OBJECT_DISCRIMINANT,
     ERROR_DISCRIMINANT, FINALIZATION_REGISTRY_DISCRIMINANT, Function, GENERATOR_DISCRIMINANT,
-    MAP_DISCRIMINANT, MAP_ITERATOR_DISCRIMINANT, MODULE_DISCRIMINANT, OBJECT_DISCRIMINANT,
-    PRIMITIVE_OBJECT_DISCRIMINANT, PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT,
-    STRING_ITERATOR_DISCRIMINANT, UnmappedArguments, Value,
+    MAP_DISCRIMINANT, MAP_ITERATOR_DISCRIMINANT, MAPPED_ARGUMENTS_DISCRIMINANT,
+    MODULE_DISCRIMINANT, MappedArguments, OBJECT_DISCRIMINANT, PRIMITIVE_OBJECT_DISCRIMINANT,
+    PROMISE_DISCRIMINANT, PROXY_DISCRIMINANT, STRING_ITERATOR_DISCRIMINANT, UnmappedArguments,
+    Value,
 };
 #[cfg(feature = "array-buffer")]
 use crate::ecmascript::{
@@ -139,6 +140,11 @@ pub enum Object<'a> {
     /// An unmapped arguments object is an ordinary object with an additional
     /// internal slot \[\[ParameterMap]] whose value is always **undefined**.
     Arguments(UnmappedArguments<'a>) = ARGUMENTS_DISCRIMINANT,
+    /// ### [10.4.4 Arguments Exotic Objects](https://tc39.es/ecma262/#sec-arguments-exotic-objects)
+    ///
+    /// A mapped arguments object is an exotic object whose array index
+    /// properties share their values with the parameters of the function.
+    MappedArguments(MappedArguments<'a>) = MAPPED_ARGUMENTS_DISCRIMINANT,
     /// ### [10.4.2 Array Exotic Objects](https://tc39.es/ecma262/#sec-array-exotic-objects)
     Array(Array<'a>) = ARRAY_DISCRIMINANT,
     #[cfg(feature = "date")]
@@ -784,6 +790,7 @@ impl<'a> From<Object<'a>> for Value<'a> {
             Object::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
             Object::PrimitiveObject(data) => Self::PrimitiveObject(data),
             Object::Arguments(data) => Self::Arguments(data),
+            Object::MappedArguments(data) => Self::MappedArguments(data),
             Object::Array(data) => Self::Array(data),
             #[cfg(feature = "date")]
             Object::Date(data) => Self::Date(data),
@@ -933,6 +940,7 @@ macro_rules! object_delegate {
             Self::BuiltinProxyRevokerFunction => todo!(),
             Self::PrimitiveObject(data) => data.$method($($arg),+),
             Self::Arguments(data) => data.$method($($arg),+),
+            Self::MappedArguments(data) => data.$method($($arg),+),
             Self::FinalizationRegistry(data) => data.$method($($arg),+),
             Self::Map(data) => data.$method($($arg),+),
             Self::Promise(data) => data.$method($($arg),+),
@@ -1382,6 +1390,9 @@ impl HeapSweepWeakReference for Object<'static> {
                 .sweep_weak_reference(compactions)
                 .map(Self::PrimitiveObject),
             Self::Arguments(data) => data.sweep_weak_reference(compactions).map(Self::Arguments),
+            Self::MappedArguments(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::MappedArguments),
             Self::FinalizationRegistry(data) => data
                 .sweep_weak_reference(compactions)
                 .map(Self::FinalizationRegistry),
@@ -1555,6 +1566,7 @@ impl From<Object<'_>> for HeapRootData {
             Object::BuiltinProxyRevokerFunction => Self::BuiltinProxyRevokerFunction,
             Object::PrimitiveObject(d) => Self::from(d),
             Object::Arguments(d) => Self::from(d),
+            Object::MappedArguments(d) => Self::from(d),
             Object::Array(d) => Self::from(d),
             #[cfg(feature = "date")]
             Object::Date(d) => Self::from(d),
@@ -1673,6 +1685,7 @@ impl TryFrom<HeapRootData> for Object<'_> {
             HeapRootData::BuiltinProxyRevokerFunction => Ok(Self::BuiltinProxyRevokerFunction),
             HeapRootData::PrimitiveObject(o) => Ok(Self::from(o)),
             HeapRootData::Arguments(o) => Ok(Self::from(o)),
+            HeapRootData::MappedArguments(o) => Ok(Self::from(o)),
             HeapRootData::Array(o) => Ok(Self::from(o)),
             #[cfg(feature = "date")]
             HeapRootData::Date(o) => Ok(Self::from(o)),

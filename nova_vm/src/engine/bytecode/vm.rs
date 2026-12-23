@@ -638,6 +638,9 @@ impl Vm {
             Instruction::ArrayPush => execute_array_push(agent, vm, gc)?,
             Instruction::ArrayElision => execute_array_elision(agent, vm, gc)?,
             Instruction::BitwiseNot => execute_bitwise_not(agent, vm, gc.into_nogc())?,
+            Instruction::CreateMappedArgumentsObject => {
+                execute_create_mapped_arguments_object(agent, vm, instr, gc.into_nogc())?
+            }
             Instruction::CreateUnmappedArgumentsObject => {
                 execute_create_unmapped_arguments_object(agent, vm, gc.into_nogc())?
             }
@@ -1276,6 +1279,7 @@ pub(crate) fn typeof_operator(agent: &Agent, val: Value, gc: NoGcScope) -> Strin
         // 14. Return "object".
         Value::PrimitiveObject(_) |
         Value::Arguments(_) |
+        Value::MappedArguments(_) |
         Value::FinalizationRegistry(_) |
         Value::Map(_) |
         Value::Promise(_) |

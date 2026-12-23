@@ -15,22 +15,21 @@ use crate::{
         Reference, ScriptOrModule, SetFunctionNamePrefix, SetResult, String, TryError,
         TryGetValueContinue, TryHasResult, TryResult, Value, array_create, call, call_function,
         call_proxy_set, construct, copy_data_properties, copy_data_properties_into_object,
-        create_builtin_constructor, create_data_property_or_throw,
+        create_builtin_constructor, create_data_property_or_throw, create_mapped_arguments_object,
         create_unmapped_arguments_object, define_property_or_throw, evaluate_import_call,
         get_this_environment, get_this_value, get_value, has_property,
         initialize_ecmascript_function_class_field_initializers, is_callable, is_constructor,
         is_less_than, is_loosely_equal, is_private_reference, is_property_reference,
         is_strictly_equal, is_super_reference, is_unresolvable_reference, iterator_complete,
         iterator_value, make_constructor, make_method, new_catch_clause_environment,
-        new_class_static_element_environment, new_declarative_environment,
-        new_private_environment, ordinary_function_create,
-        ordinary_object_create_with_intrinsics, perform_eval, private_element_find, put_value,
-        resolve_binding, resolve_private_identifier, resolve_this_binding, set, set_function_name,
-        throw_callee_not_callable, throw_no_proxy_private_names,
-        throw_read_undefined_or_null_error, to_boolean, to_number, to_number_primitive, to_numeric,
-        to_numeric_primitive, to_object, to_property_key, to_property_key_complex,
-        to_property_key_primitive, to_property_key_simple, to_string, to_string_primitive,
-        try_copy_data_properties_into_object, try_create_data_property,
+        new_class_static_element_environment, new_declarative_environment, new_private_environment,
+        ordinary_function_create, ordinary_object_create_with_intrinsics, perform_eval,
+        private_element_find, put_value, resolve_binding, resolve_private_identifier,
+        resolve_this_binding, set, set_function_name, throw_callee_not_callable,
+        throw_no_proxy_private_names, throw_read_undefined_or_null_error, to_boolean, to_number,
+        to_number_primitive, to_numeric, to_numeric_primitive, to_object, to_property_key,
+        to_property_key_complex, to_property_key_primitive, to_property_key_simple, to_string,
+        to_string_primitive, try_copy_data_properties_into_object, try_create_data_property,
         try_define_property_or_throw, try_get_value, try_has_property,
         try_initialize_referenced_binding, try_put_value, try_resolve_binding, try_result_into_js,
         try_result_into_option_js, unwrap_try,
@@ -3023,6 +3022,37 @@ pub(super) fn execute_create_unmapped_arguments_object<'gc>(
         unreachable!()
     };
     match create_unmapped_arguments_object(agent, slice, gc) {
+        Ok(o) => {
+            vm.result = Some(o.unbind().into());
+            Ok(())
+        }
+        Err(err) => Err(agent.throw_allocation_exception(err, gc)),
+    }
+}
+
+pub(super) fn execute_create_mapped_arguments_object<'gc>(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    instr: Instr,
+    gc: NoGcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
+    let Some(VmIteratorRecord::SliceIterator(slice)) = vm.iterator_stack.last() else {
+        unreachable!()
+    };
+    let parameter_count = instr.get_first_index();
+    let parameter_map = vm
+        .stack
+        .drain(vm.stack.len() - parameter_count..)
+        .rev()
+        .map(|name| String::try_from(name).ok())
+        .collect();
+    // NOTE: A function with a simple parameter list has its parameters in the
+    // Environment Record of the function itself.
+    let Environment::Function(env) = agent.current_lexical_environment(gc) else {
+        unreachable!()
+    };
+    let func = env.get_function_object(agent);
+    match create_mapped_arguments_object(agent, func, parameter_map, slice, env, gc) {
         Ok(o) => {
             vm.result = Some(o.unbind().into());
             Ok(())

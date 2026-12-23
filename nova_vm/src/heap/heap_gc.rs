@@ -26,10 +26,11 @@ use crate::{
         BoundFunction, BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
         BuiltinPromiseResolvingFunction, DeclarativeEnvironment, ECMAScriptFunction,
         EmbedderObject, Environments, Error, FinalizationRegistry, FunctionEnvironment, Generator,
-        GlobalEnvironment, HeapBigInt, HeapNumber, Map, MapIterator, Module, ModuleEnvironment,
-        ModuleRequest, ObjectEnvironment, ObjectShape, OrdinaryObject, PrimitiveObject,
-        PrivateEnvironment, Promise, PromiseGroup, PromiseReaction, PropertyLookupCache, Proxy,
-        Realm, Script, SourceCode, SourceTextModule, StringIterator, Symbol,
+        GlobalEnvironment, HeapBigInt, HeapNumber, Map, MapIterator, MappedArguments, Module,
+        ModuleEnvironment, ModuleRequest, ObjectEnvironment, ObjectShape, OrdinaryObject,
+        PrimitiveObject, PrivateEnvironment, Promise, PromiseGroup, PromiseReaction,
+        PropertyLookupCache, Proxy, Realm, Script, SourceCode, SourceTextModule, StringIterator,
+        Symbol,
     },
     engine::{Bindable, Executable, GcScope},
     heap::{
@@ -90,6 +91,7 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
             ecmascript_functions,
             elements,
             embedder_objects,
+            mapped_arguments,
             environments,
             errors,
             executables,
@@ -555,6 +557,18 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
                 if bits.embedder_objects.set_bit(index, &bits.bits) {
                     // Did mark.
                     embedder_objects.get(index).mark_values(&mut queues);
+                }
+            });
+        }
+        if !queues.mapped_arguments.is_empty() {
+            let mut mapped_arguments_marks: Box<[MappedArguments]> =
+                queues.mapped_arguments.drain(..).collect();
+            mapped_arguments_marks.sort();
+            mapped_arguments_marks.iter().for_each(|&idx| {
+                let index = idx.get_index();
+                if bits.mapped_arguments.set_bit(index, &bits.bits) {
+                    // Did mark.
+                    mapped_arguments.get(index).mark_values(&mut queues);
                 }
             });
         }
@@ -1264,6 +1278,7 @@ fn sweep(
         ecmascript_functions,
         elements,
         embedder_objects,
+        mapped_arguments,
         environments,
         errors,
         executables,
@@ -1763,6 +1778,16 @@ fn sweep(
                     embedder_objects,
                     &compactions,
                     &bits.embedder_objects,
+                    &bits.bits,
+                );
+            });
+        }
+        if !mapped_arguments.is_empty() {
+            s.spawn(|| {
+                sweep_heap_vector_values(
+                    mapped_arguments,
+                    &compactions,
+                    &bits.mapped_arguments,
                     &bits.bits,
                 );
             });

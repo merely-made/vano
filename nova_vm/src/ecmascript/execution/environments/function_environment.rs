@@ -371,6 +371,27 @@ impl<'e> FunctionEnvironment<'e> {
             .get_binding_value(agent, name, is_strict, gc)
     }
 
+    /// Returns the value of a formal parameter of the function. Its binding
+    /// must be initialized.
+    pub(crate) fn get_parameter_value(self, agent: &Agent, name: String) -> Value<'e> {
+        self.get(agent)
+            .declarative_environment
+            .get_binding(agent, name)
+            .unwrap()
+            .value
+            .unwrap()
+    }
+
+    /// Sets the value of a formal parameter of the function. Its binding must
+    /// exist.
+    pub(crate) fn set_parameter_value(self, agent: &mut Agent, name: String, value: Value) {
+        self.get(agent)
+            .declarative_environment
+            .get_binding_mut(agent, name)
+            .unwrap()
+            .value = Some(value.unbind());
+    }
+
     /// ### [9.1.1.1.7 DeleteBinding ( N )](https://tc39.es/ecma262/#sec-declarative-environment-records-deletebinding-n)
     pub(crate) fn delete_binding(self, agent: &mut Agent, name: String) -> bool {
         self.get(agent)

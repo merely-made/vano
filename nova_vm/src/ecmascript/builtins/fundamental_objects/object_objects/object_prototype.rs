@@ -161,7 +161,9 @@ impl ObjectPrototype {
             Value::Boolean(_) => BUILTIN_STRING_MEMORY._object_Boolean_,
             // 6. Else if O has a [[ParameterMap]] internal slot, let builtinTag be "Arguments".
             // 17. Return the string-concatenation of "[object ", tag, and "]".
-            Value::Arguments(_) => BUILTIN_STRING_MEMORY._object_Arguments_,
+            Value::Arguments(_) | Value::MappedArguments(_) => {
+                BUILTIN_STRING_MEMORY._object_Arguments_
+            }
             // 11. Else if O has a [[StringData]] internal slot, let builtinTag be "String".
             // 17. Return the string-concatenation of "[object ", tag, and "]".
             Value::String(_) | Value::SmallString(_) => BUILTIN_STRING_MEMORY._object_String_,

@@ -20,7 +20,6 @@ use crate::ecmascript::Date;
 use crate::ecmascript::PLAIN_TIME_DISCRIMINANT;
 #[cfg(feature = "temporal")]
 use crate::ecmascript::TemporalPlainTime;
-use crate::ecmascript::UnmappedArguments;
 #[cfg(feature = "array-buffer")]
 use crate::ecmascript::{
     ARRAY_BUFFER_DISCRIMINANT, ArrayBuffer, BIGINT_64_ARRAY_DISCRIMINANT,
@@ -37,6 +36,7 @@ use crate::ecmascript::{DURATION_DISCRIMINANT, TemporalDuration};
 use crate::ecmascript::{FLOAT_16_ARRAY_DISCRIMINANT, Float16Array};
 #[cfg(feature = "temporal")]
 use crate::ecmascript::{INSTANT_DISCRIMINANT, TemporalInstant};
+use crate::ecmascript::{MAPPED_ARGUMENTS_DISCRIMINANT, MappedArguments, UnmappedArguments};
 #[cfg(feature = "regexp")]
 use crate::ecmascript::{
     REGEXP_DISCRIMINANT, REGEXP_STRING_ITERATOR_DISCRIMINANT, RegExp, RegExpStringIterator,
@@ -318,6 +318,7 @@ pub(crate) enum HeapRootData {
     BuiltinProxyRevokerFunction = BUILTIN_PROXY_REVOKER_FUNCTION,
     PrimitiveObject(PrimitiveObject<'static>),
     Arguments(UnmappedArguments<'static>) = ARGUMENTS_DISCRIMINANT,
+    MappedArguments(MappedArguments<'static>) = MAPPED_ARGUMENTS_DISCRIMINANT,
     Array(Array<'static>) = ARRAY_DISCRIMINANT,
     #[cfg(feature = "date")]
     Date(Date<'static>) = DATE_DISCRIMINANT,
@@ -499,6 +500,7 @@ impl HeapMarkAndSweep for HeapRootData {
             Self::BuiltinProxyRevokerFunction => todo!(),
             Self::PrimitiveObject(primitive_object) => primitive_object.mark_values(queues),
             Self::Arguments(ordinary_object) => ordinary_object.mark_values(queues),
+            Self::MappedArguments(arguments) => arguments.mark_values(queues),
             Self::Array(array) => array.mark_values(queues),
             #[cfg(feature = "date")]
             Self::Date(date) => date.mark_values(queues),
@@ -654,6 +656,7 @@ impl HeapMarkAndSweep for HeapRootData {
             Self::BuiltinProxyRevokerFunction => todo!(),
             Self::PrimitiveObject(primitive_object) => primitive_object.sweep_values(compactions),
             Self::Arguments(ordinary_object) => ordinary_object.sweep_values(compactions),
+            Self::MappedArguments(arguments) => arguments.sweep_values(compactions),
             Self::Array(array) => array.sweep_values(compactions),
             #[cfg(feature = "date")]
             Self::Date(date) => date.sweep_values(compactions),

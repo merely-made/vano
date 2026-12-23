@@ -39,8 +39,8 @@ use crate::{
         BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
         BuiltinPromiseResolvingFunction, DeclarativeEnvironment, ECMAScriptFunction,
         EmbedderObject, Error, FinalizationRegistry, FunctionEnvironment, Generator,
-        GlobalEnvironment, HeapBigInt, HeapNumber, HeapString, Map, MapIterator, Module,
-        ModuleEnvironment, ModuleRequest, ObjectEnvironment, ObjectShape, OrdinaryObject,
+        GlobalEnvironment, HeapBigInt, HeapNumber, HeapString, Map, MapIterator, MappedArguments,
+        Module, ModuleEnvironment, ModuleRequest, ObjectEnvironment, ObjectShape, OrdinaryObject,
         PrimitiveObject, PrivateEnvironment, Promise, PromiseGroup, PromiseReaction,
         PropertyLookupCache, Proxy, Realm, Script, SourceCode, SourceTextModule, StringIterator,
         Symbol, Value, WeakKey,
@@ -426,6 +426,7 @@ pub(crate) struct HeapBits {
     pub(super) declarative_environments: BitRange,
     pub(super) ecmascript_functions: BitRange,
     pub(super) embedder_objects: BitRange,
+    pub(super) mapped_arguments: BitRange,
     pub(super) errors: BitRange,
     pub(super) executables: BitRange,
     pub(super) source_codes: BitRange,
@@ -530,6 +531,7 @@ pub(crate) struct WorkQueues<'a> {
     pub(crate) k_2_32: Vec<PropertyKeyIndex<'static>>,
     pub(crate) ecmascript_functions: Vec<ECMAScriptFunction<'static>>,
     pub(crate) embedder_objects: Vec<EmbedderObject<'static>>,
+    pub(crate) mapped_arguments: Vec<MappedArguments<'static>>,
     pub(crate) source_codes: Vec<SourceCode<'static>>,
     pub(crate) errors: Vec<Error<'static>>,
     pub(crate) executables: Vec<Executable<'static>>,
@@ -665,6 +667,8 @@ impl HeapBits {
             BitRange::from_bit_count_and_len(&mut bit_count, heap.ecmascript_functions.len());
         let embedder_objects =
             BitRange::from_bit_count_and_len(&mut bit_count, heap.embedder_objects.len());
+        let mapped_arguments =
+            BitRange::from_bit_count_and_len(&mut bit_count, heap.mapped_arguments.len());
         let errors = BitRange::from_bit_count_and_len(&mut bit_count, heap.errors.len());
         let executables = BitRange::from_bit_count_and_len(&mut bit_count, heap.executables.len());
         let source_codes =
@@ -797,6 +801,7 @@ impl HeapBits {
             k_2_32,
             ecmascript_functions,
             embedder_objects,
+            mapped_arguments,
             errors,
             executables,
             source_codes,
@@ -879,6 +884,7 @@ impl HeapBits {
                 self.primitive_objects.get_bit(d.get_index(), &self.bits)
             }
             WeakKey::Arguments(d) => self.objects.get_bit(d.get_index(), &self.bits),
+            WeakKey::MappedArguments(d) => self.mapped_arguments.get_bit(d.get_index(), &self.bits),
             WeakKey::Array(d) => self.arrays.get_bit(d.get_index(), &self.bits),
             #[cfg(feature = "date")]
             WeakKey::Date(d) => self.dates.get_bit(d.get_index(), &self.bits),
@@ -1056,6 +1062,7 @@ impl<'a> WorkQueues<'a> {
             k_2_32: Vec::with_capacity(heap.elements.k2pow32.keys.len() / 4),
             ecmascript_functions: Vec::with_capacity(heap.ecmascript_functions.len() / 4),
             embedder_objects: Vec::with_capacity(heap.embedder_objects.len() / 4),
+            mapped_arguments: Vec::with_capacity(heap.mapped_arguments.len() / 4),
             errors: Vec::with_capacity(heap.errors.len() / 4),
             executables: Vec::with_capacity(heap.executables.len() / 4),
             source_codes: Vec::with_capacity(heap.source_codes.len() / 4),
@@ -1179,6 +1186,7 @@ impl<'a> WorkQueues<'a> {
             k_2_32,
             ecmascript_functions,
             embedder_objects,
+            mapped_arguments,
             source_codes,
             errors,
             executables,
@@ -1306,6 +1314,7 @@ impl<'a> WorkQueues<'a> {
             && k_2_32.is_empty()
             && ecmascript_functions.is_empty()
             && embedder_objects.is_empty()
+            && mapped_arguments.is_empty()
             && errors.is_empty()
             && executables.is_empty()
             && source_codes.is_empty()
@@ -1671,6 +1680,7 @@ pub(crate) struct CompactionLists {
     pub(crate) k_2_32: CompactionList,
     pub(crate) ecmascript_functions: CompactionList,
     pub(crate) embedder_objects: CompactionList,
+    pub(crate) mapped_arguments: CompactionList,
     pub(crate) source_codes: CompactionList,
     pub(crate) source_text_module_records: CompactionList,
     pub(crate) errors: CompactionList,
@@ -1798,6 +1808,7 @@ impl CompactionLists {
                 &bits.bits,
             ),
             embedder_objects: CompactionList::from_mark_bits(&bits.embedder_objects, &bits.bits),
+            mapped_arguments: CompactionList::from_mark_bits(&bits.mapped_arguments, &bits.bits),
             generators: CompactionList::from_mark_bits(&bits.generators, &bits.bits),
             source_codes: CompactionList::from_mark_bits(&bits.source_codes, &bits.bits),
             #[cfg(feature = "date")]
