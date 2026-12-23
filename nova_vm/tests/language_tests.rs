@@ -82,3 +82,8 @@ fn labelled_statement_tests() {
 fn class_code_tests() {
     run_test_file("classCode.test.js");
 }
+
+#[test]
+fn bound_function_tests() {
+    run_test_file("boundFunction.test.js");
+}

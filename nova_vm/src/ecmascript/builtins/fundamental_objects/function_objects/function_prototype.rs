@@ -7,12 +7,13 @@ use core::ops::ControlFlow;
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinFunction,
-        BuiltinIntrinsic, BuiltinIntrinsicConstructor, ExceptionType, Function, InternalSlots,
-        JsResult, Number, OrdinaryObject, PropertyKey, Realm, SetFunctionNamePrefix, String,
+        BuiltinIntrinsic, BuiltinIntrinsicConstructor, ExceptionType, Function,
+        FunctionInternalProperties, InternalMethods, InternalSlots, JsResult, Number,
+        OrdinaryObject, PropertyDescriptor, PropertyKey, Realm, SetFunctionNamePrefix, String,
         TryError, TryGetResult, TryResult, Value, bound_function_create,
         builders::BuiltinFunctionBuilder, call, create_list_from_array_like, handle_try_get_result,
         has_own_property, is_callable, ordinary_has_instance, set_function_name,
-        to_integer_or_infinity_number, try_get, try_has_own_property,
+        to_integer_or_infinity_f64, try_get, try_has_own_property, unwrap_try,
     },
     engine::{Bindable, GcScope, Scopable},
     heap::{
@@ -181,7 +182,7 @@ impl FunctionPrototype {
         target = scoped_target.get(agent);
         let mut scoped_f = None;
         // 4. Let L be 0.
-        let mut l = 0;
+        let mut l = 0.0;
         // 5. Let targetHasLength be ? HasOwnProperty(Target, "length").
         let target_has_length = if let TryResult::Continue(result) = try_has_own_property(
             agent,
@@ -241,39 +242,26 @@ impl FunctionPrototype {
 
             // b. If targetLen is a Number, then
             if let Ok(target_len) = Number::try_from(target_len) {
-                match target_len {
-                    Number::Integer(target_len) => {
-                        // 3. Let argCount be the number of elements in args.
-                        let arg_count = args_len;
-                        // 4. Set L to max(targetLenAsInt - argCount, 0).
-                        l = 0.max(target_len.into_i64() - arg_count as i64) as usize;
-                    }
-                    _ => {
-                        // i. If targetLen is +∞𝔽, then
-                        if target_len.is_pos_infinity_(agent) {
-                            // 1. Set L to +∞.
-                            l = usize::MAX;
-                        } else if target_len.is_neg_infinity_(agent) {
-                            // ii. Else if targetLen is -∞𝔽, then
-                            // 1. Set L to 0.
-                            l = 0;
-                        } else {
-                            // iii. Else,
-                            // 1. Let targetLenAsInt be ! ToIntegerOrInfinity(targetLen).
-                            let target_len_as_int =
-                                to_integer_or_infinity_number(agent, target_len).into_i64();
-                            // 2. Assert: targetLenAsInt is finite.
-                            // 3. Let argCount be the number of elements in args.
-                            let arg_count = args_len;
-                            // 4. Set L to max(targetLenAsInt - argCount, 0).
-                            l = 0.max(target_len_as_int - arg_count as i64) as usize;
-                        }
-                    }
-                }
+                // i. If targetLen is +∞𝔽, then
+                //    1. Set L to +∞.
+                // ii. Else if targetLen is -∞𝔽, then
+                //    1. Set L to 0.
+                // iii. Else,
+                //    1. Let targetLenAsInt be ! ToIntegerOrInfinity(targetLen).
+                let target_len_as_int = to_integer_or_infinity_f64(target_len.into_f64_(agent));
+                //    2. Assert: targetLenAsInt is finite.
+                //    3. Let argCount be the number of elements in args.
+                let arg_count = args_len as f64;
+                //    4. Set L to max(targetLenAsInt - argCount, 0).
+                // Note: The infinities need no steps of their own.
+                l = (target_len_as_int - arg_count).max(0.0);
             }
         }
         // 7. Perform SetFunctionLength(F, L).
-        f.get_mut(agent).length = u8::try_from(l).unwrap_or(u8::MAX);
+        let small_length = l <= f64::from(u8::MAX);
+        if small_length {
+            f.get_mut(agent).length = l as u8;
+        }
         // 8. Let targetName be ? Get(Target, "name").
         let target_name = try_get(
             agent,
@@ -293,7 +281,7 @@ impl FunctionPrototype {
                 let result = handle_try_get_result(
                     agent,
                     target.unbind(),
-                    BUILTIN_STRING_MEMORY.length.to_property_key(),
+                    BUILTIN_STRING_MEMORY.name.to_property_key(),
                     target_name.unbind(),
                     gc.reborrow(),
                 )
@@ -313,6 +301,31 @@ impl FunctionPrototype {
             Some(SetFunctionNamePrefix::Bound),
             gc.nogc(),
         );
+        // Note: A function with another prototype than %Function.prototype% has
+        // a backing object from the start, which got its properties before the
+        // length and the name were known. Large lengths only fit there.
+        if !small_length || f.get(agent).object_index.is_some() {
+            let length = Number::from_f64(agent, l, gc.nogc()).into();
+            let name = f.get_name(agent).bind(gc.nogc()).into();
+            for (key, value) in [
+                (BUILTIN_STRING_MEMORY.length, length),
+                (BUILTIN_STRING_MEMORY.name, name),
+            ] {
+                unwrap_try(f.try_define_own_property(
+                    agent,
+                    key.to_property_key(),
+                    PropertyDescriptor {
+                        value: Some(value),
+                        writable: Some(false),
+                        enumerable: Some(false),
+                        configurable: Some(true),
+                        ..Default::default()
+                    },
+                    None,
+                    gc.nogc(),
+                ));
+            }
+        }
         // 11. Return F.
 
         Ok(f.unbind().into())
