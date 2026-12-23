@@ -2,25 +2,26 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use core::{cmp::max, str::FromStr};
+use core::str::FromStr;
 use small_string::SmallString;
-use std::{cmp::Ordering, ops::Deref};
+use std::{borrow::Cow, cmp::Ordering};
 use unicode_normalization::{
     IsNormalized, UnicodeNormalization, is_nfc_quick, is_nfd_quick, is_nfkc_quick, is_nfkd_quick,
 };
-use wtf8::{CodePoint, Wtf8Buf};
+use wtf8::Wtf8Buf;
 
 #[cfg(feature = "regexp")]
 use crate::ecmascript::{Object, get_object_method, invoke, reg_exp_create};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinIntrinsic,
-        ExceptionType, JsResult, Number, Primitive, PrimitiveObjectData, PrimitiveObjectRecord,
-        PropertyKey, Realm, String, StringIterator, Value, builders::OrdinaryObjectBuilder,
-        call_function, create_array_from_list, get, is_callable, is_reg_exp,
-        is_trimmable_whitespace, require_object_coercible, to_integer_or_infinity,
-        to_integer_or_infinity_number, to_length, to_number, to_string, to_string_primitive,
-        to_uint32, try_result_into_js, try_to_integer_or_infinity, try_to_length, try_to_string,
+        ExceptionType, JsResult, MAX_STRING_BYTES, Number, Primitive, PrimitiveObjectData,
+        PrimitiveObjectRecord, PropertyKey, Realm, Replaced, Replacer, String, StringIterator,
+        Value, builders::OrdinaryObjectBuilder, call_function, create_array_from_list, get,
+        is_reg_exp, is_trimmable_whitespace, map_scalar_text, require_object_coercible,
+        throw_invalid_string_length, to_integer_or_infinity, to_integer_or_infinity_number,
+        to_length, to_number, to_string, to_string_primitive, to_uint32, try_result_into_js,
+        try_to_integer_or_infinity, try_to_length, try_to_string,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped},
     heap::{ArenaAccess, HeapIndexHandle, IntrinsicFunctionIndexes, WellKnownSymbols},
@@ -757,16 +758,6 @@ impl StringPrototype {
 
         // 6. Let len be the length of S.
         // 8. Let end be the result of clamping pos between 0 and len.
-        let haystack_str = if pos == usize::MAX {
-            s.as_bytes_(agent)
-        } else {
-            // `pos` is the end of the prefix S[..pos]. utf8_index_ceil clamps it
-            // to the string and rounds a surrogate split up, so a non-ASCII or
-            // pair-splitting endPosition no longer panics here.
-            let u8_idx = utf8_index_ceil(s, agent, pos);
-            &s.as_bytes_(agent)[..u8_idx]
-        };
-
         // 9. Let searchLength be the length of searchStr.
         // 10. If searchLength = 0, return true.
         // 11. Let start be end - searchLength.
@@ -774,9 +765,7 @@ impl StringPrototype {
         // 13. Let substring be the substring of S from start to end.
         // 14. If substring is searchStr, return true.
         // 15. Return false.
-        Ok(Value::from(
-            haystack_str.ends_with(search_str.as_bytes_(agent)),
-        ))
+        Ok(s.ends_with_at_(agent, search_str, pos).into())
     }
 
     /// ### [22.1.3.8 String.prototype.includes ( searchString \[ , position \] )](https://tc39.es/ecma262/#sec-string.prototype.includes)
@@ -865,24 +854,12 @@ impl StringPrototype {
             )
         };
 
-        let search_str = search_str.bind(gc.nogc());
-
         // 8. Let len be the length of S.
         // 9. Let start be the result of clamping pos between 0 and len.
-        let haystack_str = {
-            // `pos` is a UTF-16 index; map it to a WTF-8 byte offset. (It was
-            // used directly as a byte index, corrupting/panicking on any
-            // non-ASCII content before the search position.)
-            let start = utf8_index_ceil(s, agent, pos);
-            &s.to_string_lossy_(agent)[start..]
-        };
-
         // 10. Let index be StringIndexOf(S, searchStr, start).
         // 11. If index is not-found, return false.
         // 12. Return true.
-        Ok(Value::from(
-            haystack_str.contains(search_str.to_string_lossy_(agent).deref()),
-        ))
+        Ok(s.find_(agent, search_str, pos).is_some().into())
     }
 
     /// ### [22.1.3.9 String.prototype.indexOf ( searchString \[ , position \] )](https://tc39.es/ecma262/#sec-string.prototype.indexof)
@@ -953,16 +930,10 @@ impl StringPrototype {
 
         // 6. Let len be the length of S.
         // 7. Let start be the result of clamping pos between 0 and len.
-        let utf8_start = utf8_index_ceil(s, agent, pos);
-
         // 8. Let result be StringIndexOf(S, searchStr, start).
         // 9. If result is not-found, return -1𝔽.
         // 10. Return 𝔽(result).
-        if let Some(rel_u8_pos) =
-            s.to_string_lossy_(agent)[utf8_start..].find(search_str.to_string_lossy_(agent).deref())
-        {
-            let u8_pos = utf8_start + rel_u8_pos;
-            let result = s.utf16_index_(agent, u8_pos);
+        if let Some(result) = s.find_(agent, search_str, pos) {
             Ok(Number::try_from(result).unwrap().into())
         } else {
             Ok(Number::from(-1).into())
@@ -1070,36 +1041,9 @@ impl StringPrototype {
         // 8. Let searchLen be the length of searchStr.
         // 9. Let start be the result of clamping pos between 0 and len - searchLen.
         // 10. Let result be StringLastIndexOf(S, searchStr, start).
-        // NOTE: If start >= (len - searchLen), there is a last index if and
-        // only if start.endsWith(searchLen).
-        let haystack_str = {
-            if pos == usize::MAX {
-                s.to_string_lossy_(agent)
-            } else {
-                // When starting from a position, the position may mark the
-                // start of the search string, so we need to include the search
-                // string length in the haystack. `utf8_index_floor` clamps `pos`
-                // to the string and rounds a surrogate split down (a match must
-                // start at <= pos), so an out-of-range or pair-splitting position
-                // no longer panics.
-                let utf8_pos = utf8_index_floor(s, agent, pos);
-                let end = (utf8_pos + search_str.len_(agent)).min(s.len_(agent));
-                // Byte-slice rather than Wtf8::slice_to: `end` may land inside a
-                // multi-byte char, and from_utf8_lossy turns the partial tail
-                // into U+FFFD (harmless for a normal needle) instead of panicking
-                // on the non-boundary.
-                std::borrow::Cow::Owned(
-                    std::string::String::from_utf8_lossy(&s.as_bytes_(agent)[..end]).into_owned(),
-                )
-            }
-        };
-        let search_str = search_str.to_string_lossy_(agent);
-        let utf8_result = haystack_str.rfind(search_str.deref());
-
         // 11. If result is not-found, return -1𝔽.
         // 12. Return 𝔽(result).
-        if let Some(utf8_idx) = utf8_result {
-            let result = s.utf16_index_(agent, utf8_idx);
+        if let Some(result) = s.find_last_(agent, search_str, pos) {
             Ok(Number::try_from(result).unwrap().into())
         } else {
             Ok(Number::from(-1).into())
@@ -1495,7 +1439,13 @@ impl StringPrototype {
         // 6. Let ns be the String value that is the result of normalizing S
         //    into the normalization form named by f as specified in the latest
         //    Unicode Standard, Normalization Forms.
-        match unicode_normalize(&s.to_string_lossy_(agent), f) {
+        let Some(text) = s.as_str_(agent) else {
+            let ns = map_scalar_text(s.as_wtf8_(agent), |text| {
+                unicode_normalize(text, f).map_or(Cow::Borrowed(text), Cow::Owned)
+            });
+            return Ok(String::from_wtf8_buf(agent, ns, gc.into_nogc()).into());
+        };
+        match unicode_normalize(text, f) {
             // 7. Return ns.
             None => Ok(s.unbind().into()),
             Some(ns) => Ok(Value::from_string(agent, ns, gc.into_nogc())),
@@ -1627,11 +1577,16 @@ impl StringPrototype {
         }
 
         // 6. Return the String value that is made from n copies of S appended together.
-        Ok(Value::from_string(
-            agent,
-            s.to_string_lossy_(agent).repeat(n as usize),
-            gc.into_nogc(),
-        ))
+        let n = usize::try_from(n).unwrap_or(usize::MAX);
+        let length = s.len_(agent).saturating_mul(n);
+        let s = s.unbind();
+        let gc = gc.into_nogc();
+        let s = s.bind(gc);
+        let mut result = string_buffer(agent, length, gc)?;
+        for _ in 0..n {
+            result.push_wtf8(s.as_wtf8_(agent));
+        }
+        Ok(String::from_wtf8_buf(agent, result, gc).into())
     }
 
     /// ### [22.1.3.19 String.prototype.replace ( searchValue, replaceValue )](https://tc39.es/ecma262/#sec-string.prototype.replace)
@@ -1689,120 +1644,15 @@ impl StringPrototype {
         // 4. Let searchString be ? ToString(searchValue).
         let search_string = to_string(agent, scoped_search_value.get(agent), gc.reborrow())
             .unbind()?
-            .bind(gc.nogc());
-
-        // 5. Let functionalReplace be IsCallable(replaceValue).
-        if let Some(functional_replace) = is_callable(replace_value.get(agent), gc.nogc()) {
-            // 7. Let searchLength be the length of searchString.
-            let search_length = search_string.len_(agent);
-
-            // 8. Let position be StringIndexOf(s, searchString, 0).
-            let position = if let Some(position) = s
-                .to_string_lossy(agent)
-                .find(search_string.to_string_lossy_(agent).deref())
-            {
-                position
-            } else {
-                // 9. If position is not-found, return s.
-                return Ok(s.get(agent).into());
-            };
-
-            // Let replacement be ? ToString(? Call(replaceValue, undefined, « searchString, 𝔽(position), string »)).
-            let result = call_function(
-                agent,
-                functional_replace.unbind(),
-                Value::Undefined,
-                Some(ArgumentsList::from_mut_slice(&mut [
-                    search_string.unbind().into(),
-                    Number::from(position as u32).into(),
-                    s.get(agent).unbind().into(),
-                ])),
-                gc.reborrow(),
-            )
-            .unbind()?
-            .bind(gc.nogc());
-
-            let result = to_string(agent, result.unbind(), gc.reborrow())
-                .unbind()?
-                .bind(gc.nogc());
-
-            // 10. Let preceding be the substring of s from 0 to position.
-            // 11. Let following be the substring of s from position + searchLength.
-            // 12. If functionalReplace is true,
-            let preceding = &s.to_string_lossy(agent)[0..position];
-            let following = &s.to_string_lossy(agent)[position + search_length..];
-
-            // 14. Return the string-concatenation of preceding, replacement, and following.
-            let concatenated_result = format!(
-                "{}{}{}",
-                preceding,
-                result.to_string_lossy_(agent),
-                following
-            );
-            return Ok(String::from_string(agent, concatenated_result, gc.into_nogc()).into());
-        }
-
-        let search_string_root = search_string.scope(agent, gc.nogc());
-
-        // 6. If functionalReplace is false, Set replaceValue to ? ToString(replaceValue).
-        let replace_string = to_string(agent, replace_value.get(agent), gc.reborrow())
-            .unbind()?
             .scope(agent, gc.nogc());
 
-        // Everything are strings and replaceValue has no "$" pattern:
-        // `"foo".replace("o", "a")` => use rust's replace
-        if !replace_string.to_string_lossy(agent).contains('$') {
-            let result = s.to_string_lossy(agent).replacen(
-                search_string_root.to_string_lossy(agent).deref(),
-                &replace_string.to_string_lossy(agent),
-                1,
-            );
-            return Ok(String::from_string(agent, result, gc.into_nogc()).into());
-        }
+        // 5. Let functionalReplace be IsCallable(replaceValue).
+        // 6. If functionalReplace is false, Set replaceValue to ? ToString(replaceValue).
+        let replacer = Replacer::new(agent, replace_value, gc.reborrow()).unbind()?;
 
-        // 7. Let searchLength be the length of searchString.
-        let search_length = search_string_root.to_string_lossy(agent).len();
         // 8. Let position be StringIndexOf(string, searchString, 0).
-        let Some(utf8_position) = s
-            .to_string_lossy(agent)
-            .find(search_string_root.to_string_lossy(agent).deref())
-        else {
-            // 9. If position is not-found, return string.
-            return Ok(s.get(agent).into());
-        };
-        let position = s.get(agent).utf16_index_(agent, utf8_position);
-
-        // 13. Else,
-        // a. Assert: replaceValue is a String.
-        // b. Let captures be a new empty List.
-        // c. Let replacement be ! GetSubstitution(searchString, string, position, captures, undefined, replaceValue).
-        let replacement = get_substitution(
-            agent,
-            search_string_root,
-            s.clone(),
-            position,
-            vec![],
-            None,
-            replace_string,
-            gc.reborrow(),
-        )
-        .unbind()?
-        .bind(gc.nogc());
-
-        let string = s.to_string_lossy(agent);
-        let replacement = replacement.to_string_lossy_(agent);
-        // 10. Let preceding be the substring of string from 0 to position.
-        let preceding = &string[..utf8_position];
-        // 11. Let following be the substring of string from position + searchLength.
-        let following = &string[utf8_position + search_length..];
-        // 14. Return the string-concatenation of preceding, replacement, and following.
-        let mut result = std::string::String::with_capacity(
-            preceding.len() + replacement.len() + following.len(),
-        );
-        result.push_str(preceding);
-        result.push_str(&replacement);
-        result.push_str(following);
-        Ok(String::from_string(agent, result, gc.into_nogc()).into())
+        // 9. If position is not-found, return string.
+        replace_matches(agent, s, search_string, replacer, 1, gc)
     }
 
     /// ### [22.1.3.20 String.prototype.replaceAll ( searchValue, replaceValue )](https://tc39.es/ecma262/#sec-string.prototype.replaceall)
@@ -1899,188 +1749,18 @@ impl StringPrototype {
         // 4. Let searchString be ? ToString(searchValue).
         let search_string = to_string(agent, scoped_search_value.get(agent), gc.reborrow())
             .unbind()?
-            .bind(gc.nogc());
-        let search_string_root = search_string.scope(agent, gc.nogc());
-
-        // 5. Let functionalReplace be IsCallable(replaceValue).
-        if let Some(functional_replace) = is_callable(replace_value.get(agent), gc.nogc()) {
-            // 7. Let searchLength be the length of searchString.
-            let search_length = search_string.len_(agent);
-
-            // 8. Let advanceBy be max(1, searchLength).
-            let advance_by = max(1, search_length);
-
-            // 9. Let matchPositions be a new empty List.
-            let mut match_positions: Vec<usize> = vec![];
-
-            // 10. Let position be StringIndexOf(s, searchString, 0).
-            let search_str = search_string.to_string_lossy_(agent);
-            let subject = s.to_string_lossy(agent).into_owned();
-            let mut position = 0;
-
-            // 11. Repeat, while position is not not-found,
-            while let Some(pos) = subject
-                .split_at_checked(position)
-                .and_then(|(_, str)| str.find(search_str.deref()))
-            {
-                // a. Append position to matchPositions.
-                match_positions.push(position + pos);
-                // b. Set position to StringIndexOf(string, searchString,
-                //    position + advanceBy).
-                position += advance_by + pos;
-            }
-
-            // If none has found, return s.
-            if match_positions.is_empty() {
-                return Ok(s.get(agent).into());
-            }
-
-            // 12. Let endOfLastMatch be 0.
-            let mut end_of_last_match = 0;
-
-            // 13. Let result be the empty String.
-            let mut result = std::string::String::with_capacity(subject.len());
-
-            // 14. For each element p of matchPositions, do
-            let functional_replace = functional_replace.scope(agent, gc.nogc());
-            for p in match_positions {
-                // b. let replacement be ? ToString(? Call(replaceValue, undefined, « searchString, 𝔽(p), string »)).
-                let replacement = call_function(
-                    agent,
-                    functional_replace.get(agent),
-                    Value::Undefined,
-                    Some(ArgumentsList::from_mut_slice(&mut [
-                        search_string_root.get(agent).into(),
-                        Number::from(p as u32).into(),
-                        s.get(agent).into(),
-                    ])),
-                    gc.reborrow(),
-                )
-                .unbind()?
-                .bind(gc.nogc());
-                let replacement = to_string(agent, replacement.unbind(), gc.reborrow())
-                    .unbind()?
-                    .bind(gc.nogc());
-
-                // a. Let preserved be the substring of string from endOfLastMatch to p.
-                let preserved = &subject[end_of_last_match..p];
-                // d. Set result to the string-concatenation of result, preserved, and replacement.
-                let replacement_str = replacement.to_string_lossy_(agent);
-                result.reserve(preserved.len() + replacement_str.len());
-                result.push_str(preserved);
-                result.push_str(&replacement_str);
-                end_of_last_match = p + search_length;
-            }
-
-            // 15. If endOfLastMatch < the length of string, set result to the string-concatenation of result and the substring of string from endOfLastMatch.
-            if end_of_last_match < subject.len() {
-                let preserved = &subject[end_of_last_match..];
-                result.push_str(preserved);
-            }
-
-            // 16. Return result.
-            return Ok(String::from_string(agent, result, gc.into_nogc()).into());
-        }
-
-        // 6. If functionalReplace is false, Set replaceValue to ? ToString(replaceValue).
-        let replace_string = to_string(agent, replace_value.get(agent), gc.reborrow())
-            .unbind()?
             .scope(agent, gc.nogc());
 
-        // Everything are strings and replaceValue has no "$" pattern:
-        // `"foo".replaceAll("o", "a")` => use rust's replace
-        if !replace_string.to_string_lossy(agent).contains('$') {
-            let result = s.to_string_lossy(agent).replace(
-                search_string_root.to_string_lossy(agent).deref(),
-                &replace_string.to_string_lossy(agent),
-            );
-            return Ok(String::from_string(agent, result, gc.into_nogc()).into());
-        }
+        // 5. Let functionalReplace be IsCallable(replaceValue).
+        // 6. If functionalReplace is false, Set replaceValue to ? ToString(replaceValue).
+        let replacer = Replacer::new(agent, replace_value, gc.reborrow()).unbind()?;
 
-        let (string_length, search_length, match_positions) = {
-            let string = s.to_string_lossy(agent);
-            let search_string = search_string_root.to_string_lossy(agent);
-            // 7. Let searchLength be the length of searchString.
-            let search_length = search_string.len();
-            // 8. Let advanceBy be max(1, searchLength).
-            // NOTE: For an empty searchString, advance by one code point so
-            // that the next position stays on a UTF-8 char boundary.
-            let advance_by = |position: usize| {
-                max(
-                    string[position..].chars().next().map_or(1, char::len_utf8),
-                    search_length,
-                )
-            };
-            // 9. Let matchPositions be a new empty List.
-            let mut match_positions: Vec<usize> = vec![];
-            // 10. Let position be StringIndexOf(string, searchString, 0).
-            let mut position = 0;
-            // 11. Repeat, while position is not not-found,
-            while let Some(pos) = string
-                .split_at_checked(position)
-                .and_then(|(_, str)| str.find(search_string.deref()))
-            {
-                // a. Append position to matchPositions.
-                match_positions.push(position + pos);
-                // b. Set position to StringIndexOf(string, searchString,
-                //    position + advanceBy).
-                position += pos + advance_by(position + pos);
-            }
-            (string.len(), search_length, match_positions)
-        };
-
-        // If none has found, return s.
-        if match_positions.is_empty() {
-            return Ok(s.get(agent).into());
-        }
-
-        // 12. Let endOfLastMatch be 0.
-        let mut end_of_last_match = 0;
-
-        // 13. Let result be the empty String.
-        let replace_length = replace_string.to_string_lossy(agent).len();
-        let mut result = std::string::String::with_capacity(
-            string_length + match_positions.len() * replace_length.saturating_sub(search_length),
-        );
-
-        // 14. For each element p of matchPositions, do
-        for p in match_positions {
-            // c. Else,
-            // i. Assert: replaceValue is a String.
-            // ii. Let captures be a new empty List.
-            // iii. Let replacement be ! GetSubstitution(searchString, string, p, captures, undefined, replaceValue).
-            let position = s.get(agent).utf16_index_(agent, p);
-            let replacement = get_substitution(
-                agent,
-                search_string_root.clone(),
-                s.clone(),
-                position,
-                vec![],
-                None,
-                replace_string.clone(),
-                gc.reborrow(),
-            )
-            .unbind()?
-            .bind(gc.nogc());
-
-            let string = s.to_string_lossy(agent);
-            // a. Let preserved be the substring of string from endOfLastMatch to p.
-            let preserved = &string[end_of_last_match..p];
-            // d. Set result to the string-concatenation of result, preserved, and replacement.
-            result.push_str(preserved);
-            result.push_str(&replacement.to_string_lossy_(agent));
-            // e. Set endOfLastMatch to p + searchLength.
-            end_of_last_match = p + search_length;
-        }
-
-        // 15. If endOfLastMatch < the length of string, then
-        if end_of_last_match < string_length {
-            // a. Set result to the string-concatenation of result and the substring of string from endOfLastMatch.
-            result.push_str(&s.to_string_lossy(agent)[end_of_last_match..]);
-        }
-
-        // 16. Return result.
-        Ok(String::from_string(agent, result, gc.into_nogc()).into())
+        // 7. Let searchLength be the length of searchString.
+        // 8. Let advanceBy be max(1, searchLength).
+        // 9. Let matchPositions be a new empty List.
+        // 10. Let position be StringIndexOf(s, searchString, 0).
+        // 11. Repeat, while position is not not-found,
+        replace_matches(agent, s, search_string, replacer, usize::MAX, gc)
     }
 
     /// ### [22.1.3.21 String.prototype.search ( regexp )](https://tc39.es/ecma262/#sec-string.prototype.search)
@@ -2222,16 +1902,14 @@ impl StringPrototype {
 
         // 12. If from ≥ to, return the empty String.
         // 13. Return the substring of S from from to to.
-        // `wtf8_substring` maps the UTF-16 bounds to WTF-8 and tolerates a bound
-        // that splits a surrogate pair (the spec'd lone-surrogate edge).
         let result = match (from, to) {
             (None, _) => String::EMPTY_STRING,
             (Some(0), None) => return Ok(s.into()),
             (Some(from_idx), None) => {
                 let len = s.utf16_len_(agent);
-                wtf8_substring(agent, s, from_idx, len, gc)
+                s.substring_(agent, from_idx..len, gc)
             }
-            (Some(from_idx), Some(to_idx)) => wtf8_substring(agent, s, from_idx, to_idx, gc),
+            (Some(from_idx), Some(to_idx)) => s.substring_(agent, from_idx..to_idx, gc),
         };
         Ok(result.into())
     }
@@ -2336,52 +2014,34 @@ impl StringPrototype {
         }
 
         // 8. Let separatorLength be the length of R.
-        let separator_length = r.len_(agent);
+        let separator_length = r.utf16_len_(agent);
+        let length = s.utf16_len_(agent);
+        let lim = lim as usize;
 
         // 9. If separatorLength = 0, then split into characters
         if separator_length == 0 {
-            let subject = s.to_string_lossy_(agent);
-            let head = subject.split("");
-
-            let mut results: Vec<Value> = head
-                .enumerate()
-                .skip(1) // Rust's split inserts an empty string in the beginning.
-                .take_while(|(i, _)| *i <= lim as usize)
-                .map(|(_, part)| SmallString::try_from(part).unwrap().into())
-                .collect();
-
-            // Remove the latest empty string if it's needed
-            if results.len() < lim as usize {
-                results.pop();
-            }
-
-            let results = Array::from_slice(agent, results.as_slice(), gc);
-            return Ok(results.into());
+            let results = (0..length.min(lim))
+                .map(|index| String::from_code_point(s.char_code_at_(agent, index)).into())
+                .collect::<Vec<Value>>();
+            return Ok(Array::from_slice(agent, results.as_slice(), gc).into());
         }
 
         // 10. If S is the empty String, return CreateArrayFromList(« S »).
-        let s = scoped_s.get(agent).bind(gc);
         if s.is_empty_string() {
-            let list: [Value; 1] = [s.unbind().into()];
-            return Ok(create_array_from_list(agent, &list, gc).into());
+            return Ok(create_array_from_list(agent, &[s.into()], gc).into());
         }
 
         // 11-17. Normal split
-        let subject = s.to_string_lossy_(agent);
-        let separator = r.to_string_lossy_(agent);
-        let head = subject
-            .split(separator.deref())
-            .take(lim as usize)
-            .map(|part| part.to_owned())
-            .collect::<Vec<_>>();
         let mut results: Vec<Value> = Vec::new();
-
-        for part in head {
-            results.push(Value::from_string(agent, part, gc));
+        let mut start = 0;
+        for end in s.find_all_(agent, r, 0, lim) {
+            results.push(s.substring_(agent, start..end, gc).into());
+            start = end + separator_length;
         }
-
-        let results = Array::from_slice(agent, results.as_slice(), gc);
-        Ok(results.into())
+        if results.len() < lim {
+            results.push(s.substring_(agent, start..length, gc).into());
+        }
+        Ok(Array::from_slice(agent, results.as_slice(), gc).into())
     }
 
     /// ### [22.1.3.24 String.prototype.startsWith ( searchString \[ , position \] )](https://tc39.es/ecma262/#sec-string.prototype.startswith)
@@ -2475,23 +2135,12 @@ impl StringPrototype {
 
         // 9. Let searchLength be the length of searchStr.
         // 10. If searchLength = 0, return true.
-        if search_str.len_(agent) == 0 {
-            return Ok(true.into());
-        }
         // 11. Let end be start + searchLength.
         // 12. If end > len, return false.
         // 13. Let substring be the substring of S from start to end.
         // 14. If substring is searchStr, return true.
         // 15. Return false.
-        let haystack_str = {
-            // Map the UTF-16 start to a WTF-8 byte offset; clamps out-of-range
-            // and rounds a surrogate split up, so it no longer panics.
-            let start = utf8_index_ceil(s, agent, start);
-            s.as_wtf8_(agent).slice_from(start).to_string_lossy()
-        };
-        Ok(haystack_str
-            .starts_with(search_str.to_string_lossy_(agent).deref())
-            .into())
+        Ok(s.starts_with_at_(agent, search_str, start).into())
     }
 
     /// ### [22.1.3.25 String.prototype.substring ( start, end )](https://tc39.es/ecma262/#sec-string.prototype.substring)
@@ -2581,13 +2230,11 @@ impl StringPrototype {
         // 9. Let to be max(finalStart, finalEnd).
         let to = final_start.max(final_end);
 
-        // 10. Return the substring of S from from to to. `wtf8_substring`
-        // tolerates a bound that splits a surrogate pair (yielding the spec'd
-        // lone surrogate) rather than panicking on the absent byte boundary.
+        // 10. Return the substring of S from from to to.
         let s = s.unbind();
         let gc = gc.into_nogc();
         let s = s.bind(gc);
-        Ok(wtf8_substring(agent, s, from, to, gc).into())
+        Ok(s.substring_(agent, from..to, gc).into())
     }
 
     /// ### [22.1.3.26 String.prototype.toLocaleLowerCase ( \[ reserved1 \[ , reserved2 \] \] )](https://tc39.es/ecma262/#sec-string.prototype.tolocalelowercase)
@@ -2610,8 +2257,9 @@ impl StringPrototype {
         // 4. Let lowerText be toLowercase(sText), according to the Unicode Default Case Conversion algorithm.
         // 5. Let L be [CodePointsToString](https://tc39.es/ecma262/#sec-codepointstostring)(lowerText).
         // 6. Return L.
-        let lower_case_string: std::string::String = s.to_string_lossy_(agent).to_lowercase();
-        Ok(String::from_string(agent, lower_case_string, gc.into_nogc()).into())
+        let lower_case_string =
+            map_scalar_text(s.as_wtf8_(agent), |text| text.to_lowercase().into());
+        Ok(String::from_wtf8_buf(agent, lower_case_string, gc.into_nogc()).into())
     }
 
     /// ### [22.1.3.27 String.prototype.toLocaleUpperCase ( \[ reserved1 \[ , reserved2 \] \] )](https://tc39.es/ecma262/#sec-string.prototype.tolocaleuppercase)
@@ -2634,8 +2282,9 @@ impl StringPrototype {
         // 4. Let upperText be toUppercase(sText), according to the Unicode Default Case Conversion algorithm.
         // 5. Let L be [CodePointsToString](https://tc39.es/ecma262/#sec-codepointstostring)(upperText).
         // 6. Return L.
-        let upper_case_string = s.to_string_lossy_(agent).to_uppercase();
-        Ok(String::from_string(agent, upper_case_string, gc.into_nogc()).into())
+        let upper_case_string =
+            map_scalar_text(s.as_wtf8_(agent), |text| text.to_uppercase().into());
+        Ok(String::from_wtf8_buf(agent, upper_case_string, gc.into_nogc()).into())
     }
 
     /// ### [22.1.3.28 String.prototype.toLowerCase ( )](https://tc39.es/ecma262/#sec-string.prototype.tolowercase)
@@ -2664,8 +2313,9 @@ impl StringPrototype {
         // 4. Let lowerText be toLowercase(sText), according to the Unicode Default Case Conversion algorithm.
         // 5. Let L be [CodePointsToString](https://tc39.es/ecma262/#sec-codepointstostring)(lowerText).
         // 6. Return L.
-        let lower_case_string = s.to_string_lossy_(agent).to_lowercase();
-        Ok(String::from_string(agent, lower_case_string, gc.into_nogc()).into())
+        let lower_case_string =
+            map_scalar_text(s.as_wtf8_(agent), |text| text.to_lowercase().into());
+        Ok(String::from_wtf8_buf(agent, lower_case_string, gc.into_nogc()).into())
     }
 
     /// ### [22.1.3.30 String.prototype.toUpperCase ( )](https://tc39.es/ecma262/#sec-string.prototype.touppercase)
@@ -2694,8 +2344,9 @@ impl StringPrototype {
         // 4. Let upperText be toUppercase(sText), according to the Unicode Default Case Conversion algorithm.
         // 5. Let L be [CodePointsToString](https://tc39.es/ecma262/#sec-codepointstostring)(upperText).
         // 6. Return L.
-        let upper_case_string = s.to_string_lossy_(agent).to_uppercase();
-        Ok(String::from_string(agent, upper_case_string, gc.into_nogc()).into())
+        let upper_case_string =
+            map_scalar_text(s.as_wtf8_(agent), |text| text.to_uppercase().into());
+        Ok(String::from_wtf8_buf(agent, upper_case_string, gc.into_nogc()).into())
     }
 
     /// ### [22.1.3.31 String.prototype.toWellFormed ( )](https://tc39.es/ecma262/#sec-string.prototype.towellformed)
@@ -2778,25 +2429,33 @@ impl StringPrototype {
 
         let s_str = s.to_string_lossy_(agent);
 
-        let t = match trim_where {
+        let (start, end) = match trim_where {
             // 3. If where is start, then
             //   a. Let T be the String value that is a copy of S with leading white space removed.
-            TrimWhere::Start => s_str.trim_start_matches(is_trimmable_whitespace),
+            TrimWhere::Start => (
+                s_str.len() - s_str.trim_start_matches(is_trimmable_whitespace).len(),
+                s_str.len(),
+            ),
             // 4. Else if where is end, then
             //   a. Let T be the String value that is a copy of S with trailing white space removed.
-            TrimWhere::End => s_str.trim_end_matches(is_trimmable_whitespace),
+            TrimWhere::End => (0, s_str.trim_end_matches(is_trimmable_whitespace).len()),
             // 5. Else,
             //   a. Assert: where is start+end.
             //   b. Let T be the String value that is a copy of S with both leading and trailing white space removed.
-            TrimWhere::StartAndEnd => s_str.trim_matches(is_trimmable_whitespace),
+            TrimWhere::StartAndEnd => {
+                let end = s_str.trim_end_matches(is_trimmable_whitespace).len();
+                let kept = s_str[..end].trim_start_matches(is_trimmable_whitespace);
+                (end - kept.len(), end)
+            }
         };
 
-        if t == s_str {
+        if start == 0 && end == s_str.len() {
             // No need to allocate a String if the string was not trimmed
             Ok(s.into())
         } else {
-            let t = String::from_string(agent, t.to_string(), gc);
-            Ok(t.into())
+            let mut t = Wtf8Buf::with_capacity(end - start);
+            t.push_wtf8(s.as_wtf8_(agent).slice(start, end));
+            Ok(String::from_wtf8_buf(agent, t, gc).into())
         }
     }
 
@@ -2945,12 +2604,12 @@ impl StringPrototype {
         let int_end = (int_start + int_length).min(size);
 
         // 11. Return the substring of S from intStart to intEnd.
-        // intStart/intEnd are UTF-16 indices; `wtf8_substring` maps them to
-        // WTF-8 bytes (the previous direct byte-index slice corrupted, and
-        // panicked on, any non-ASCII content).
         let gc = gc.into_nogc();
         let s = scoped_s.get(agent).bind(gc);
-        Ok(wtf8_substring(agent, s, int_start as usize, int_end as usize, gc).into())
+        Ok(
+            s.substring_(agent, int_start as usize..int_end as usize, gc)
+                .into(),
+        )
     }
 
     /// ### [B.2.2.2 String.prototype.anchor ( name )](https://tc39.es/ecma262/#sec-string.prototype.anchor)
@@ -3244,87 +2903,69 @@ impl StringPrototype {
     }
 }
 
-/// Build the substring `s[from..to)` addressed by **UTF-16** code-unit indices,
-/// as a new String. `from` and `to` must already be clamped to `0..=utf16_len`.
-///
-/// When a boundary lands in the middle of a surrogate pair, [`String::utf8_index_`]
-/// has no WTF-8 byte offset to return (the astral scalar is one 4-byte sequence,
-/// not two 3-byte surrogate sequences) and yields `None`. The spec'd result of
-/// such a split is a string carrying a *lone* surrogate at that edge, so widen to
-/// the nearest clean byte boundary and synthesize the exposed half. Slicing
-/// builtins used to `.unwrap()` that `None` and panic here instead.
-fn wtf8_substring<'gc>(
+fn string_buffer<'gc>(
     agent: &mut Agent,
-    s: String,
-    from: usize,
-    to: usize,
+    length: usize,
     gc: NoGcScope<'gc, '_>,
-) -> String<'gc> {
-    if from >= to {
-        return String::EMPTY_STRING;
+) -> JsResult<'gc, Wtf8Buf> {
+    let mut buffer = std::string::String::new();
+    if length > MAX_STRING_BYTES || buffer.try_reserve_exact(length).is_err() {
+        return Err(throw_invalid_string_length(agent, gc));
     }
-    // Left edge: clean byte offset, plus the lone *low* surrogate when `from`
-    // splits a pair (the latter half stays with the result).
-    let (byte_from, lead) = match s.utf8_index_(agent, from) {
-        Some(b) => (b, None),
-        None => (
-            s.utf8_index_(agent, from + 1)
-                .expect("char after a split is a boundary"),
-            Some(s.char_code_at_(agent, from)),
-        ),
-    };
-    // Right edge: clean byte offset, plus the lone *high* surrogate when `to`
-    // splits a pair (the former half stays with the result).
-    let (byte_to, trail) = match s.utf8_index_(agent, to) {
-        Some(b) => (b, None),
-        None => (
-            s.utf8_index_(agent, to - 1)
-                .expect("char before a split is a boundary"),
-            Some(s.char_code_at_(agent, to - 1)),
-        ),
-    };
-    let mut buf = Wtf8Buf::new();
-    if let Some(low) = lead {
-        buf.push(low);
-    }
-    if byte_from < byte_to {
-        buf.push_wtf8(s.as_wtf8_(agent).slice(byte_from, byte_to));
-    }
-    if let Some(high) = trail {
-        buf.push(high);
-    }
-    String::from_wtf8_buf(agent, buf, gc)
+    Ok(Wtf8Buf::from_string(buffer))
 }
 
-/// WTF-8 byte offset of UTF-16 position `pos`, for use as the *start* of a
-/// forward search region (or the end of `endsWith`'s prefix). `pos` is clamped
-/// to `0..=utf16_len`, so an out-of-range position maps to the string end rather
-/// than panicking. When `pos` splits a surrogate pair there is no byte boundary
-/// to return (the pair is one fused 4-byte sequence), so round *up* to the
-/// boundary after the pair: the lone low surrogate at `pos` is not byte-
-/// addressable, and a search starting there could only differ for a needle that
-/// begins with that lone half, which the fused storage cannot match anyway.
-fn utf8_index_ceil(s: String, agent: &Agent, pos: usize) -> usize {
-    let pos = pos.min(s.utf16_len_(agent));
-    match s.utf8_index_(agent, pos) {
-        Some(b) => b,
-        None => s
-            .utf8_index_(agent, pos + 1)
-            .expect("index after a split is a boundary"),
+fn replace_matches<'gc, 'scope>(
+    agent: &mut Agent,
+    string: Scoped<'scope, String<'static>>,
+    matched: Scoped<'scope, String<'static>>,
+    replacer: Replacer<'scope>,
+    limit: usize,
+    mut gc: GcScope<'gc, 'scope>,
+) -> JsResult<'gc, Value<'gc>> {
+    const BATCH: usize = 4096;
+    let match_length = matched.get(agent).utf16_len_(agent);
+    let length = string.get(agent).utf16_len_(agent);
+    let mut positions = string
+        .get(agent)
+        .find_all_(agent, matched.get(agent), 0, limit.min(BATCH));
+    if positions.is_empty() {
+        return Ok(string.get(agent).into());
     }
-}
-
-/// As [`utf8_index_ceil`] but rounds *down* to the boundary before a split pair.
-/// Used for `lastIndexOf`, where the offset bounds a backward search and a match
-/// start must stay `<= pos`; rounding up could admit a match starting past `pos`.
-fn utf8_index_floor(s: String, agent: &Agent, pos: usize) -> usize {
-    let pos = pos.min(s.utf16_len_(agent));
-    match s.utf8_index_(agent, pos) {
-        Some(b) => b,
-        None => s
-            .utf8_index_(agent, pos - 1)
-            .expect("index before a split is a boundary"),
+    let mut result = Wtf8Buf::with_capacity(string.get(agent).len_(agent));
+    let mut end_of_last_match = 0;
+    while let Some(&last) = positions.last() {
+        for &position in &positions {
+            string
+                .get(agent)
+                .push_range_(agent, &mut result, end_of_last_match..position);
+            let replaced = Replaced {
+                string: &string,
+                matched: &matched,
+                position,
+                captures: &[],
+                named_captures: None,
+            };
+            replacer
+                .push_replacement(agent, &mut result, replaced, gc.reborrow())
+                .unbind()?;
+            end_of_last_match = position + match_length;
+        }
+        if positions.len() < BATCH {
+            break;
+        }
+        let from = last + match_length.max(1);
+        positions = string
+            .get(agent)
+            .find_all_(agent, matched.get(agent), from, BATCH);
     }
+    string
+        .get(agent)
+        .push_range_(agent, &mut result, end_of_last_match..length);
+    if result.len() > MAX_STRING_BYTES {
+        return Err(throw_invalid_string_length(agent, gc.into_nogc()));
+    }
+    Ok(String::from_wtf8_buf(agent, result, gc.into_nogc()).into())
 }
 
 /// ### [22.1.3.17.1 StringPaddingBuiltinsImpl ( O, maxLength, fillString, placement )](https://tc39.es/ecma262/#sec-stringpaddingbuiltinsimpl)
@@ -3464,11 +3105,11 @@ fn string_pad<'gc>(
     //    concatenations of fillString truncated to length fillLen.
     let fill_count = fill_len / fill_string_len;
     let overflow_len = fill_len % fill_string_len;
-    let fill_buf = fill_string.as_wtf8_(agent);
-    let wtf8_index = fill_string
-        .utf8_index_(agent, overflow_len)
-        .unwrap_or(overflow_len * 3);
-    let mut buf = Wtf8Buf::with_capacity(s.len_(agent) + fill_count * fill_buf.len() + wtf8_index);
+    let length = fill_string
+        .len_(agent)
+        .saturating_mul(fill_count + 1)
+        .saturating_add(s.len_(agent));
+    let mut buf = string_buffer(agent, length, gc)?;
 
     // 6. If placement is start, return the string-concatenation of
     //    truncatedStringFiller and S.
@@ -3476,20 +3117,9 @@ fn string_pad<'gc>(
         buf.push_wtf8(s.as_wtf8_(agent));
     }
     for _ in 0..fill_count {
-        buf.push_wtf8(fill_buf);
+        buf.push_wtf8(fill_string.as_wtf8_(agent));
     }
-    if overflow_len > 0 {
-        for cp in char::decode_utf16(fill_buf.to_ill_formed_utf16().take(overflow_len)) {
-            match cp {
-                Ok(char) => buf.push_char(char),
-                // SAFETY: unpaired surrogates fail parsing, and they're in the
-                // CodePoint range.
-                Err(code) => buf.push(unsafe {
-                    CodePoint::from_u32_unchecked(code.unpaired_surrogate() as u32)
-                }),
-            }
-        }
-    }
+    fill_string.push_range_(agent, &mut buf, 0..overflow_len);
     // 7. Else, return the string-concatenation of S and truncatedStringFiller.
     if placement_start {
         buf.push_wtf8(s.as_wtf8_(agent));
@@ -3512,212 +3142,6 @@ pub(crate) fn to_zero_padded_decimal_string(
     let s = n.to_string();
     // 2. Return StringPad(S, minLength, "0", start).
     format!("{s:0>min_length$}")
-}
-
-/// ### [22.1.3.19.1 GetSubstitution ( matched, str, position, captures, namedCaptures, replacementTemplate )](https://tc39.es/ecma262/#sec-getsubstitution)
-///
-/// The abstract operation GetSubstitution takes arguments matched (a String),
-/// str (a String), position (a non-negative integer), captures (a List of
-/// either Strings or undefined), namedCaptures (an Object or undefined), and
-/// replacementTemplate (a String) and returns either a normal completion
-/// containing a String or a throw completion. For the purposes of this
-/// abstract operation, a decimal digit is a code unit in the inclusive
-/// interval from 0x0030 (DIGIT ZERO) to 0x0039 (DIGIT NINE).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn get_substitution<'gc, 'scope>(
-    agent: &mut Agent,
-    scoped_matched: Scoped<'scope, String>,
-    scoped_str: Scoped<'scope, String>,
-    position: usize,
-    scoped_captures: Vec<Option<Scoped<'scope, String>>>,
-    named_captures: Option<Object>,
-    scoped_replacement_template: Scoped<'scope, String>,
-    mut gc: GcScope<'gc, 'scope>,
-) -> JsResult<'gc, String<'gc>> {
-    let named_captures = named_captures.map(|c| c.scope(agent, gc.nogc()));
-    let str = scoped_str.to_string_lossy(agent);
-    // SAFETY: Scoped string data cannot be mutated or dropped.
-    let str = unsafe { core::mem::transmute::<&str, &'scope str>(str.as_ref()) };
-    let matched = scoped_matched.to_string_lossy(agent);
-    // SAFETY: Scoped string data cannot be mutated or dropped.
-    let matched = unsafe { core::mem::transmute::<&str, &'scope str>(matched.as_ref()) };
-    // 1. Let stringLength be the length of str.
-    // 2. Assert: position ≤ stringLength.
-    debug_assert!(position <= scoped_str.get(agent).utf16_len_(agent));
-    // Byte offset of the match position, for the `$\`` / `$'` substrings. A
-    // non-Unicode regress match can split a surrogate pair (no byte boundary),
-    // so round down rather than `.unwrap()`-panicking; it is only consulted by
-    // those two rare patterns, and exact for every non-split position.
-    let utf8_position = utf8_index_floor(scoped_str.get(agent), agent, position);
-    // 3. Let result be the empty String.
-    let mut result = Wtf8Buf::new();
-    // 4. Let templateRemainder be replacementTemplate.
-    let template_remainder = scoped_replacement_template.to_string_lossy(agent);
-    // SAFETY: Scoped string data cannot be mutated or dropped.
-    let mut template_remainder =
-        unsafe { core::mem::transmute::<&str, &'scope str>(template_remainder.as_ref()) };
-    // 5. Repeat, while templateRemainder is not the empty String,
-    while !template_remainder.is_empty() {
-        let template_remainder_bytes = template_remainder.as_bytes();
-        // a. NOTE: The following steps isolate ref (a prefix of
-        //    templateRemainder), determine refReplacement (its replacement),
-        //    and then append that replacement to result.
-        // h. Else,
-        // i. Let ref be the substring of templateRemainder from 0 to 1.
-        // ii. Let refReplacement be ref.
-        // Set up front and overwritten by the "$" pattern branches below.
-        // Takes one UTF-8 code point to stay on a char boundary.
-        let first_char_len = template_remainder
-            .chars()
-            .next()
-            .map_or(1, |c| c.len_utf8());
-        let mut r#ref = &template_remainder[..first_char_len];
-        let mut ref_replacement = std::borrow::Cow::Borrowed(r#ref);
-        if template_remainder_bytes[0] == b'$' && template_remainder_bytes.len() > 1 {
-            if template_remainder_bytes[1] == b'$' {
-                // b. If templateRemainder starts with "$$", then
-                // i. Let ref be "$$".
-                r#ref = "$$";
-                // ii. Let refReplacement be "$".
-                ref_replacement = "$".into();
-            } else if template_remainder_bytes[1] == b'`' {
-                // c. Else if templateRemainder starts with "$`", then
-                // i. Let ref be "$`".
-                r#ref = "$`";
-                // ii. Let refReplacement be the substring of str from 0 to position.
-                ref_replacement = str[0..utf8_position].into()
-            } else if template_remainder_bytes[1] == b'&' {
-                // d. Else if templateRemainder starts with "$&", then
-                // i. Let ref be "$&".
-                r#ref = "$&";
-                // ii. Let refReplacement be matched.
-                ref_replacement = matched.into();
-            } else if template_remainder_bytes[1] == b'\'' {
-                // e. Else if templateRemainder starts with "$'" (0x0024
-                //    (DOLLAR SIGN) followed by 0x0027 (APOSTROPHE)), then
-                // i. Let ref be "$'".
-                r#ref = "$'";
-                // ii. Let matchLength be the length of matched.
-                let match_length = scoped_matched.get(agent).utf16_len_(agent);
-                // iii. Let tailPos be position + matchLength.
-                let tail_pos = position.saturating_add(match_length);
-                // iv. Let refReplacement be the substring of str from
-                //     min(tailPos, stringLength).
-                // Note: positions are UTF-16 indexes; convert to a byte offset.
-                let utf8_tail_pos = utf8_index_floor(scoped_str.get(agent), agent, tail_pos);
-                ref_replacement = str[utf8_tail_pos..].into();
-                // v. NOTE: tailPos can exceed stringLength only if this
-                //    abstract operation was invoked by a call to the intrinsic
-                //    %Symbol.replace% method of %RegExp.prototype% on an
-                //    object whose "exec" property is not the intrinsic
-                //    %RegExp.prototype.exec%.
-            } else if template_remainder_bytes[1].is_ascii_digit() {
-                // f. Else if templateRemainder starts with "$" followed by 1
-                //    or more decimal digits, then
-                // i. If templateRemainder starts with "$" followed by 2 or
-                //    more decimal digits, let digitCount be 2; otherwise let
-                //    digitCount be 1.
-                let mut digit_count = if template_remainder_bytes.len() > 2
-                    && template_remainder_bytes[2].is_ascii_digit()
-                {
-                    2
-                } else {
-                    1
-                };
-                // ii. Let digits be the substring of templateRemainder from 1 to 1 + digitCount.
-                let mut digits = &template_remainder[1..1 + digit_count];
-                // iii. Let index be ℝ(StringToNumber(digits)).
-                let index: u8 = digits.parse().unwrap();
-                // iv. Assert: 0 ≤ index ≤ 99.
-                debug_assert!(index <= 99);
-                let mut index = index as usize;
-                // v. Let captureLen be the number of elements in captures.
-                let capture_len = scoped_captures.len();
-                // vi. If index > captureLen and digitCount = 2, then
-                if index > capture_len && digit_count == 2 {
-                    // 1. NOTE: When a two-digit replacement pattern specifies
-                    //    an index exceeding the count of capturing groups, it
-                    //    is treated as a one-digit replacement pattern
-                    //    followed by a literal digit.
-                    // 2. Set digitCount to 1.
-                    digit_count = 1;
-                    // 3. Set digits to the substring of digits from 0 to 1.
-                    digits = &digits[0..1];
-                    // 4. Set index to ℝ(StringToNumber(digits)).
-                    index = digits.parse::<u8>().unwrap() as usize;
-                }
-                // vii. Let ref be the substring of templateRemainder from 0 to
-                //      1 + digitCount.
-                r#ref = &template_remainder[0..1 + digit_count];
-                // viii. If 1 ≤ index ≤ captureLen, then
-                if 1 <= index && index <= capture_len {
-                    // 1. Let capture be captures[index - 1].
-                    let capture = scoped_captures[index - 1].clone();
-                    if let Some(capture) = capture {
-                        // 3. Else,
-                        // a. Let refReplacement be capture.
-                        ref_replacement = capture.to_string_lossy(agent).to_string().into();
-                    } else {
-                        // 2. If capture is undefined, then
-                        // a. Let refReplacement be the empty String.
-                        ref_replacement = "".into();
-                    }
-                } else {
-                    // ix. Else,
-                    // 1. Let refReplacement be ref.
-                    ref_replacement = r#ref.into();
-                }
-            } else if template_remainder_bytes[1] == b'<' {
-                // g. Else if templateRemainder starts with "$<", then
-                // i. Let gtPos be StringIndexOf(templateRemainder, ">", 0).
-                let gt_pos = template_remainder.find(">");
-                if let (Some(gt_pos), Some(named_captures)) = (gt_pos, named_captures.clone()) {
-                    // iii. Else,
-                    // 1. Let ref be the substring of templateRemainder from 0 to gtPos + 1.
-                    r#ref = &template_remainder[0..gt_pos + 1];
-                    // 2. Let groupName be the substring of templateRemainder from 2 to gtPos.
-                    let group_name = &template_remainder[2..gt_pos];
-                    let group_name = String::from_str(agent, group_name, gc.nogc());
-                    // 3. Assert: namedCaptures is an Object.
-                    // 4. Let capture be ? Get(namedCaptures, groupName).
-                    let capture = get(
-                        agent,
-                        named_captures.get(agent),
-                        group_name.to_property_key().unbind(),
-                        gc.reborrow(),
-                    )
-                    .unbind()?
-                    .bind(gc.nogc());
-                    // 5. If capture is undefined, then
-                    if capture.is_undefined() {
-                        // a. Let refReplacement be the empty String.
-                        ref_replacement = "".into();
-                    } else {
-                        // 6. Else,
-                        // a. Let refReplacement be ? ToString(capture).
-                        let capture = to_string(agent, capture.unbind(), gc.reborrow())
-                            .unbind()?
-                            .bind(gc.nogc());
-                        ref_replacement = capture.to_string_lossy_(agent).to_string().into();
-                    }
-                } else {
-                    // ii. If gtPos is not-found or namedCaptures is undefined, then
-                    // 1. Let ref be "$<".
-                    r#ref = "$<";
-                    // 2. Let refReplacement be ref.
-                    ref_replacement = r#ref.into();
-                }
-            }
-        }
-        // i. Let refLength be the length of ref.
-        let ref_length = r#ref.len();
-        // j. Set templateRemainder to the substring of templateRemainder from refLength.
-        template_remainder = &template_remainder[ref_length..];
-        // k. Set result to the string-concatenation of result and refReplacement.
-        result.push_str(&ref_replacement);
-    }
-    // 6. Return result.
-    Ok(String::from_wtf8_buf(agent, result, gc.into_nogc()))
 }
 
 /// ### [22.1.3.35.1 ThisStringValue ( value )](https://tc39.es/ecma262/#sec-thisstringvalue)
@@ -3852,6 +3276,7 @@ enum TrimWhere {
     StartAndEnd,
 }
 
+#[derive(Clone, Copy)]
 enum NormalizeForm {
     Nfc,
     Nfd,

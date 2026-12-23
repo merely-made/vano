@@ -4,8 +4,12 @@
 
 include!(concat!(env!("OUT_DIR"), "/builtin_strings.rs"));
 mod data;
+mod search;
+mod utf16;
 
 pub(crate) use data::*;
+pub(crate) use search::*;
+pub(crate) use utf16::*;
 
 pub use small_string::SmallString;
 

@@ -3,21 +3,21 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use oxc_ast::ast::RegExpFlags;
-use wtf8::{CodePoint, Wtf8Buf};
+use wtf8::Wtf8Buf;
 
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
-        BuiltinIntrinsic, ExceptionType, Function, JsError, JsResult, Number, Object, PropertyKey,
-        PropertyLookupCache, ProtoIntrinsics, Realm, String, TryGetResult, Value,
-        advance_string_index, array_create, builders::OrdinaryObjectBuilder, call_function,
-        construct, create_reg_exp_string_iterator, get, get_substitution, is_callable,
-        length_of_array_like, reg_exp_builtin_exec, reg_exp_builtin_test, reg_exp_exec,
-        reg_exp_test, require_internal_slot_reg_exp, same_value, set, species_constructor,
-        to_boolean, to_integer_or_infinity, to_length, to_object, to_string, to_uint32,
-        try_create_data_property_or_throw, try_get, unwrap_try,
+        BuiltinIntrinsic, ExceptionType, JsError, JsResult, MAX_STRING_BYTES, Number, Object,
+        PropertyKey, PropertyLookupCache, ProtoIntrinsics, Realm, Replaced, Replacer, String,
+        TryGetResult, Value, advance_string_index, array_create, builders::OrdinaryObjectBuilder,
+        construct, create_reg_exp_string_iterator, get, length_of_array_like, reg_exp_builtin_exec,
+        reg_exp_builtin_test, reg_exp_exec, reg_exp_test, require_internal_slot_reg_exp,
+        same_value, set, species_constructor, throw_invalid_string_length, to_boolean,
+        to_integer_or_infinity, to_length, to_string, to_uint32, try_create_data_property_or_throw,
+        try_get, unwrap_try,
     },
-    engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped},
+    engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::{IntrinsicFunctionIndexes, WellKnownSymbols},
 };
 
@@ -40,24 +40,6 @@ impl Builtin for RegExpPrototypeGetDotAll {
     const BEHAVIOUR: Behaviour = Behaviour::Regular(RegExpPrototype::get_dot_all);
 }
 impl BuiltinGetter for RegExpPrototypeGetDotAll {}
-
-/// Append the UTF-16 code-unit `range` of `units` to `buf` as WTF-8. Unlike a
-/// WTF-8 byte slice, this can represent a lone surrogate, so it tolerates a
-/// `range` boundary that splits a surrogate pair (which a non-Unicode regress
-/// match can produce). Used by `@@replace` / `@@split` for the inter-match
-/// segments of the subject string.
-fn push_code_units(buf: &mut Wtf8Buf, units: &[u16], range: core::ops::Range<usize>) {
-    for cp in char::decode_utf16(units[range].iter().copied()) {
-        match cp {
-            Ok(c) => buf.push_char(c),
-            // SAFETY: decode_utf16 only errors on an unpaired surrogate, which
-            // is a valid WTF-8 CodePoint.
-            Err(e) => {
-                buf.push(unsafe { CodePoint::from_u32_unchecked(e.unpaired_surrogate() as u32) })
-            }
-        }
-    }
-}
 
 struct RegExpPrototypeGetFlags;
 impl Builtin for RegExpPrototypeGetFlags {
@@ -753,34 +735,10 @@ impl RegExpPrototype {
             .scope(agent, gc.nogc());
         // 4. Let lengthS be the length of S.
         let length_s = s.get(agent).utf16_len_(agent);
-        #[derive(Clone)]
-        enum ReplaceValue<'a> {
-            Functional(Scoped<'a, Function<'static>>),
-            String(Scoped<'a, String<'static>>),
-        }
         // 5. Let functionalReplace be IsCallable(replaceValue).
-        let (replace_value, functional_replace) = if let Some(functional_replace) =
-            is_callable(replace_value.get(agent), gc.nogc())
-        {
-            // SAFETY: replace_value is not shared.
-            (
-                ReplaceValue::Functional(unsafe {
-                    replace_value.replace_self(agent, functional_replace.unbind())
-                }),
-                true,
-            )
-        } else {
-            // 6. If functionalReplace is false, then
-            // a. Set replaceValue to ? ToString(replaceValue).
-            let string = to_string(agent, replace_value.get(agent), gc.reborrow())
-                .unbind()?
-                .bind(gc.nogc());
-            // SAFETY: replace_value is not shared.
-            (
-                ReplaceValue::String(unsafe { replace_value.replace_self(agent, string.unbind()) }),
-                false,
-            )
-        };
+        // 6. If functionalReplace is false, then
+        // a. Set replaceValue to ? ToString(replaceValue).
+        let replacer = Replacer::new(agent, replace_value, gc.reborrow()).unbind()?;
         // 7. Let flags be ? ToString(? Get(rx, "flags")).
         let flags = get(
             agent,
@@ -878,12 +836,6 @@ impl RegExpPrototype {
         }
         // 13. Let accumulatedResult be the empty String.
         let mut accumulated_result = Wtf8Buf::new();
-        // Snapshot S as UTF-16 code units so the inter-match spans can be
-        // copied by code-unit range. regress (non-Unicode mode) can match at a
-        // position that splits a surrogate pair, so a WTF-8 byte slice would
-        // have no boundary there; pushing code units yields the spec'd lone
-        // surrogate instead of panicking.
-        let units: Vec<u16> = s.get(agent).as_wtf8_(agent).to_ill_formed_utf16().collect();
         // 14. Let nextSourcePosition be 0.
         let mut next_source_position = 0;
         // 15. For each element result of results, do
@@ -919,8 +871,7 @@ impl RegExpPrototype {
             // f. Set position to the result of clamping position between 0 and lengthS.
             let position = position.into_i64().clamp(0, length_s as i64) as usize;
             // g. Let captures be a new empty List.
-            let mut captures =
-                Vec::with_capacity(n_captures as usize + if functional_replace { 3 } else { 0 });
+            let mut captures = Vec::new();
             // h. Let n be 1.
             // i. Repeat, while n ≤ nCaptures,
             for n in 1..=n_captures {
@@ -961,103 +912,52 @@ impl RegExpPrototype {
             )
             .unbind()?
             .bind(gc.nogc());
-            // k. If functionalReplace is true, then
-            let replacement_string = match replace_value.clone() {
-                ReplaceValue::Functional(replace_value) => {
-                    // i. Let replacerArgs be the list-concatenation of
-                    //    « matched », captures, and « 𝔽(position), S ».
-                    let mut replacer_args = captures
-                        .into_iter()
-                        .map(|s| {
-                            s.map_or(Value::Undefined, |s| s.get(agent).bind(gc.nogc()).into())
-                        })
-                        .collect::<Vec<_>>();
-                    replacer_args.insert(0, matched.get(agent).into());
-                    replacer_args.push(Number::try_from(position).unwrap().into());
-                    // ii. If namedCaptures is not undefined, then
-                    if !named_captures.is_undefined() {
-                        // 1. Append namedCaptures to replacerArgs.
-                        replacer_args.push(named_captures);
-                    }
-                    // iii. Let replacementValue be ? Call(replaceValue, undefined, replacerArgs).
-                    let replacement_value = call_function(
-                        agent,
-                        replace_value.get(agent),
-                        Value::Undefined,
-                        Some(ArgumentsList::from_mut_slice(&mut replacer_args.unbind())),
-                        gc.reborrow(),
-                    )
-                    .unbind()?
-                    .bind(gc.nogc());
-                    // iv. Let replacementString be ? ToString(replacementValue).
-                    to_string(agent, replacement_value.unbind(), gc.reborrow())
-                        .unbind()?
-                        .bind(gc.nogc())
-                }
-                ReplaceValue::String(replace_value) => {
-                    // l. Else,
-                    // i. If namedCaptures is not undefined, then
-                    let named_captures = if named_captures.is_undefined() {
-                        None
-                    } else {
-                        // 1. Set namedCaptures to ? ToObject(namedCaptures).
-                        Some(
-                            to_object(agent, named_captures, gc.nogc())
-                                .unbind()?
-                                .bind(gc.nogc()),
-                        )
-                    };
-                    // ii. Let replacementString be
-                    //     ? GetSubstitution(
-                    get_substitution(
-                        agent,
-                        // matched,
-                        matched,
-                        // S,
-                        s.clone(),
-                        // position,
-                        position,
-                        // captures,
-                        captures,
-                        // namedCaptures,
-                        named_captures.unbind(),
-                        // replaceValue
-                        replace_value,
-                        gc.reborrow(),
-                    )
-                    .unbind()?
-                    .bind(gc.nogc())
-                    // ).
-                }
-            };
+            let named_captures =
+                (!named_captures.is_undefined()).then(|| named_captures.scope(agent, gc.nogc()));
             // m. If position ≥ nextSourcePosition, then
-            if position >= next_source_position {
-                // i. NOTE: position should not normally move backwards. If it
-                //    does, it is an indication of an ill-behaving RegExp
-                //    subclass or use of an access triggered side-effect to
-                //    change the global flag or other characteristics of rx. In
-                //    such cases, the corresponding substitution is ignored.
+            // i. NOTE: position should not normally move backwards. If it
+            //    does, it is an indication of an ill-behaving RegExp
+            //    subclass or use of an access triggered side-effect to
+            //    change the global flag or other characteristics of rx. In
+            //    such cases, the corresponding substitution is ignored.
+            let mut ignored = Wtf8Buf::new();
+            let target = if position >= next_source_position {
                 // ii. Set accumulatedResult to the string-concatenation of
                 //     accumulatedResult, the substring of S from
                 //     nextSourcePosition to position, and replacementString.
-                push_code_units(
+                s.get(agent).push_range_(
+                    agent,
                     &mut accumulated_result,
-                    &units,
                     next_source_position..position,
                 );
-                accumulated_result.push_wtf8(replacement_string.as_wtf8_(agent));
                 // iii. Set nextSourcePosition to position + matchLength.
                 next_source_position = position + match_length;
-            }
+                &mut accumulated_result
+            } else {
+                &mut ignored
+            };
+            let replaced = Replaced {
+                string: &s,
+                matched: &matched,
+                position,
+                captures: &captures,
+                named_captures,
+            };
+            replacer
+                .push_replacement(agent, target, replaced, gc.reborrow())
+                .unbind()?;
         }
         // 16. If nextSourcePosition ≥ lengthS, return accumulatedResult.
         if next_source_position < length_s {
             // 17. Append the substring of S from nextSourcePosition to the end.
-            push_code_units(
+            s.get(agent).push_range_(
+                agent,
                 &mut accumulated_result,
-                &units,
                 next_source_position..length_s,
             );
+        }
+        if accumulated_result.len() > MAX_STRING_BYTES {
+            return Err(throw_invalid_string_length(agent, gc.into_nogc()));
         }
         Ok(String::from_wtf8_buf(agent, accumulated_result, gc.into_nogc()).into())
     }
@@ -1357,11 +1257,6 @@ impl RegExpPrototype {
         }
         // 16. Let size be the length of S.
         let size = s.get(agent).utf16_len_(agent);
-        // Snapshot S as UTF-16 code units; segments are copied by code-unit
-        // range (a non-Unicode regress match can split a surrogate pair, which a
-        // WTF-8 byte slice cannot address — push code units to get the lone
-        // surrogate instead of panicking).
-        let units: Vec<u16> = s.get(agent).as_wtf8_(agent).to_ill_formed_utf16().collect();
         // 17. Let p be 0.
         let mut p = 0;
         // 18. Let q be p.
@@ -1411,9 +1306,7 @@ impl RegExpPrototype {
                     // iv. Else,
                     let a_local = a.get(agent).bind(gc.nogc());
                     // 1. Let T be the substring of S from p to q (by code unit).
-                    let mut t_buf = Wtf8Buf::new();
-                    push_code_units(&mut t_buf, &units, p..q);
-                    let t = String::from_wtf8_buf(agent, t_buf, gc.nogc());
+                    let t = s.get(agent).substring_(agent, p..q, gc.nogc());
                     // 2. Perform ! CreateDataPropertyOrThrow(A, ! ToString(𝔽(lengthA)), T).
                     if let Err(err) = a_local.push(agent, t.into()) {
                         return Err(agent.throw_allocation_exception(err, gc.into_nogc()));
@@ -1475,9 +1368,7 @@ impl RegExpPrototype {
             a.push(agent, String::EMPTY_STRING.into())
         } else {
             // 20. Let T be the substring of S from p to size (by code unit).
-            let mut t_buf = Wtf8Buf::new();
-            push_code_units(&mut t_buf, &units, p..size);
-            let t = String::from_wtf8_buf(agent, t_buf, gc);
+            let t = s.get(agent).substring_(agent, p..size, gc);
             // 21. Perform ! CreateDataPropertyOrThrow(A, ! ToString(𝔽(lengthA)), T).
             a.push(agent, t.into())
         };

@@ -2,11 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use core::{cell::OnceCell, hash::Hash, num::NonZeroUsize};
+use core::{cell::OnceCell, hash::Hash};
 use std::borrow::Cow;
 
 use wtf8::{CodePoint, Wtf8, Wtf8Buf};
 
+use super::{CodeUnits, Utf16View};
 use crate::heap::{CompactionLists, HeapMarkAndSweep, WorkQueues};
 
 // HeapString marks its own bit at discovery, relying on this record having
@@ -39,13 +40,7 @@ impl Eq for StringRecord {}
 #[derive(Debug, Clone)]
 pub(crate) enum IndexMapping {
     Ascii,
-    NonAscii {
-        /// Mapping from UTF-16 indices to indices in the UTF-8 representation.
-        /// When the UTF-16 character would be the second character in a
-        /// surrogate pair, it maps to None because there is no corresponding
-        /// UTF-8 index.
-        mapping: Box<[Option<NonZeroUsize>]>,
-    },
+    NonAscii(Utf16View),
 }
 
 #[derive(Debug, Clone)]
@@ -80,71 +75,29 @@ impl StringRecord {
 
     fn index_mapping(&self) -> &IndexMapping {
         self.mapping.get_or_init(|| {
-            fn is_surrogate_pair(cp: CodePoint) -> bool {
-                let code = cp.to_u32();
-                (code & !0xFFFF) > 0
-            }
-
-            let Some((mut idx, _)) = self
-                .as_bytes()
-                .iter()
-                .enumerate()
-                .find(|(_, ch)| !ch.is_ascii())
-            else {
+            if self.as_bytes().is_ascii() {
                 return IndexMapping::Ascii;
-            };
-
-            // All indices less than `idx` map to ASCII bytes, so all UTF-16
-            // indices less *or equal* than `idx` map to that same UTF-8 index
-            let mut mapping: Vec<Option<NonZeroUsize>> = (0..=idx).map(NonZeroUsize::new).collect();
-
-            let mut buf = [0u8; 4];
-            let mut iter = self.as_wtf8().slice_from(idx).code_points();
-
-            // SAFETY: We
-            let ch = unsafe { iter.next().unwrap_unchecked() };
-
-            if is_surrogate_pair(ch) {
-                mapping.push(None);
             }
-
-            if let Some(ch) = ch.to_char() {
-                idx += ch.encode_utf8(&mut buf).len();
-            } else {
-                // Lone surrogate; these always take 3 bytes in WTF-8.
-                idx += 3;
-            }
-
-            assert_ne!(idx, 0);
-            for ch in iter {
-                mapping.push(NonZeroUsize::new(idx));
-                if is_surrogate_pair(ch) {
-                    mapping.push(None);
-                }
-                if let Some(ch) = ch.to_char() {
-                    idx += ch.encode_utf8(&mut buf).len();
-                } else {
-                    // Lone surrogate; these always take 3 bytes in WTF-8.
-                    idx += 3;
-                }
-            }
-
-            assert!(
-                mapping.len() <= Self::MAX_UTF16_LENGTH,
-                "String is too long."
-            );
-
-            IndexMapping::NonAscii {
-                mapping: mapping.into_boxed_slice(),
-            }
+            let view = Utf16View::new(self.as_wtf8());
+            assert!(view.len() <= Self::MAX_UTF16_LENGTH, "String is too long.");
+            IndexMapping::NonAscii(view)
         })
+    }
+
+    pub(crate) fn code_units(&self) -> CodeUnits<'_> {
+        match self.index_mapping() {
+            IndexMapping::Ascii => {
+                CodeUnits::Ascii(unsafe { core::str::from_utf8_unchecked(self.as_bytes()) })
+            }
+            IndexMapping::NonAscii(view) => CodeUnits::Utf16(view.units()),
+        }
     }
 
     /// Get the WTF-16 length of the string.
     pub(crate) fn utf16_len(&self) -> usize {
         match self.index_mapping() {
             IndexMapping::Ascii => self.len(),
-            IndexMapping::NonAscii { mapping } => mapping.len(),
+            IndexMapping::NonAscii(view) => view.len(),
         }
     }
 
@@ -152,137 +105,35 @@ impl StringRecord {
     ///
     /// This is equivalent to the JavaScript `string.charCodeAt(idx)` method.
     pub(crate) fn char_code_at(&self, idx: usize) -> CodePoint {
-        let (utf8_idx, take_latter_half): (usize, bool) = if idx != 0 {
-            match self.index_mapping() {
-                IndexMapping::Ascii => {
-                    // SAFETY: ASCII is always valid CodePoints.
-                    return unsafe { CodePoint::from_u32_unchecked(self.as_bytes()[idx] as u32) };
-                }
-                IndexMapping::NonAscii { mapping } => {
-                    match mapping[idx] {
-                        Some(idx) => (idx.into(), false),
-                        None => {
-                            // A None entry marks the latter half of a surrogate
-                            // pair; its former half sits at the previous UTF-16
-                            // index. That half's byte offset is a NonZeroUsize,
-                            // except a pair leading the string sits at byte 0 —
-                            // which NonZeroUsize can't hold and stores as None, so
-                            // map None back to 0. (Unwrapping it panicked on
-                            // `charCodeAt(1)` of a string starting with a non-BMP
-                            // character.)
-                            // SAFETY: idx is not 0 (handled above).
-                            let prev = unsafe { idx.unchecked_sub(1) };
-                            (mapping[prev].map_or(0, NonZeroUsize::get), true)
-                        }
-                    }
-                }
-            }
-        } else {
-            (0, false)
+        let unit = match self.index_mapping() {
+            IndexMapping::Ascii => u32::from(self.as_bytes()[idx]),
+            IndexMapping::NonAscii(view) => u32::from(view.units()[idx]),
         };
-        let char = self
-            .as_wtf8()
-            .slice_from(utf8_idx)
-            .code_points()
-            .next()
-            .unwrap();
-        let code = char.to_u32();
-        if (code & 0xFFFF) == code {
-            // Single-char character.
-            return char;
-        }
-        let char = char
-            .to_char()
-            .expect("Surrogate pair did not map to a char");
-        let encoded = &mut [0; 2];
-        let enc = char.encode_utf16(encoded);
-        // Note: since this is a surrogate pair, it should always
-        // encode into two u16s.
-        debug_assert_eq!(enc.len(), 2);
-        let surrogate = encoded[if take_latter_half { 1 } else { 0 }];
         // SAFETY: 0..0xFFFF is always less than 0x10FFFF.
-        unsafe { CodePoint::from_u32_unchecked(surrogate as u32) }
+        unsafe { CodePoint::from_u32_unchecked(unit) }
     }
 
     pub(crate) fn utf8_index(&self, utf16_idx: usize) -> Option<usize> {
         if utf16_idx == 0 {
-            Some(0)
-        } else {
-            match self.index_mapping() {
-                IndexMapping::Ascii => {
-                    assert!(utf16_idx <= self.len());
-                    Some(utf16_idx)
-                }
-                IndexMapping::NonAscii { mapping } => {
-                    if utf16_idx == mapping.len() {
-                        Some(self.len())
-                    } else {
-                        mapping[utf16_idx].map(NonZeroUsize::get)
-                    }
-                }
+            return Some(0);
+        }
+        match self.index_mapping() {
+            IndexMapping::Ascii => {
+                assert!(utf16_idx <= self.len());
+                Some(utf16_idx)
             }
+            IndexMapping::NonAscii(view) => view.utf8_index(utf16_idx),
         }
     }
 
     pub(crate) fn utf16_index(&self, utf8_idx: usize) -> usize {
+        assert!(utf8_idx <= self.len());
         if utf8_idx == 0 {
-            0
-        } else {
-            assert!(utf8_idx <= self.len());
-            match self.index_mapping() {
-                IndexMapping::Ascii => utf8_idx,
-                IndexMapping::NonAscii { mapping } => {
-                    if utf8_idx == self.len() {
-                        return mapping.len();
-                    }
-
-                    // Binary search `mapping`. We start at `utf8_idx` though,
-                    // if it's in range.
-                    let mut range = if utf8_idx >= mapping.len() {
-                        0..mapping.len()
-                    } else {
-                        let mut pivot = utf8_idx;
-                        if mapping[pivot].is_none() {
-                            pivot -= 1;
-                        }
-                        match mapping[pivot].unwrap().get().cmp(&utf8_idx) {
-                            core::cmp::Ordering::Less => pivot..mapping.len(),
-                            core::cmp::Ordering::Equal => return pivot,
-                            core::cmp::Ordering::Greater => 0..pivot,
-                        }
-                    };
-
-                    loop {
-                        let mut pivot = (range.start + range.end) / 2;
-                        if mapping[pivot].is_none() {
-                            pivot -= 1;
-                        }
-                        debug_assert!(range.contains(&pivot));
-
-                        // Since we're adjusting the pivot due to None elements
-                        // (i.e. surrogates), we might get stuck in an infinite
-                        // loop if pivot is the start of the range. In this
-                        // case, we walk through the range we know is valid.
-                        if pivot == range.start {
-                            for i in range {
-                                if mapping[i].is_some() && mapping[i].unwrap().get() == utf8_idx {
-                                    return i;
-                                }
-                            }
-                            unreachable!();
-                        }
-
-                        let new_range = match mapping[pivot].unwrap().get().cmp(&utf8_idx) {
-                            core::cmp::Ordering::Less => pivot..range.end,
-                            core::cmp::Ordering::Equal => return pivot,
-                            core::cmp::Ordering::Greater => range.start..pivot,
-                        };
-                        assert_ne!(range, new_range);
-
-                        range = new_range;
-                    }
-                }
-            }
+            return 0;
+        }
+        match self.index_mapping() {
+            IndexMapping::Ascii => utf8_idx,
+            IndexMapping::NonAscii(view) => view.utf16_index(utf8_idx),
         }
     }
 
@@ -290,53 +141,12 @@ impl StringRecord {
     ///
     /// This is equivalent to the JavaScript `string.codePointAt(idx)` method.
     pub(crate) fn code_point_at(&self, utf16_idx: usize) -> CodePoint {
-        assert!(utf16_idx <= self.utf16_len());
-        let mapping = match self.index_mapping() {
+        match self.index_mapping() {
             // SAFETY: ASCII is all valid CodePoints.
-            IndexMapping::Ascii => {
-                return unsafe { CodePoint::from_u32_unchecked(self.as_bytes()[utf16_idx] as u32) };
-            }
-            IndexMapping::NonAscii { mapping } => mapping,
-        };
-        if utf16_idx == 0 {
-            let char = self.as_wtf8().code_points().next().unwrap();
-            return char;
-        }
-        match mapping[utf16_idx] {
-            Some(wtf8_idx) => {
-                let wtf8_index: usize = wtf8_idx.into();
-                self.as_wtf8()
-                    .slice_from(wtf8_index)
-                    .code_points()
-                    .next()
-                    .unwrap()
-            }
-            None => {
-                // Matched None; this is the second code unit in a surrogate
-                // pair. Its former half sits at the previous UTF-16 index, whose
-                // byte offset is stored as a NonZeroUsize — or None for a pair
-                // leading the string (byte 0, which NonZeroUsize can't hold), so
-                // map None back to 0. (Unwrapping it panicked on `codePointAt(1)`
-                // of a string starting with a non-BMP character.)
-                let wtf8_index: usize = mapping[utf16_idx - 1].map_or(0, NonZeroUsize::get);
-                let char = self
-                    .as_wtf8()
-                    .slice_from(wtf8_index)
-                    .code_points()
-                    .next()
-                    .unwrap();
-                let char = char
-                    .to_char()
-                    .expect("Surrogate pair did not map to a char");
-                let encoded = &mut [0; 2];
-                let encoded = char.encode_utf16(encoded);
-                // Note: since this is a surrogate pair, it should always
-                // encode into two u16s.
-                debug_assert_eq!(encoded.len(), 2);
-                let surrogate = encoded[1];
-                // SAFETY: 0..0xFFFF is always less than 0x10FFFF.
-                unsafe { CodePoint::from_u32_unchecked(surrogate as u32) }
-            }
+            IndexMapping::Ascii => unsafe {
+                CodePoint::from_u32_unchecked(self.as_bytes()[utf16_idx] as u32)
+            },
+            IndexMapping::NonAscii(view) => view.code_point_at(utf16_idx),
         }
     }
 
