@@ -6,7 +6,7 @@
 
 #![allow(unknown_lints, can_use_no_gc_scope)]
 
-use std::{ops::Deref, sync::LazyLock, thread, time::Duration};
+use std::{ops::Deref, rc::Rc, sync::LazyLock, thread, time::Duration};
 
 // Record the start time of the program.
 // To be used for the `now` function for time measurement.
@@ -15,7 +15,7 @@ static START_TIME: LazyLock<std::time::Instant> = LazyLock::new(std::time::Insta
 use nova_vm::{
     ecmascript::{
         Agent, AgentOptions, ArgumentsList, Behaviour, BigInt, BuiltinFunctionArgs, ExceptionType,
-        Function, GcAgent, InternalMethods, JsResult, Number, Object, OrdinaryObject,
+        Function, GcAgent, HostDefined, InternalMethods, JsResult, Number, Object, OrdinaryObject,
         PropertyDescriptor, PropertyKey, RegularFn, SharedArrayBuffer, String, Value,
         create_builtin_function, parse_script, script_evaluation, unwrap_try,
     },
@@ -236,6 +236,43 @@ pub fn initialize_global_object_with_internals(agent: &mut Agent, global: Object
         Ok(realm.global_object(agent).unbind().into())
     }
 
+    /// `evalScript` function
+    fn eval_script<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let Ok(source_text) = String::try_from(args.get(0)) else {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "expected script source to be a string",
+                gc.into_nogc(),
+            ));
+        };
+        let realm = agent.current_realm(gc.nogc());
+        // Modules that the script imports are found from the working directory.
+        let path = std::env::current_dir()
+            .unwrap_or_default()
+            .join("evalScript");
+        let host_defined: HostDefined = Rc::new(path);
+        match parse_script(
+            agent,
+            source_text,
+            realm,
+            false,
+            Some(host_defined),
+            gc.nogc(),
+        ) {
+            Ok(script) => script_evaluation(agent, script.unbind(), gc),
+            Err(errors) => Err(agent.throw_exception(
+                ExceptionType::SyntaxError,
+                errors[0].message.to_string(),
+                gc.into_nogc(),
+            )),
+        }
+    }
+
     /// `detachArrayBuffer` function
     fn detach_array_buffer<'gc>(
         agent: &mut Agent,
@@ -289,6 +326,7 @@ pub fn initialize_global_object_with_internals(agent: &mut Agent, global: Object
         1,
         gc,
     );
+    create_obj_func(agent, nova_obj, "evalScript", eval_script, 1, gc);
     create_obj_func(agent, nova_obj, "gc", run_gc, 0, gc);
 
     let abstract_module_source = agent.current_realm(gc).abstract_module_source(agent);
