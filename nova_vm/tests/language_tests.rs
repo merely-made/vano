@@ -457,3 +457,8 @@ fn async_iterator_close_tests() {
 fn iteration_values_tests() {
     run_test_file("iterationValues.test.js");
 }
+
+#[test]
+fn function_caller_tests() {
+    run_test_file("functionCaller.test.js");
+}

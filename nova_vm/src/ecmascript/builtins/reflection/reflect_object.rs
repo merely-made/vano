@@ -16,7 +16,7 @@ use crate::{
 
 pub(crate) struct ReflectObject;
 
-struct ReflectObjectApply;
+pub(crate) struct ReflectObjectApply;
 impl Builtin for ReflectObjectApply {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.apply;
 

@@ -32,7 +32,7 @@ use super::{ArgumentsList, Behaviour, Builtin, BuiltinIntrinsic, ordinary::Prope
 
 pub(crate) struct GlobalObject;
 
-struct GlobalObjectEval;
+pub(crate) struct GlobalObjectEval;
 impl Builtin for GlobalObjectEval {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.eval;
     const LENGTH: u8 = 1;

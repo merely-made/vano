@@ -34,7 +34,7 @@ impl BuiltinIntrinsicConstructor for FunctionPrototype {
     const INDEX: IntrinsicConstructorIndexes = IntrinsicConstructorIndexes::FunctionPrototype;
 }
 
-struct FunctionPrototypeApply;
+pub(crate) struct FunctionPrototypeApply;
 impl Builtin for FunctionPrototypeApply {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.apply;
 
@@ -52,7 +52,7 @@ impl Builtin for FunctionPrototypeBind {
     const BEHAVIOUR: Behaviour = Behaviour::Regular(FunctionPrototype::bind);
 }
 
-struct FunctionPrototypeCall;
+pub(crate) struct FunctionPrototypeCall;
 impl Builtin for FunctionPrototypeCall {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.call;
 

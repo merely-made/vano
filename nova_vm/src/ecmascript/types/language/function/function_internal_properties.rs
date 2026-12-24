@@ -38,6 +38,12 @@ where
     /// Value of the 'length' property.
     fn get_length(self, agent: &Agent) -> u32;
 
+    /// Value of the 'caller' property, if the function has one of its own.
+    #[allow(unused_variables)]
+    fn get_caller<'gc>(self, agent: &mut Agent, gc: NoGcScope<'gc, '_>) -> Option<Value<'gc>> {
+        None
+    }
+
     fn get_function_backing_object(self, agent: &Agent) -> Option<OrdinaryObject<'static>>;
 
     fn set_function_backing_object(
@@ -247,9 +253,18 @@ impl<'a, T: 'a + FunctionInternalProperties<'a>> InternalMethods<'a> for T {
         agent: &mut Agent,
         property_key: PropertyKey,
         receiver: Value,
-        cache: Option<PropertyLookupCache>,
+        mut cache: Option<PropertyLookupCache>,
         gc: NoGcScope<'gc, '_>,
     ) -> TryResult<'gc, TryGetResult<'gc>> {
+        if property_key == BUILTIN_STRING_MEMORY.caller.into() {
+            if receiver == self.into()
+                && let Some(caller) = self.get_caller(agent, gc)
+            {
+                return TryGetResult::Value(caller).into();
+            }
+            // Note: functions with and without a caller share their shape.
+            cache = None;
+        }
         let backing_object = self.get_backing_object(agent);
         // if let Some(backing_object) = self.get_backing_object(agent) {
         if backing_object.is_none() && property_key == BUILTIN_STRING_MEMORY.length.into() {
@@ -277,7 +292,12 @@ impl<'a, T: 'a + FunctionInternalProperties<'a>> InternalMethods<'a> for T {
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         let property_key = property_key.bind(gc.nogc());
-        if let Some(backing_object) = self.get_backing_object(agent) {
+        if property_key == BUILTIN_STRING_MEMORY.caller.into()
+            && receiver == self.into()
+            && let Some(caller) = self.get_caller(agent, gc.nogc())
+        {
+            Ok(caller.unbind())
+        } else if let Some(backing_object) = self.get_backing_object(agent) {
             backing_object.internal_get(agent, property_key.unbind(), receiver, gc)
         } else if property_key == BUILTIN_STRING_MEMORY.length.into() {
             Ok(self.get_length(agent).into())
@@ -302,9 +322,16 @@ impl<'a, T: 'a + FunctionInternalProperties<'a>> InternalMethods<'a> for T {
         property_key: PropertyKey,
         value: Value,
         receiver: Value,
-        cache: Option<PropertyLookupCache>,
+        mut cache: Option<PropertyLookupCache>,
         gc: NoGcScope<'gc, '_>,
     ) -> TryResult<'gc, SetResult<'gc>> {
+        if property_key == BUILTIN_STRING_MEMORY.caller.into() {
+            if receiver == self.into() && self.get_caller(agent, gc).is_some() {
+                // Setting the caller has no effect.
+                return SetResult::Done.into();
+            }
+            cache = None;
+        }
         if self.get_backing_object(agent).is_some() {
             ordinary_try_set(agent, self, property_key, value, receiver, cache, gc)
         } else if property_key == BUILTIN_STRING_MEMORY.length.into()
@@ -326,7 +353,13 @@ impl<'a, T: 'a + FunctionInternalProperties<'a>> InternalMethods<'a> for T {
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, bool> {
         let property_key = property_key.bind(gc.nogc());
-        if self.get_backing_object(agent).is_some() {
+        if property_key == BUILTIN_STRING_MEMORY.caller.into()
+            && receiver == self.into()
+            && self.get_caller(agent, gc.nogc()).is_some()
+        {
+            // Setting the caller has no effect.
+            Ok(true)
+        } else if self.get_backing_object(agent).is_some() {
             ordinary_set(
                 agent,
                 self.into(),

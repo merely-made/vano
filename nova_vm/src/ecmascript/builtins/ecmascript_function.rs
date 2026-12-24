@@ -19,8 +19,9 @@ use crate::{
         evaluate_async_function_body, evaluate_async_generator_body, evaluate_function_body,
         evaluate_generator_body, function_handle, get_active_script_or_module,
         initialize_ecmascript_class_instance_elements, new_function_environment,
-        ordinary_create_from_constructor, ordinary_object_create_with_intrinsics, to_object,
-        try_define_property_or_throw, unwrap_try,
+        ordinary_create_from_constructor, ordinary_get_own_property,
+        ordinary_object_create_with_intrinsics, to_object, try_define_property_or_throw,
+        unwrap_try,
     },
     engine::{Bindable, Executable, GcScope, NoGcScope, Scopable, bindable_handle},
     heap::{
@@ -426,6 +427,49 @@ impl<'a> FunctionInternalProperties<'a> for ECMAScriptFunction<'a> {
 
     fn get_length(self, agent: &Agent) -> u32 {
         self.get(agent).length
+    }
+
+    /// Function objects of function declarations and expressions in sloppy mode
+    /// may have a property `caller` that the standard doesn't describe, within
+    /// the limits of [Forbidden Extensions](https://tc39.es/ecma262/#sec-forbidden-extensions).
+    ///
+    /// This follows the proposal for [legacy function reflection](https://github.com/claudepache/es-legacy-function-reflection),
+    /// where the property is null if the function isn't running, or if its
+    /// caller isn't a sloppy function of the same realm. The proposal has the
+    /// property on %Function.prototype%, for which the standard asks for
+    /// %ThrowTypeError%, so here it is part of \[\[Get]] and \[\[Set]] only.
+    fn get_caller<'gc>(self, agent: &mut Agent, gc: NoGcScope<'gc, '_>) -> Option<Value<'gc>> {
+        let function = self.bind(gc);
+        let data = &function.get(agent).ecmascript_function;
+        if data.strict || data.constructor_status != ConstructorStatus::ConstructorFunction {
+            return None;
+        }
+        let realm = data.realm.bind(gc);
+        if let Some(backing_object) = function.get_backing_object(agent)
+            && ordinary_get_own_property(
+                agent,
+                function.into(),
+                backing_object,
+                BUILTIN_STRING_MEMORY.caller.into(),
+                None,
+                gc,
+            )
+            .is_some()
+        {
+            return None;
+        }
+        let Some(Function::ECMAScriptFunction(caller)) = agent.caller_of(function.into(), gc)
+        else {
+            return Some(Value::Null);
+        };
+        let data = &caller.get(agent).ecmascript_function;
+        // SAFETY: reference is dropped before next GC safepoint.
+        let ast = unsafe { caller.get_ast_unbound(agent) };
+        if data.strict || data.realm != realm || ast.is_async() || ast.is_generator() {
+            Some(Value::Null)
+        } else {
+            Some(caller.into())
+        }
     }
 
     #[inline(always)]

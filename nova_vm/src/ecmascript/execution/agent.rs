@@ -33,14 +33,15 @@ use crate::ecmascript::{FinalizationRegistryCleanupJob, clear_kept_objects};
 use crate::ecmascript::{WaitAsyncJob, WaitAsyncTimeoutJob};
 use crate::{
     ecmascript::{
-        AbstractModuleMethods, AbstractModuleSlots, ECMAScriptCodeEvaluationState, Environment,
-        Error, ErrorHeapData, ErrorStack, ExecutionContext, Function, GraphLoadingStateRecord,
+        AbstractModuleMethods, AbstractModuleSlots, Builtin, ECMAScriptCodeEvaluationState,
+        Environment, Error, ErrorHeapData, ErrorStack, ExecutionContext, Function,
+        FunctionPrototypeApply, FunctionPrototypeCall, GlobalObjectEval, GraphLoadingStateRecord,
         HostDefined, InternalSlots, ModuleRequest, Object, OrdinaryObject, PrivateEnvironment,
         PrivateName, Promise, PromiseReactionJob, PromiseResolveThenableJob, PropertyKey,
-        PropertyLookupCache, Realm, RealmRecord, Reference, Referrer, ScriptOrModule, SourceCode,
-        SourceTextModule, String, Symbol, Value, ValueRootRepr, get_identifier_reference,
-        initialize_default_realm, initialize_host_defined_realm, parse_script, script_evaluation,
-        to_string, try_get_identifier_reference,
+        PropertyLookupCache, Realm, RealmRecord, Reference, Referrer, ReflectObjectApply,
+        ScriptOrModule, SourceCode, SourceTextModule, String, Symbol, Value, ValueRootRepr,
+        get_identifier_reference, initialize_default_realm, initialize_host_defined_realm,
+        parse_script, script_evaluation, to_string, try_get_identifier_reference,
     },
     engine::{
         Bindable, GcScope, Global, HeapRootCollection, HeapRootData, HeapRootRef, NoGcScope,
@@ -1390,6 +1391,35 @@ impl Agent {
     /// The execution contexts on the execution context stack, outermost first.
     pub(crate) fn execution_contexts(&self) -> impl DoubleEndedIterator<Item = &ExecutionContext> {
         self.execution_context_stack.iter()
+    }
+
+    /// The function that made the latest call to the given one, if that call
+    /// is still running.
+    ///
+    /// The code of scripts and evals belongs to the function around it, and a
+    /// call through one of the methods `call` and `apply` to the function that
+    /// uses the method.
+    pub(crate) fn caller_of<'gc>(
+        &self,
+        function: Function,
+        gc: NoGcScope<'gc, '_>,
+    ) -> Option<Function<'gc>> {
+        let mut functions = self
+            .execution_context_stack
+            .iter()
+            .rev()
+            .filter_map(|context| context.function.bind(gc));
+        functions.find(|f| *f == function)?;
+        functions.find(|f| {
+            let Function::BuiltinFunction(f) = f else {
+                return true;
+            };
+            let behaviour = f.get(self).behaviour;
+            behaviour != FunctionPrototypeApply::BEHAVIOUR
+                && behaviour != FunctionPrototypeCall::BEHAVIOUR
+                && behaviour != GlobalObjectEval::BEHAVIOUR
+                && behaviour != ReflectObjectApply::BEHAVIOUR
+        })
     }
 
     pub(crate) fn running_execution_context(&self) -> &ExecutionContext {
