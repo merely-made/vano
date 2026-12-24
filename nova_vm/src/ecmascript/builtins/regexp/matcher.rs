@@ -17,24 +17,37 @@ const COMPILED_FLAGS: RegExpFlags = RegExpFlags::I
 pub(crate) struct Matcher {
     source: Wtf8Buf,
     flags: RegExpFlags,
+    ascii_text_as: Encoding,
     search: Regex,
     at_index: OnceLock<Option<Regex>>,
 }
 
+/// An encoding in which `regress` searches a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Ascii,
+    Utf8,
+    Utf16,
+}
+
 impl Matcher {
     fn new(source: &Wtf8, flags: RegExpFlags) -> Result<Self, Error> {
-        let search = compile(characters(source, flags), flags)?;
+        let characters = characters(source, flags);
+        let ascii_text_as = encoding_for_ascii_text(&characters);
+        let search = compile(characters, flags)?;
         let mut owned = Wtf8Buf::with_capacity(source.len());
         owned.push_wtf8(source);
         Ok(Self {
             source: owned,
             flags,
+            ascii_text_as,
             search,
             at_index: OnceLock::new(),
         })
     }
 
     pub(crate) fn find(&self, text: CodeUnits<'_>, from: usize, sticky: bool) -> Option<Match> {
+        let from = self.start_of_character(text, from);
         if !sticky {
             return self.run(&self.search, text, from);
         }
@@ -52,11 +65,35 @@ impl Matcher {
 
     fn run(&self, regex: &Regex, text: CodeUnits<'_>, from: usize) -> Option<Match> {
         match text {
-            CodeUnits::Ascii(text) => regex.find_from_ascii(text, from).next(),
+            CodeUnits::Ascii(text) => match self.ascii_text_as {
+                Encoding::Ascii => regex.find_from_ascii(text, from).next(),
+                Encoding::Utf8 => regex.find_from(text, from).next(),
+                Encoding::Utf16 => {
+                    let units = text.bytes().map(u16::from).collect::<Vec<_>>();
+                    self.run(regex, CodeUnits::Utf16(&units), from)
+                }
+            },
             CodeUnits::Utf16(units) if is_full_unicode(self.flags) => {
                 regex.find_from_utf16(units, from).next()
             }
             CodeUnits::Utf16(units) => regex.find_from_ucs2(units, from).next(),
+        }
+    }
+
+    /// With the flags `u` and `v`, a search from the second half of a surrogate
+    /// pair starts at the pair. `regress` 0.12 must not be started inside of
+    /// one: going back over the pair it leaves the text.
+    fn start_of_character(&self, text: CodeUnits<'_>, index: usize) -> usize {
+        match text {
+            CodeUnits::Utf16(units)
+                if is_full_unicode(self.flags)
+                    && index > 0
+                    && matches!(units.get(index), Some(0xdc00..=0xdfff))
+                    && matches!(units[index - 1], 0xd800..=0xdbff) =>
+            {
+                index - 1
+            }
+            _ => index,
         }
     }
 
@@ -82,11 +119,123 @@ fn is_full_unicode(flags: RegExpFlags) -> bool {
 }
 
 fn characters(source: &Wtf8, flags: RegExpFlags) -> Vec<u32> {
+    let characters = source.code_points().map(|c| c.to_u32()).collect();
     if is_full_unicode(flags) {
-        source.code_points().map(|c| c.to_u32()).collect()
+        characters
     } else {
-        source.to_ill_formed_utf16().map(u32::from).collect()
+        code_units(characters)
     }
+}
+
+/// Without the flags `u` and `v` the characters of a pattern are code units:
+/// `\ud83d\ude00` is two of them, and `\u{` is an escaped `u` and a brace. Only
+/// the names of groups have code points. `regress` 0.12 reads code points from
+/// the escapes in both cases.
+fn code_units(characters: Vec<u32>) -> Vec<u32> {
+    let [backslash, bracket, closing_bracket, brace, u, k] =
+        ['\\', '[', ']', '{', 'u', 'k'].map(u32::from);
+    let starts_name = |rest: &[u32]| {
+        matches!(
+            rest,
+            &[open, question, less, next, ..]
+                if [open, question, less] == ['(', '?', '<'].map(u32::from)
+                    && !['=', '!'].map(u32::from).contains(&next)
+        )
+    };
+    let push = |units: &mut Vec<u32>, character: u32| match char::from_u32(character) {
+        Some(character) => {
+            let mut pair = [0; 2];
+            units.extend(
+                character
+                    .encode_utf16(&mut pair)
+                    .iter()
+                    .map(|&unit| u32::from(unit)),
+            );
+        }
+        None => units.push(character),
+    };
+
+    let mut units = Vec::with_capacity(characters.len());
+    let mut in_class = false;
+    let mut in_name = false;
+    let mut rest = characters.as_slice();
+    while let Some((&character, after)) = rest.split_first() {
+        if in_name {
+            in_name = character != u32::from('>');
+            units.push(character);
+            rest = after;
+            continue;
+        }
+        in_name = !in_class && starts_name(rest);
+        rest = after;
+        if character != backslash {
+            in_class = character == bracket || in_class && character != closing_bracket;
+            push(&mut units, character);
+            continue;
+        }
+        let Some((&escaped, after)) = after.split_first() else {
+            units.push(backslash);
+            continue;
+        };
+        rest = after;
+        if escaped == u && after.first() == Some(&brace) {
+            units.push(u);
+        } else if escaped == u
+            && let surrogate @ 0xd800..=0xdfff = escaped_code_point(after)
+        {
+            units.push(surrogate);
+            rest = &after[4..];
+        } else {
+            units.push(backslash);
+            push(&mut units, escaped);
+            in_name = !in_class && escaped == k && after.first() == Some(&u32::from('<'));
+        }
+    }
+    units
+}
+
+/// `regress` 0.12 gives up on a repeated character that the encoding of the
+/// text has no room for, instead of repeating it zero times: `/\d+\u20ac?/`
+/// finds nothing in "12". An ASCII text is therefore searched in an encoding
+/// that has room for all characters of the pattern.
+fn encoding_for_ascii_text(pattern: &[u32]) -> Encoding {
+    let mut encoding = Encoding::Ascii;
+    let mut rest = pattern;
+    while let Some((&first, after)) = rest.split_first() {
+        rest = after;
+        let mut character = first;
+        if first == u32::from('\\')
+            && let Some((&escaped, after)) = rest.split_first()
+        {
+            rest = after;
+            character = if escaped == u32::from('u') {
+                escaped_code_point(after)
+            } else {
+                escaped
+            };
+        }
+        match character {
+            0..=0xff => {}
+            0xd800..=0xdfff => return Encoding::Utf16,
+            _ => encoding = Encoding::Utf8,
+        }
+    }
+    encoding
+}
+
+/// Reads the digits after `\u`.
+fn escaped_code_point(digits: &[u32]) -> u32 {
+    let (digits, max_length) = match digits.split_first() {
+        Some((&first, rest)) if first == u32::from('{') => (rest, rest.len()),
+        _ => (digits, 4),
+    };
+    digits
+        .iter()
+        .take(max_length)
+        .map_while(|&digit| char::from_u32(digit)?.to_digit(16))
+        .fold(0, |value: u32, digit| {
+            value.saturating_mul(16).saturating_add(digit)
+        })
 }
 
 fn has_decimal_escape(source: &[u32]) -> bool {
@@ -158,7 +307,7 @@ impl Matchers {
 mod tests {
     use super::*;
 
-    const PATTERNS: [(&str, &str); 34] = [
+    const PATTERNS: [(&str, &str); 53] = [
         ("a", ""),
         ("", ""),
         ("b|ab", ""),
@@ -193,6 +342,25 @@ mod tests {
         ("\\p{Lu}", "u"),
         ("\\p{Lu}", "iv"),
         ("[[a-z]--[b]]", "v"),
+        ("a\u{201c}?", ""),
+        ("\u{201c}?a", "i"),
+        ("\u{201c}{0,2}?b", "u"),
+        ("a\\u201c*b", ""),
+        ("a\\u{201c}*b", "u"),
+        ("a\\u{0}b", ""),
+        ("[\\u{61}]b", ""),
+        ("\\\\u{2}|b", ""),
+        ("(?<\\u{61}>b)\\k<\\u{61}>", ""),
+        ("(?<=\\u{0}?)b", ""),
+        ("a\u{1f600}?", ""),
+        ("a\u{1f600}*", "u"),
+        ("a\\ud83d?", ""),
+        ("a(?:\\ud83d\\ude00)?", ""),
+        ("[\\ud83d\\ude00(?<]?a", ""),
+        ("(?<\u{1d49c}>a)\\k<\u{1d49c}>", ""),
+        ("a\\ud83d\\ude00?", "u"),
+        ("[\\uac00-\\ud7a3]?a", ""),
+        ("\u{17f}*s", "iu"),
     ];
 
     const TEXTS: [&str; 12] = [

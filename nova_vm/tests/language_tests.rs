@@ -247,6 +247,12 @@ fn reg_exp_literal_tests() {
 }
 
 #[test]
+#[cfg(feature = "regexp")]
+fn reg_exp_match_tests() {
+    run_test_file("regExpMatches.test.js");
+}
+
+#[test]
 #[cfg(feature = "date")]
 fn date_tests() {
     run_test_file("dates.test.js");
