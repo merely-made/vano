@@ -407,3 +407,8 @@ fn property_name_tests() {
 fn half_float_tests() {
     run_test_file("halfFloats.test.js");
 }
+
+#[test]
+fn weak_map_chain_tests() {
+    run_test_file("weakMapChains.test.js");
+}

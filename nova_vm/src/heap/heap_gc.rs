@@ -691,6 +691,7 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
                     if let Some(rec) = objects.get(index) {
                         rec.mark_values(&mut queues, &agent.heap.object_shapes);
                     }
+                    queues.mark_ephemerons_of(idx);
                 }
             });
         }
@@ -1316,20 +1317,11 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
                 }
             });
         }
-        // Resolve ephemerons after every strong marking queue in this pass.
-        // A key may become marked by the last queue; checking earlier can leave
-        // its value pending when is_empty() (which ignores unresolved ephemerons)
-        // terminates marking. Enqueued values force another pass to a fixed point.
-        if !queues.pending_ephemerons.is_empty() {
-            queues.pending_ephemerons.sort_by_key(|(key, _)| *key);
-            let new_values_to_mark = queues
-                .pending_ephemerons
-                .extract_if(.., |(key, _)| queues.bits.is_marked(key))
-                .map(|(_, value)| value)
-                .collect::<Vec<_>>();
-            for value in new_values_to_mark {
-                value.mark_values(&mut queues);
-            }
+        // Resolve ephemerons once nothing else is left to mark: any earlier
+        // look at all of them could miss keys that get marked later. Enqueued
+        // values force another pass to a fixed point.
+        if queues.is_empty() {
+            queues.mark_pending_ephemerons();
         }
     }
 

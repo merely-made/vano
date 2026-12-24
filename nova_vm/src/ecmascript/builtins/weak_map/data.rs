@@ -60,11 +60,7 @@ impl HeapMarkAndSweep for WeakMapRecord<'static> {
             object_index,
         } = self;
         for (key, value) in map.iter() {
-            if queues.bits.is_marked(key) {
-                value.mark_values(queues);
-            } else {
-                queues.pending_ephemerons.push((*key, *value));
-            }
+            queues.mark_ephemeron(*key, *value);
         }
         object_index.mark_values(queues);
     }

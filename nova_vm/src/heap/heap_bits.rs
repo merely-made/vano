@@ -7,6 +7,7 @@ use core::{hash::Hash, num::NonZeroU32};
 use std::ops::Range;
 use std::{
     cell::UnsafeCell,
+    collections::hash_map::Entry,
     hint::assert_unchecked,
     mem::MaybeUninit,
     sync::atomic::{AtomicU8, AtomicUsize, Ordering},
@@ -456,6 +457,8 @@ pub(crate) struct HeapBits {
     pub(super) object_environments: BitRange,
     pub(super) object_shapes: BitRange,
     pub(super) objects: BitRange,
+    /// Objects that are keys of [`WorkQueues::pending_ephemerons`].
+    pub(super) objects_with_ephemerons: BitRange,
     pub(super) primitive_objects: BitRange,
     pub(super) private_environments: BitRange,
     pub(super) promise_reaction_records: BitRange,
@@ -497,10 +500,18 @@ pub(crate) struct HeapBits {
     pub(super) weak_sets: BitRange,
 }
 
+/// The values that weak maps hold for one key.
+#[derive(Debug)]
+struct EphemeronValues {
+    first: Value<'static>,
+    others: Vec<Value<'static>>,
+}
+
 #[derive(Debug)]
 pub(crate) struct WorkQueues<'a> {
     pub(crate) bits: &'a HeapBits,
-    pub(crate) pending_ephemerons: Vec<(WeakKey<'static>, Value<'static>)>,
+    /// Values that weak maps hold for keys which have not been marked so far.
+    pending_ephemerons: AHashMap<WeakKey<'static>, EphemeronValues>,
     #[cfg(feature = "array-buffer")]
     pub(crate) array_buffers: Vec<ArrayBuffer<'static>>,
     pub(crate) arrays: Vec<Array<'static>>,
@@ -739,6 +750,8 @@ impl HeapBits {
         let object_shapes =
             BitRange::from_bit_count_and_len(&mut bit_count, heap.object_shapes.len());
         let objects = BitRange::from_bit_count_and_len(&mut bit_count, heap.objects.len());
+        let objects_with_ephemerons =
+            BitRange::from_bit_count_and_len(&mut bit_count, heap.objects.len());
         let primitive_objects =
             BitRange::from_bit_count_and_len(&mut bit_count, heap.primitive_objects.len());
         let promise_reaction_records =
@@ -877,6 +890,7 @@ impl HeapBits {
             object_environments,
             object_shapes,
             objects,
+            objects_with_ephemerons,
             primitive_objects,
             promise_reaction_records,
             promise_resolving_functions,
@@ -1091,7 +1105,7 @@ impl<'a> WorkQueues<'a> {
     pub(crate) fn new(heap: &Heap, bits: &'a HeapBits) -> Self {
         Self {
             bits,
-            pending_ephemerons: vec![],
+            pending_ephemerons: AHashMap::new(),
             #[cfg(feature = "array-buffer")]
             array_buffers: Vec::with_capacity(heap.array_buffers.len() / 4),
             arrays: Vec::with_capacity(heap.arrays.len() as usize / 4),
@@ -1221,6 +1235,67 @@ impl<'a> WorkQueues<'a> {
         let bits = &self.bits.bits;
         if !self.bits.strings.get_bit(index, bits) {
             self.bits.strings.set_bit(index, bits);
+        }
+    }
+
+    /// Mark the value that a weak map holds for a key. If the key has not been
+    /// marked, then the value waits for that.
+    pub(crate) fn mark_ephemeron(&mut self, key: WeakKey<'static>, value: Value<'static>) {
+        if self.bits.is_marked(&key) {
+            value.mark_values(self);
+            return;
+        }
+        if let WeakKey::Object(object) = key {
+            self.bits
+                .objects_with_ephemerons
+                .set_bit(object.get_index(), &self.bits.bits);
+        }
+        match self.pending_ephemerons.entry(key) {
+            Entry::Occupied(mut entry) => entry.get_mut().others.push(value),
+            Entry::Vacant(entry) => {
+                entry.insert(EphemeronValues {
+                    first: value,
+                    others: Vec::new(),
+                });
+            }
+        }
+    }
+
+    /// Mark the values that weak maps hold for an object which has just been
+    /// marked. Objects are the usual keys, and long chains of them exist: for
+    /// example a linked list with private fields that were compiled to weak
+    /// maps. [`mark_pending_ephemerons`](Self::mark_pending_ephemerons) finds
+    /// only one element of such a list at a time.
+    #[inline]
+    pub(crate) fn mark_ephemerons_of(&mut self, object: OrdinaryObject<'static>) {
+        let bits = self.bits;
+        if bits
+            .objects_with_ephemerons
+            .get_bit(object.get_index(), &bits.bits)
+            && let Some(values) = self.pending_ephemerons.remove(&WeakKey::Object(object))
+        {
+            self.mark_ephemeron_values(values);
+        }
+    }
+
+    /// Mark the values that weak maps hold for keys which have been marked in
+    /// the meantime. This looks at every pending key.
+    pub(crate) fn mark_pending_ephemerons(&mut self) {
+        let bits = self.bits;
+        let marked = self
+            .pending_ephemerons
+            .extract_if(|key, _| bits.is_marked(key))
+            .map(|(_, values)| values)
+            .collect::<Vec<_>>();
+        for values in marked {
+            self.mark_ephemeron_values(values);
+        }
+    }
+
+    fn mark_ephemeron_values(&mut self, values: EphemeronValues) {
+        values.first.mark_values(self);
+        for value in values.others {
+            value.mark_values(self);
         }
     }
 
