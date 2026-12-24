@@ -211,7 +211,9 @@ impl BaseTest262Runner {
                 command.arg("--nogc");
             }
 
-            command.arg(&self.nova_harness_path);
+            // A test in strict mode doesn't make the files of the harness
+            // strict.
+            command.arg("--include").arg(&self.nova_harness_path);
             if metadata.flags.raw {
                 assert!(metadata.includes.is_empty());
                 assert!(!metadata.flags.is_async);
@@ -234,7 +236,7 @@ impl BaseTest262Runner {
                 for include_relpath in includes_iter {
                     let mut include = harness.clone();
                     include.push(include_relpath);
-                    command.arg(include);
+                    command.arg("--include").arg(include);
                 }
             }
             command.arg(path);

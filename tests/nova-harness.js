@@ -37,3 +37,13 @@ const buildHarness = (global) => {
 };
 
 buildHarness(globalThis);
+
+// The harness builds its own setTimeout out of promise jobs if there is none.
+// While such a timer waits, nothing else gets its turn, the time limits of
+// Atomics.waitAsync included.
+globalThis.setTimeout = (callback, delay) => {
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.waitAsync(cell, 0, 0, Math.max(delay, 1)).value.then(() => {
+    callback();
+  });
+};

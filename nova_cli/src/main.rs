@@ -61,6 +61,10 @@ enum Command {
         #[arg(short, long)]
         no_strict: bool,
 
+        /// A script to evaluate before the files, always in sloppy mode.
+        #[arg(short, long)]
+        include: Vec<String>,
+
         /// The files to evaluate.
         #[arg(required = true)]
         paths: Vec<String>,
@@ -115,6 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             module,
             no_block,
             no_strict,
+            include,
             nogc,
             expose_internals,
             paths,
@@ -132,10 +137,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let module_map = ModuleMap::new();
             instance.initialize_module_map(module_map);
             let (config, host_hooks, realm) = instance.split_mut();
-            let last_index = paths.len() - 1;
+            let includes = include.into_iter().map(|path| (path, false));
+            let files = paths.into_iter().map(|path| (path, config.strict));
+            let scripts: Vec<_> = includes.chain(files).collect();
+            let last_index = scripts.len() - 1;
             // The promise of a module that is waiting in a top-level await.
             let mut waiting_module: Option<Global<Promise<'static>>> = None;
-            for (index, path) in paths.into_iter().enumerate() {
+            for (index, (path, strict)) in scripts.into_iter().enumerate() {
                 realm.run_in(|agent, mut gc| -> Result<(), Box<dyn std::error::Error>> {
                     let absolute_path = std::fs::canonicalize(&path)?;
                     let file = std::fs::read_to_string(&absolute_path)?;
@@ -184,7 +192,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             agent,
                             source_text,
                             realm,
-                            config.strict,
+                            strict,
                             Some(Rc::new(absolute_path.clone())),
                             gc.nogc(),
                         ) {
