@@ -3180,7 +3180,7 @@ impl ArrayPrototype {
         } else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
-                "",
+                "The comparator must be a function or undefined",
                 gc.into_nogc(),
             ));
         };
@@ -3192,21 +3192,25 @@ impl ArrayPrototype {
         let len =
             usize::try_from(length_of_array_like(agent, obj.get(agent), gc.reborrow()).unbind()?)
                 .unwrap();
-        // 4. Let SortCompare be a new Abstract Closure with parameters (x, y)
+        // 4. If len ≤ 1, return obj.
+        if len <= 1 {
+            return Ok(obj.get(agent).into());
+        }
+        // 5. Let SortCompare be a new Abstract Closure with parameters (x, y)
         // that captures comparator and performs the following steps when
         // called:
         //   a. Return ? CompareArrayElements(x, y, comparator).
-        // 5. Let sortedList be ? SortIndexedProperties(obj, len, SortCompare,
+        // 6. Let sortedList be ? SortIndexedProperties(obj, len, SortCompare,
         // skip-holes).
         let sorted_list =
             sort_indexed_properties::<true>(agent, obj.get(agent), len, comparator, gc.reborrow())
                 .unbind()?
                 .bind(gc.nogc());
-        // 6. Let itemCount be the number of elements in sortedList.
+        // 7. Let itemCount be the number of elements in sortedList.
         let item_count = sorted_list.len();
         let sorted_list = sorted_list.scope(agent, gc.nogc());
-        // 7. Let j be 0.
-        // 8. Repeat, while j < itemCount,
+        // 8. Let j be 0.
+        // 9. Repeat, while j < itemCount,
         for (j, value) in sorted_list.iter(agent).enumerate() {
             // a. Perform ? Set(obj, ! ToString(𝔽(j)), sortedList[j], true).
             set(
@@ -3220,18 +3224,18 @@ impl ArrayPrototype {
             .unbind()?;
             // b. Set j to j + 1.
         }
-        // 9. NOTE: The call to SortIndexedProperties in step 5 uses
+        // 10. NOTE: The call to SortIndexedProperties in step 6 uses
         // skip-holes. The remaining indices are deleted to preserve the number
         // of holes that were detected and excluded from the sort.
 
-        // 10. Repeat, while j < len,
+        // 11. Repeat, while j < len,
         for j in item_count..len {
             // a. Perform ? DeletePropertyOrThrow(obj, ! ToString(𝔽(j))).
             delete_property_or_throw(agent, obj.get(agent), j.try_into().unwrap(), gc.reborrow())
                 .unbind()?;
             // b. Set j to j + 1.
         }
-        // 11. Return obj.
+        // 12. Return obj.
         Ok(obj.get(agent).into())
     }
 

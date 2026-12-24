@@ -37,7 +37,7 @@ struct ReflectObjectDefineProperty;
 impl Builtin for ReflectObjectDefineProperty {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.defineProperty;
 
-    const LENGTH: u8 = 2;
+    const LENGTH: u8 = 3;
 
     const BEHAVIOUR: Behaviour = Behaviour::Regular(ReflectObject::define_property);
 }

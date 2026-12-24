@@ -83,3 +83,18 @@ equal(
   }).join(),
   "3,2,1",
 );
+
+// A list with less than two elements is given back as it is.
+for (const list of [Object.freeze([]), Object.freeze([1]), Object.freeze({ length: 1, 0: "a" })]) {
+  equal("frozen", Array.prototype.sort.call(list), list);
+}
+let reads = 0;
+Array.prototype.sort.call({ length: 1, get 0() { return ++reads; } });
+equal("one element", reads, 0);
+let refused;
+try {
+  [].sort({});
+} catch (error) {
+  refused = error;
+}
+equal("comparator", refused instanceof TypeError && refused.message !== "", true);

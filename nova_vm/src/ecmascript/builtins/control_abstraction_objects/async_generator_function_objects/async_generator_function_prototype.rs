@@ -20,7 +20,14 @@ impl AsyncGeneratorFunctionPrototype {
         OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
             .with_property_capacity(3)
             .with_prototype(function_prototype)
-            .with_constructor_property(async_generator_function_constructor)
+            .with_property(|builder| {
+                builder
+                    .with_key(BUILTIN_STRING_MEMORY.constructor.into())
+                    .with_value_readonly(async_generator_function_constructor.into())
+                    .with_enumerable(false)
+                    .with_configurable(true)
+                    .build()
+            })
             .with_property(|builder| {
                 builder
                     .with_key(BUILTIN_STRING_MEMORY.prototype.into())

@@ -176,7 +176,7 @@ impl Builtin for StringPrototypeStartsWith {
 struct StringPrototypeSubstring;
 impl Builtin for StringPrototypeSubstring {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.substring;
-    const LENGTH: u8 = 1;
+    const LENGTH: u8 = 2;
     const BEHAVIOUR: Behaviour = Behaviour::Regular(StringPrototype::substring);
 }
 struct StringPrototypeToLocaleLowerCase;
