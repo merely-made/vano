@@ -1525,21 +1525,24 @@ impl<'a, T: Viewable> TypedArrayAbstractOperations<'a> for GenericSharedTypedArr
         start: usize,
         end: usize,
     ) -> Option<usize> {
-        let search_element = T::into_storage(T::try_from_value(agent, search_element)?);
+        let search_element = T::try_from_value(agent, search_element)?;
         let slice = self.as_slice(agent);
+        // Note: floats are stored as integers, where NaN is equal to itself
+        // and -0 differs from 0.
+        let is_found = |value: T::Storage| T::from_storage(value) == search_element;
         // Note: length of SAB cannot have shrunk.
         if ASCENDING {
             slice
                 .slice(start, end)
                 .iter()
-                .position(|r| r.load(Ordering::Unordered) == search_element)
+                .position(|r| is_found(r.load(Ordering::Unordered)))
                 .map(|pos| pos + start)
         } else {
             let end = start.saturating_add(1).min(slice.len());
             slice
                 .slice_to(end)
                 .iter()
-                .rposition(|r| r.load(Ordering::Unordered) == search_element)
+                .rposition(|r| is_found(r.load(Ordering::Unordered)))
         }
     }
 

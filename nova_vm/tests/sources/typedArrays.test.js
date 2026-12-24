@@ -15,6 +15,9 @@ const numbers = [
   Float32Array,
   Float64Array,
 ];
+if (typeof Float16Array !== "undefined") {
+  numbers.push(Float16Array);
+}
 const bigInts = [BigInt64Array, BigUint64Array];
 
 function equal(actual, expected, message) {
@@ -61,7 +64,7 @@ function resizable(TA) {
 }
 
 for (const TA of [...numbers, ...bigInts]) {
-  const missing = TA === Float32Array || TA === Float64Array ? NaN : 0;
+  const missing = numbers.indexOf(TA) >= numbers.indexOf(Float32Array) ? NaN : 0;
   const isBigInt = bigInts.includes(TA);
 
   // slice: elements that are gone stay zero.
@@ -202,6 +205,13 @@ if (typeof SharedArrayBuffer !== "undefined") {
     equal(list.lastIndexOf(2, 2), 1, `${TA.name} shared, lastIndexOf from 2`);
     equal(list.lastIndexOf(9), -1, `${TA.name} shared, lastIndexOf of a missing number`);
     equal(list.indexOf(2), 1, `${TA.name} shared, indexOf`);
+    list.set([NaN, 0, -0]);
+    const hasNaN = Number.isNaN(list[0]);
+    equal(list.indexOf(NaN), -1, `${TA.name} shared, indexOf(NaN)`);
+    equal(list.lastIndexOf(NaN), -1, `${TA.name} shared, lastIndexOf(NaN)`);
+    equal(list.includes(NaN), hasNaN, `${TA.name} shared, includes(NaN)`);
+    equal(list.indexOf(-0), hasNaN ? 1 : 0, `${TA.name} shared, indexOf(-0)`);
+    equal(list.lastIndexOf(0, 2), 2, `${TA.name} shared, lastIndexOf(0)`);
     for (const Target of numbers) {
       const name = `${TA.name} and shared ${Target.name}`;
       const source = new TA(values);
