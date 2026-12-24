@@ -437,3 +437,8 @@ fn half_float_tests() {
 fn large_array_tests() {
     run_test_file("largeArrays.test.js");
 }
+
+#[test]
+fn object_spread_tests() {
+    run_test_file("objectSpread.test.js");
+}

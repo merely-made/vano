@@ -673,7 +673,7 @@ impl<'a> OrdinaryObject<'a> {
     /// Object. This only succeeds if the current Object is empty, the
     /// prototypes of the two Objects match, and all own keys in the source
     /// Object are enumerable keys (descriptor is enumerable, key is not symbol
-    /// or private), and the source Object contains no getters.
+    /// or private), and the source Object contains no getters or setters.
     ///
     /// Returns true if the copy succeeded. If the copy does not succeed, no
     /// changes to either object are performed and the function returns false.
@@ -698,17 +698,19 @@ impl<'a> OrdinaryObject<'a> {
         let PropertyStorageRef {
             keys, descriptors, ..
         } = source.unbind().get_property_storage(agent);
-        if descriptors.is_some_and(|d| d.iter().any(|(_, d)| !d.is_enumerable() || d.has_getter()))
-            || keys.iter().any(|k| k.is_symbol() || k.is_private_name())
+        if descriptors.is_some_and(|d| {
+            d.values()
+                .any(|d| !d.is_enumerable() || d.is_accessor_descriptor())
+        }) || keys.iter().any(|k| k.is_symbol() || k.is_private_name())
         {
-            // Found a non-enumerable property, a getter, or a non-enumerable
+            // Found a non-enumerable property, an accessor, or a non-enumerable
             // key. Cannot perform the copy.
             return false;
         }
         // All properties in the source object are enumerable, none are
         // getters, and no key is a symbol or private name: the shape of the
         // source and the self objects will be identical after this operation.
-        let mut source_shape = self.get(agent).get_shape();
+        let mut source_shape = source.get(agent).get_shape();
         // Note: our source object can be frozen but we should not become
         // frozen just by copying the source properties.
         source_shape.set_extensible(true);
