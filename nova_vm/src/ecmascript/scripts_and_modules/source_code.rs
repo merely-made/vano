@@ -10,6 +10,7 @@
 use core::fmt::Debug;
 use std::sync::Arc;
 
+use ahash::AHashMap;
 use oxc_allocator::Allocator;
 use oxc_ast::{AstBuilder, AstKind, ast};
 use oxc_diagnostics::OxcDiagnostic;
@@ -20,11 +21,12 @@ use oxc_span::{GetSpan, SourceType, Span};
 #[cfg(feature = "regexp")]
 use crate::ecmascript::check_pattern;
 use crate::{
-    ecmascript::{HeapString, String, execution::Agent},
-    engine::{Bindable, NoGcScope, bindable_handle},
+    ecmascript::{Array, HeapString, String, execution::Agent},
+    engine::{Bindable, Executable, NoGcScope, bindable_handle},
     heap::{
-        ArenaAccess, BaseIndex, CompactionLists, CreateHeapData, Heap, HeapIndexHandle,
-        HeapMarkAndSweep, WorkQueues, arena_vec_access, index_handle,
+        ArenaAccess, ArenaAccessMut, BaseIndex, CompactionLists, CreateHeapData, Heap,
+        HeapIndexHandle, HeapMarkAndSweep, HeapSweepWeakReference, WorkQueues, arena_vec_access,
+        index_handle,
     },
 };
 
@@ -307,6 +309,8 @@ impl<'a> SourceCode<'a> {
                 allocator,
                 source_text,
             }),
+            compiled_functions: AHashMap::new(),
+            template_objects: AHashMap::new(),
         });
 
         Ok(ParseResult {
@@ -354,6 +358,41 @@ impl<'a> SourceCode<'a> {
     /// Access the AstNodes information of the SourceCode.
     pub(crate) fn get_nodes<'agent>(self, agent: &'agent Agent) -> &'agent AstNodes<'a> {
         &self.get(agent).parsed.nodes
+    }
+
+    /// Get the bytecode of the function at the given address in the syntax tree,
+    /// if a function that comes from there has been called.
+    pub(crate) fn get_compiled_function(
+        self,
+        agent: &Agent,
+        address: usize,
+    ) -> Option<Executable<'a>> {
+        self.get(agent).compiled_functions.get(&address).copied()
+    }
+
+    pub(crate) fn set_compiled_function(
+        self,
+        agent: &mut Agent,
+        address: usize,
+        executable: Executable,
+    ) {
+        self.get_mut(agent)
+            .compiled_functions
+            .insert(address, executable.unbind());
+        agent.heap.alloc_counter += core::mem::size_of::<(usize, Executable)>();
+    }
+
+    /// Get the template object of the template literal that begins at the given
+    /// place, if it exists already.
+    pub(crate) fn get_template_object(self, agent: &Agent, start: u32) -> Option<Array<'a>> {
+        self.get(agent).template_objects.get(&start).copied()
+    }
+
+    pub(crate) fn set_template_object(self, agent: &mut Agent, start: u32, template: Array) {
+        self.get_mut(agent)
+            .template_objects
+            .insert(start, template.unbind());
+        agent.heap.alloc_counter += core::mem::size_of::<(u32, Array)>();
     }
 }
 
@@ -441,6 +480,13 @@ pub(crate) struct SourceCodeHeapData<'a> {
     /// references would necessarily and definitely be invalid.
     source: HeapString<'a>,
     parsed: Arc<ParsedSourceCode>,
+    /// The bytecode of the functions in this source code that have been called,
+    /// by the address of the function in the syntax tree. This does not keep
+    /// the bytecode alive: it goes when the last function that uses it goes.
+    compiled_functions: AHashMap<usize, Executable<'a>>,
+    /// The part of the realm's [[[TemplateMap]]](https://tc39.es/ecma262/#table-templatemap-record)
+    /// that belongs to this source code, by the start of the template literal.
+    template_objects: AHashMap<u32, Array<'a>>,
 }
 
 unsafe impl Send for SourceCodeHeapData<'_> {}
@@ -466,13 +512,36 @@ bindable_handle!(SourceCodeHeapData);
 
 impl HeapMarkAndSweep for SourceCodeHeapData<'static> {
     fn mark_values(&self, queues: &mut WorkQueues) {
-        let Self { source, parsed: _ } = self;
+        let Self {
+            source,
+            parsed: _,
+            compiled_functions: _,
+            template_objects,
+        } = self;
         source.mark_values(queues);
+        for template_object in template_objects.values() {
+            template_object.mark_values(queues);
+        }
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
-        let Self { source, parsed: _ } = self;
+        let Self {
+            source,
+            parsed: _,
+            compiled_functions,
+            template_objects,
+        } = self;
         source.sweep_values(compactions);
+        compiled_functions.retain(|_, executable| {
+            let kept = executable.sweep_weak_reference(compactions);
+            if let Some(kept) = kept {
+                *executable = kept;
+            }
+            kept.is_some()
+        });
+        for template_object in template_objects.values_mut() {
+            template_object.sweep_values(compactions);
+        }
     }
 }
 

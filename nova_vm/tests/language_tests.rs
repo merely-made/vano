@@ -391,3 +391,8 @@ fn legacy_accessor_tests() {
 fn generator_prototype_tests() {
     run_test_file("generatorPrototypes.test.js");
 }
+
+#[test]
+fn template_object_tests() {
+    run_test_file("templateObjects.test.js");
+}

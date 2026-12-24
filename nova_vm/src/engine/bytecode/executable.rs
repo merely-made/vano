@@ -12,8 +12,9 @@ use crate::{
         bytecode::{CompileContext, NamedEvaluationParameter, instructions::Instr},
     },
     heap::{
-        ArenaAccess, CompactionLists, CreateHeapData, Heap, HeapMarkAndSweep, WorkQueues,
-        arena_vec_access, {BaseIndex, HeapIndexHandle, index_handle},
+        ArenaAccess, CompactionLists, CreateHeapData, Heap, HeapMarkAndSweep,
+        HeapSweepWeakReference, WorkQueues, arena_vec_access,
+        {BaseIndex, HeapIndexHandle, index_handle},
     },
 };
 use oxc_ast::ast;
@@ -494,6 +495,12 @@ impl HeapMarkAndSweep for Executable<'static> {
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         compactions.executables.shift_index(&mut self.0);
+    }
+}
+
+impl HeapSweepWeakReference for Executable<'static> {
+    fn sweep_weak_reference(self, compactions: &CompactionLists) -> Option<Self> {
+        compactions.executables.shift_weak_index(self.0).map(Self)
     }
 }
 

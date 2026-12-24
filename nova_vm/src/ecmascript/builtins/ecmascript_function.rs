@@ -11,11 +11,11 @@ use oxc_span::Span;
 
 use crate::{
     ecmascript::{
-        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, ECMAScriptCodeEvaluationState,
-        ECMAScriptFunctionHeapData, Environment, ExceptionType, ExecutionContext, Function,
-        FunctionEnvironment, FunctionInternalProperties, InternalSlots, JsResult, Object,
-        OrdinaryObject, PrivateEnvironment, PropertyDescriptor, PropertyKey, ProtoIntrinsics,
-        Realm, ScriptOrModule, SourceCode, String, ThisBindingStatus, Value,
+        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, CompileFunctionBodyData,
+        ECMAScriptCodeEvaluationState, ECMAScriptFunctionHeapData, Environment, ExceptionType,
+        ExecutionContext, Function, FunctionEnvironment, FunctionInternalProperties, InternalSlots,
+        JsResult, Object, OrdinaryObject, PrivateEnvironment, PropertyDescriptor, PropertyKey,
+        ProtoIntrinsics, Realm, ScriptOrModule, SourceCode, String, ThisBindingStatus, Value,
         evaluate_async_function_body, evaluate_async_generator_body, evaluate_function_body,
         evaluate_generator_body, function_handle, get_active_script_or_module,
         initialize_ecmascript_class_instance_elements, new_function_environment,
@@ -121,6 +121,19 @@ impl FunctionAstPtr {
                     FunctionAstRef::ClassConstructor(ptr.as_ref())
                 }
             }
+        }
+    }
+
+    /// The address of the function in the syntax tree. Functions that come from
+    /// one place in a source code have the same.
+    fn address(self) -> usize {
+        match self {
+            FunctionAstPtr::Function(ptr)
+            | FunctionAstPtr::AsyncFunction(ptr)
+            | FunctionAstPtr::Generator(ptr)
+            | FunctionAstPtr::AsyncGenerator(ptr)
+            | FunctionAstPtr::ClassConstructor(ptr) => ptr.addr().get(),
+            FunctionAstPtr::Arrow(ptr) | FunctionAstPtr::AsyncArrow(ptr) => ptr.addr().get(),
         }
     }
 }
@@ -307,6 +320,33 @@ impl<'a> ECMAScriptFunction<'a> {
     #[inline]
     pub(crate) fn get_executable(self, agent: &Agent) -> Executable<'a> {
         self.get(agent).compiled_bytecode.unwrap().unbind()
+    }
+
+    /// Get the function's bytecode. It is compiled when the first function that
+    /// comes from this place in the source code is called, and closures that are
+    /// made there again and again share it.
+    pub(crate) fn get_or_compile_executable<'gc>(
+        self,
+        agent: &mut Agent,
+        gc: NoGcScope<'gc, '_>,
+    ) -> Executable<'gc> {
+        let function = self.bind(gc);
+        let data = function.get(agent);
+        if let Some(executable) = data.compiled_bytecode {
+            return executable;
+        }
+        let address = data.ecmascript_function.ast.address();
+        let source_code = data.ecmascript_function.source_code;
+        let executable = source_code
+            .get_compiled_function(agent, address)
+            .unwrap_or_else(|| {
+                let data = CompileFunctionBodyData::new(agent, function, gc);
+                let executable = Executable::compile_function_body(agent, data, gc);
+                source_code.set_compiled_function(agent, address, executable);
+                executable
+            });
+        function.get_mut(agent).compiled_bytecode = Some(executable.unbind());
+        executable
     }
 
     /// Get the code that adds a class's fields and private elements to a new

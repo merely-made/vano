@@ -14,8 +14,8 @@ use crate::{
         make_generator_prototype, ordinary_function_create, ordinary_populate_from_constructor,
         set_function_name,
     },
-    engine::{Bindable, Executable, ExecutionResult, GcScope, NoGcScope, Scopable, Vm},
-    heap::{ArenaAccess, ArenaAccessMut, CreateHeapData},
+    engine::{Bindable, ExecutionResult, GcScope, NoGcScope, Scopable, Vm},
+    heap::CreateHeapData,
 };
 use oxc_ast::ast::{self};
 
@@ -161,7 +161,11 @@ pub(crate) struct CompileFunctionBodyData<'a> {
 }
 
 impl<'a> CompileFunctionBodyData<'a> {
-    fn new(agent: &mut Agent, function: ECMAScriptFunction<'a>, gc: NoGcScope<'a, '_>) -> Self {
+    pub(crate) fn new(
+        agent: &mut Agent,
+        function: ECMAScriptFunction<'a>,
+        gc: NoGcScope<'a, '_>,
+    ) -> Self {
         let ast = function.get_ast(agent, gc);
         let source_code = function.get_source_code(agent);
         let is_strict = function.is_strict(agent);
@@ -191,15 +195,9 @@ pub(crate) fn evaluate_function_body<'gc>(
     // 1. Perform ? FunctionDeclarationInstantiation(functionObject, argumentsList).
     //function_declaration_instantiation(agent, function_object, arguments_list).unbind()?.bind(gc.nogc());
     // 2. Return ? Evaluation of FunctionStatementList.
-    let exe = if let Some(exe) = function_object.get(agent).compiled_bytecode {
-        exe.bind(gc.nogc())
-    } else {
-        let data = CompileFunctionBodyData::new(agent, function_object, gc.nogc());
-        let exe = Executable::compile_function_body(agent, data, gc.nogc());
-        function_object.get_mut(agent).compiled_bytecode = Some(exe.unbind());
-        exe
-    };
-    let exe = exe.scope(agent, gc.nogc());
+    let exe = function_object
+        .get_or_compile_executable(agent, gc.nogc())
+        .scope(agent, gc.nogc());
     Vm::execute(agent, exe, Some(arguments_list.unbind().as_mut_slice()), gc).into_js_result()
 }
 
@@ -224,15 +222,9 @@ pub(crate) fn evaluate_async_function_body<'a>(
     // Note: FunctionDeclarationInstantiation is performed as the first part of
     // the compiled function body; we do not need to run it and
     // AsyncFunctionStart separately.
-    let exe = if let Some(exe) = function_object.get(agent).compiled_bytecode {
-        exe.bind(gc.nogc())
-    } else {
-        let data = CompileFunctionBodyData::new(agent, function_object, gc.nogc());
-        let exe = Executable::compile_function_body(agent, data, gc.nogc());
-        function_object.get_mut(agent).compiled_bytecode = Some(exe.unbind());
-        exe
-    };
-    let exe = exe.scope(agent, gc.nogc());
+    let exe = function_object
+        .get_or_compile_executable(agent, gc.nogc())
+        .scope(agent, gc.nogc());
 
     let result = Vm::execute(
         agent,
@@ -314,14 +306,9 @@ pub(crate) fn evaluate_generator_body<'gc>(
     let arguments_list = arguments_list.bind(gc.nogc());
     let function_object = function_object.bind(gc.nogc());
 
-    let exe = if let Some(exe) = function_object.get(agent).compiled_bytecode {
-        exe.scope(agent, gc.nogc())
-    } else {
-        let data = CompileFunctionBodyData::new(agent, function_object, gc.nogc());
-        let exe = Executable::compile_function_body(agent, data, gc.nogc());
-        function_object.get_mut(agent).compiled_bytecode = Some(exe.unbind());
-        exe.scope(agent, gc.nogc())
-    };
+    let exe = function_object
+        .get_or_compile_executable(agent, gc.nogc())
+        .scope(agent, gc.nogc());
 
     let function_object = function_object.scope(agent, gc.nogc());
 
@@ -388,14 +375,9 @@ pub(crate) fn evaluate_async_generator_body<'gc>(
     let function_object = function_object.bind(gc.nogc());
     let arguments_list = arguments_list.bind(gc.nogc());
 
-    let exe = if let Some(exe) = function_object.get(agent).compiled_bytecode {
-        exe.scope(agent, gc.nogc())
-    } else {
-        let data = CompileFunctionBodyData::new(agent, function_object, gc.nogc());
-        let exe = Executable::compile_function_body(agent, data, gc.nogc());
-        function_object.get_mut(agent).compiled_bytecode = Some(exe.unbind());
-        exe.scope(agent, gc.nogc())
-    };
+    let exe = function_object
+        .get_or_compile_executable(agent, gc.nogc())
+        .scope(agent, gc.nogc());
 
     let function_object = function_object.scope(agent, gc.nogc());
 

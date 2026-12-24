@@ -11,8 +11,8 @@ use oxc_ast::ast;
 
 use crate::{
     ecmascript::{
-        Agent, Array, BUILTIN_STRING_MEMORY, InternalMethods, PropertyDescriptor, String, Value,
-        array_create, unwrap_try,
+        Agent, Array, BUILTIN_STRING_MEMORY, InternalMethods, PropertyDescriptor, SourceCode,
+        String, Value, array_create, unwrap_try,
     },
     engine::{Bindable, NoGcScope},
     heap::ElementDescriptor,
@@ -24,6 +24,7 @@ use crate::{
 /// Parse Node) and returns an Array.
 pub(super) fn get_template_object<'a>(
     agent: &mut Agent,
+    source_code: SourceCode<'a>,
     template_literal: &ast::TemplateLiteral,
     gc: NoGcScope<'a, '_>,
 ) -> Array<'a> {
@@ -31,7 +32,11 @@ pub(super) fn get_template_object<'a>(
     // 2. Let templateRegistry be realm.[[TemplateMap]].
     // 3. For each element e of templateRegistry, do
     // a. If e.[[Site]] is the same Parse Node as templateLiteral, then
-    // i. Return e.[[Array]].
+    let site = template_literal.span.start;
+    if let Some(template) = source_code.get_template_object(agent, site) {
+        // i. Return e.[[Array]].
+        return template;
+    }
     // 4. Let rawStrings be the TemplateStrings of templateLiteral with argument true.
     // 5. Assert: rawStrings is a List of Strings.
     // 6. Let cookedStrings be the TemplateStrings of templateLiteral with argument false.
@@ -157,6 +162,7 @@ pub(super) fn get_template_object<'a>(
     template.set_length_readonly(agent);
     // 16. Append the Record { [[Site]]: templateLiteral, [[Array]]: template }
     //     to realm.[[TemplateMap]].
+    source_code.set_template_object(agent, site, template);
     // 17. Return template.
     template
 }

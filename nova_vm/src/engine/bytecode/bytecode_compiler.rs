@@ -2441,8 +2441,9 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
         if self.quasi.is_no_substitution_template() {
             // 1. Let templateLiteral be this TemplateLiteral.
             // 2. Let siteObj be GetTemplateObject(templateLiteral).
+            let source_code = ctx.get_source_code();
             let (agent, gc) = ctx.get_agent_and_gc();
-            let site_obj = get_template_object(agent, &self.quasi, gc);
+            let site_obj = get_template_object(agent, source_code, &self.quasi, gc);
             // 3. Return « siteObj ».
             arguments.push(ctx.load_constant_to_stack(site_obj));
         } else {
@@ -2450,8 +2451,9 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
 
             // 1. Let templateLiteral be this TemplateLiteral.
             // 2. Let siteObj be GetTemplateObject(templateLiteral).
+            let source_code = ctx.get_source_code();
             let (agent, gc) = ctx.get_agent_and_gc();
-            let site_obj = get_template_object(agent, &self.quasi, gc);
+            let site_obj = get_template_object(agent, source_code, &self.quasi, gc);
             arguments.push(ctx.load_constant_to_stack(site_obj));
             // 3. Let remaining be ? ArgumentListEvaluation of SubstitutionTemplate.
             // 4. Return the list-concatenation of « siteObj » and remaining.
