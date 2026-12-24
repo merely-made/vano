@@ -111,6 +111,18 @@ pub(crate) fn ordinary_set_prototype_of(
         return true;
     }
 
+    // ### [10.4.7.2 SetImmutablePrototype ( O, V )](https://tc39.es/ecma262/#sec-set-immutable-prototype)
+    // The prototype of each realm's %Object.prototype% is null for good.
+    if current.is_none()
+        && agent
+            .heap
+            .realms
+            .iter()
+            .any(|realm| Object::from(realm.intrinsics().object_prototype()) == object)
+    {
+        return false;
+    }
+
     // 3. Let extensible be O.[[Extensible]].
     let extensible = object.internal_extensible(agent);
 

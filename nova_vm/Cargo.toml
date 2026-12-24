@@ -85,12 +85,16 @@ temporal = ["dep:temporal_rs"]
 
 # Enables features defined by [Annex B](https://tc39.es/ecma262/#sec-additional-ecmascript-features-for-web-browsers)
 annex-b = [
+    "annex-b-object",
     "annex-b-string",
     "annex-b-global",
     "annex-b-date",
     "annex-b-regexp",
     "annex-b-language",
 ]
+# Adds the properties of the object prototype that the standard calls legacy: [`__proto__`](https://tc39.es/ecma262/#sec-object.prototype.__proto__)
+# and the [accessor methods](https://tc39.es/ecma262/#sec-legacy-object.prototype-accessor-methods) such as `__defineGetter__`
+annex-b-object = []
 # Adds the additional properties to the global object as defined by Annex B section [B.2.1](https://tc39.es/ecma262/#sec-additional-properties-of-the-global-object)
 annex-b-global = []
 # Adds the additional properties to the string prototype as defined by Annex B section [B.2.2](https://tc39.es/ecma262/#sec-additional-properties-of-the-string.prototype-object)

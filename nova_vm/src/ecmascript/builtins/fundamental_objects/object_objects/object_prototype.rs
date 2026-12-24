@@ -4,13 +4,18 @@
 
 use core::ops::ControlFlow;
 
+#[cfg(feature = "annex-b-object")]
+use super::legacy_accessors::{
+    ObjectPrototypeDefineGetter, ObjectPrototypeDefineSetter, ObjectPrototypeLookupGetter,
+    ObjectPrototypeLookupSetter, ObjectPrototypeProto,
+};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinIntrinsic,
         InternalMethods, JsResult, Object, PrimitiveObjectData, PropertyKey, PropertyLookupCache,
         Realm, String, TryError, TryGetResult, Value, builders::OrdinaryObjectBuilder,
-        handle_try_get_result, has_own_property, invoke, is_array, is_prototype_of_loop, to_object,
-        to_property_key, try_get,
+        handle_try_get_result, has_own_property, invoke, is_array, is_callable,
+        is_prototype_of_loop, to_object, to_property_key, try_get,
     },
     engine::{Bindable, GcScope, Scopable},
     heap::{ArenaAccess, IntrinsicFunctionIndexes, WellKnownSymbols},
@@ -189,16 +194,9 @@ impl ObjectPrototype {
             Value::Error(_) => BUILTIN_STRING_MEMORY._object_Error_,
             // 7. Else if O has a [[Call]] internal method, let builtinTag be "Function".
             // 17. Return the string-concatenation of "[object ", tag, and "]".
-            Value::BoundFunction(_)
-            | Value::BuiltinFunction(_)
-            | Value::ECMAScriptFunction(_)
-            | Value::BuiltinConstructorFunction(_)
-            | Value::BuiltinPromiseResolvingFunction(_) => BUILTIN_STRING_MEMORY._object_Function_,
-            Value::Proxy(proxy) if proxy.is_callable(agent) => {
+            value if is_callable(agent, value, gc.nogc()).is_some() => {
                 BUILTIN_STRING_MEMORY._object_Function_
             }
-            // TODO: Check for [[Call]] slot of EmbedderObject
-            Value::EmbedderObject(_) => todo!(),
             // 13. Else if O has a [[RegExpMatcher]] internal slot, let builtinTag be "RegExp".
             // 17. Return the string-concatenation of "[object ", tag, and "]".
             #[cfg(feature = "regexp")]
@@ -307,19 +305,32 @@ impl ObjectPrototype {
         let _to_string_index = intrinsics.object_prototype_to_string();
         let object_constructor = intrinsics.object();
 
-        OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
+        let builder = OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
             // has an [[Extensible]] internal slot whose value is true.
             .with_extensible(true)
             // has a [[Prototype]] internal slot whose value is null.
             // .with_prototype(None)
-            .with_property_capacity(7)
+            .with_property_capacity(
+                7 + if cfg!(feature = "annex-b-object") {
+                    5
+                } else {
+                    0
+                },
+            )
             .with_constructor_property(object_constructor)
             .with_builtin_function_property::<ObjectPrototypeHasOwnProperty>()
             .with_builtin_function_property::<ObjectPrototypeIsPrototypeOf>()
             .with_builtin_function_property::<ObjectPrototypePropertyIsEnumerable>()
             .with_builtin_function_property::<ObjectPrototypeToLocaleString>()
             .with_builtin_intrinsic_function_property::<ObjectPrototypeToString>()
-            .with_builtin_function_property::<ObjectPrototypeValueOf>()
-            .build();
+            .with_builtin_function_property::<ObjectPrototypeValueOf>();
+        #[cfg(feature = "annex-b-object")]
+        let builder = builder
+            .with_builtin_function_getter_setter_property::<ObjectPrototypeProto>()
+            .with_builtin_function_property::<ObjectPrototypeDefineGetter>()
+            .with_builtin_function_property::<ObjectPrototypeDefineSetter>()
+            .with_builtin_function_property::<ObjectPrototypeLookupGetter>()
+            .with_builtin_function_property::<ObjectPrototypeLookupSetter>();
+        builder.build();
     }
 }

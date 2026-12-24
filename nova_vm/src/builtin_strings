@@ -26,6 +26,10 @@
 [Symbol.search]
 [Symbol.split]
 [Symbol.toPrimitive]
+#[cfg(feature = "annex-b-object")]__defineGetter__
+#[cfg(feature = "annex-b-object")]__defineSetter__
+#[cfg(feature = "annex-b-object")]__lookupGetter__
+#[cfg(feature = "annex-b-object")]__lookupSetter__
 __proto__
 #[cfg(feature = "math")]abs
 #[cfg(feature = "math")]acos
@@ -202,6 +206,7 @@ GeneratorFunction
 get
 get [Symbol.species]
 get [Symbol.toStringTag]
+#[cfg(feature = "annex-b-object")]get __proto__
 #[cfg(feature = "temporal")]get blank
 #[cfg(feature = "array-buffer")]get buffer
 #[cfg(feature = "array-buffer")]get byteLength
@@ -500,6 +505,7 @@ seal
 set
 #[cfg(feature = "set")]Set
 set [Symbol.toStringTag]
+#[cfg(feature = "annex-b-object")]set __proto__
 set constructor
 #[cfg(feature = "annex-b-regexp")]set input
 #[cfg(feature = "set")]Set Iterator

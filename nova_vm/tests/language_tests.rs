@@ -381,3 +381,8 @@ fn strict_script_tests() {
 fn for_in_initializer_tests() {
     run_test_file("forInInitializers.test.js");
 }
+
+#[test]
+fn legacy_accessor_tests() {
+    run_test_file("legacyAccessors.test.js");
+}
