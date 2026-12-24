@@ -11,8 +11,8 @@ use cliclack::{input, intro, set_theme};
 use nova_cli::{self as lib, Instance, InstanceConfig, ModuleMap};
 use nova_vm::{
     ecmascript::{
-        ModuleRunOutcome, ModuleRunPhase, String as JsString, Value, parse_module, parse_script,
-        script_evaluation,
+        ModuleRunOutcome, ModuleRunPhase, Promise, String as JsString, Value, parse_module,
+        parse_script, script_evaluation,
     },
     engine::{Bindable, Global, Scopable},
     register_probes,
@@ -133,6 +133,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             instance.initialize_module_map(module_map);
             let (config, host_hooks, realm) = instance.split_mut();
             let last_index = paths.len() - 1;
+            // The promise of a module that is waiting in a top-level await.
+            let mut waiting_module: Option<Global<Promise<'static>>> = None;
             for (index, path) in paths.into_iter().enumerate() {
                 realm.run_in(|agent, mut gc| -> Result<(), Box<dyn std::error::Error>> {
                     let absolute_path = std::fs::canonicalize(&path)?;
@@ -172,7 +174,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 lib::exit_with_unresolved_module(agent, error.unbind(), gc)
                             }
                             // Top-level await.
-                            ModuleRunOutcome::Pending { .. } => Ok(Value::Undefined),
+                            ModuleRunOutcome::Pending { promise, .. } => {
+                                waiting_module = Some(Global::new(agent, promise.unbind()));
+                                Ok(Value::Undefined)
+                            }
                         }
                     } else {
                         let script = match parse_script(
@@ -208,12 +213,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         result
                     };
+                    let result = match &waiting_module {
+                        Some(promise) if result.is_ok() => {
+                            lib::module_result(agent, promise, gc.nogc())
+                                .unbind()
+                                .bind(gc.nogc())
+                        }
+                        _ => result,
+                    };
 
                     lib::print_result(agent, result.unbind(), verbose, gc);
                     Ok(())
                 })?;
             }
             instance.run_tasks();
+            if let Some(promise) = waiting_module {
+                let (_, _, realm) = instance.split_mut();
+                realm.run_in(|agent, gc| {
+                    let result = lib::module_result(agent, &promise, gc.nogc()).unbind();
+                    lib::print_result(agent, result, false, gc);
+                });
+            }
         }
         Command::Repl {
             expose_internals,

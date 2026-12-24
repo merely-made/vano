@@ -21,8 +21,8 @@ pub use module_map::ModuleMap;
 
 use globals::{initialize_global_object, initialize_global_object_with_internals};
 use nova_vm::{
-    ecmascript::{Agent, AgentOptions, GcAgent, Job, JsResult, Object, RealmRoot, Value},
-    engine::{Bindable, GcScope, NoGcScope},
+    ecmascript::{Agent, AgentOptions, GcAgent, Job, JsResult, Object, Promise, RealmRoot, Value},
+    engine::{Bindable, GcScope, Global, NoGcScope},
 };
 use std::rc::Rc;
 
@@ -35,6 +35,19 @@ pub fn run_microtask_queue<'gc>(
         job.run(agent, gc.reborrow()).unbind()?.bind(gc.nogc());
     }
     Ok(())
+}
+
+/// The result of a module that was waiting in a top-level await: the error
+/// that ended it, or undefined if it completed or still waits.
+pub fn module_result<'gc>(
+    agent: &Agent,
+    promise: &Global<Promise<'static>>,
+    gc: NoGcScope<'gc, '_>,
+) -> JsResult<'gc, Value<'gc>> {
+    match promise.get(agent, gc).try_get_result(agent, gc) {
+        Some(Err(error)) => Err(error),
+        _ => Ok(Value::Undefined),
+    }
 }
 
 pub struct InstanceConfig {

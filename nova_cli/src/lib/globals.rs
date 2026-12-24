@@ -17,7 +17,8 @@ use nova_vm::{
         Agent, AgentOptions, ArgumentsList, Behaviour, BigInt, BuiltinFunctionArgs, ExceptionType,
         Function, GcAgent, HostDefined, InternalMethods, JsResult, Number, Object, OrdinaryObject,
         PropertyDescriptor, PropertyKey, RegularFn, SharedArrayBuffer, String, Value,
-        create_builtin_function, parse_script, script_evaluation, unwrap_try,
+        create_builtin_function, html_dda_proxy_create, parse_script, script_evaluation,
+        unwrap_try,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
 };
@@ -303,6 +304,16 @@ pub fn initialize_global_object_with_internals(agent: &mut Agent, global: Object
         Ok(Value::Undefined)
     }
 
+    /// Calling `IsHTMLDDA`
+    fn call_html_dda<'gc>(
+        _agent: &mut Agent,
+        _this: Value,
+        _args: ArgumentsList,
+        _gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        Ok(Value::Null)
+    }
+
     initialize_global_object(agent, global, gc.reborrow());
 
     let gc = gc.into_nogc();
@@ -335,6 +346,26 @@ pub fn initialize_global_object_with_internals(agent: &mut Agent, global: Object
         agent,
         property_key,
         PropertyDescriptor::new_data_descriptor(abstract_module_source),
+        None,
+        gc,
+    ));
+
+    // `IsHTMLDDA` object: a proxy without traps that has the slot of
+    // `document.all`.
+    let target = create_builtin_function(
+        agent,
+        Behaviour::Regular(call_html_dda),
+        BuiltinFunctionArgs::new(0, ""),
+        gc,
+    );
+    let handler = OrdinaryObject::create_empty_object(agent, gc);
+    let html_dda = html_dda_proxy_create(agent, target.into(), handler.into(), gc)
+        .expect("both arguments are objects");
+    let property_key = PropertyKey::from_static_str(agent, "IsHTMLDDA", gc);
+    unwrap_try(nova_obj.try_define_own_property(
+        agent,
+        property_key,
+        PropertyDescriptor::new_data_descriptor(html_dda),
         None,
         gc,
     ));

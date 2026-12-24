@@ -30,6 +30,7 @@ const buildHarness = (global) => {
   global.$262.detachArrayBuffer = novaObj.detachArrayBuffer;
   global.$262.evalScript = novaObj.evalScript;
   global.$262.gc = novaObj.gc;
+  global.$262.IsHTMLDDA = novaObj.IsHTMLDDA;
   global.$262.agent = novaObj.agent;
   global.$262.global = global;
   return global.$262;
