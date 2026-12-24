@@ -527,12 +527,16 @@ pub(crate) enum Instruction {
     /// it sets it to `VmIterator::EmptyIterator` so further reads and closes
     /// aren't observable.
     IteratorStepValueOrUndefined,
+    /// Perform IteratorStep on the current iterator, for the gaps in array
+    /// patterns: the value of the result object isn't read. An iterator that
+    /// has completed is replaced as in `IteratorStepValueOrUndefined`.
+    IteratorStep,
     /// Call the current iterator's `[[NextMethod]]` with the current result
     /// register value as the only parameter.
     IteratorCallNextMethod,
-    /// Verify that the current result register value contains an object, perform IteratorComplete on it, and if the
-    /// result is `true` then perform IteratorValue on it and jump to the
-    /// provided instruction.
+    /// Verify that the current result register value contains an object,
+    /// perform IteratorComplete on it, and if the result is `true` then jump
+    /// to the provided instruction. The object stays in the result register.
     IteratorComplete,
     /// Perform IteratorValue on the current result register value.
     IteratorValue,
@@ -1458,6 +1462,7 @@ impl TryFrom<u8> for Instruction {
         const GETITERATORASYNC: u8 = Instruction::GetIteratorAsync.as_u8();
         const ITERATORSTEPVALUE: u8 = Instruction::IteratorStepValue.as_u8();
         const ITERATORSTEPVALUEORUNDEFINED: u8 = Instruction::IteratorStepValueOrUndefined.as_u8();
+        const ITERATORSTEP: u8 = Instruction::IteratorStep.as_u8();
         const ITERATORNEXT: u8 = Instruction::IteratorCallNextMethod.as_u8();
         const ITERATORCOMPLETE: u8 = Instruction::IteratorComplete.as_u8();
         const ITERATORVALUE: u8 = Instruction::IteratorValue.as_u8();
@@ -1639,6 +1644,7 @@ impl TryFrom<u8> for Instruction {
             GETITERATORASYNC => Ok(Instruction::GetIteratorAsync),
             ITERATORSTEPVALUE => Ok(Instruction::IteratorStepValue),
             ITERATORSTEPVALUEORUNDEFINED => Ok(Instruction::IteratorStepValueOrUndefined),
+            ITERATORSTEP => Ok(Instruction::IteratorStep),
             ITERATORNEXT => Ok(Instruction::IteratorCallNextMethod),
             ITERATORCOMPLETE => Ok(Instruction::IteratorComplete),
             ITERATORVALUE => Ok(Instruction::IteratorValue),

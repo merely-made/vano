@@ -47,7 +47,16 @@ pub(super) fn execute_simple_array_binding<'a>(
                 let result = with_vm_gc(
                     agent,
                     vm,
-                    |agent, gc| ActiveIterator::new(agent, gc.nogc()).step_value(agent, gc),
+                    |agent, gc| {
+                        let mut iterator = ActiveIterator::new(agent, gc.nogc());
+                        if instr.kind == Instruction::BindingPatternSkip {
+                            // Note: the value of a gap isn't read.
+                            let has_value = iterator.step(agent, gc)?;
+                            Ok(has_value.then_some(Value::Undefined))
+                        } else {
+                            iterator.step_value(agent, gc)
+                        }
+                    },
                     gc.reborrow(),
                 )
                 .unbind()

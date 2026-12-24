@@ -834,6 +834,7 @@ impl Vm {
             Instruction::IteratorCallNextMethod => {
                 execute_iterator_call_next_method(agent, vm, gc)?
             }
+            Instruction::IteratorStep => execute_iterator_step(agent, vm, gc)?,
             Instruction::IteratorComplete => execute_iterator_complete(agent, vm, instr, gc)?,
             Instruction::IteratorValue => execute_iterator_value(agent, vm, gc)?,
             Instruction::IteratorThrow => execute_iterator_throw(agent, vm, instr, gc)?,

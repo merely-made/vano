@@ -12,7 +12,7 @@ use crate::{
         Object, OrdinaryObject, Promise, PropertyKey, PropertyKeySet, ScopedArgumentsList,
         TryError, TryGetResult, TryResult, Value, call_function, create_async_from_sync_iterator,
         create_iter_result_object, get, get_iterator_from_method, get_method, get_object_method,
-        throw_not_callable, to_boolean, try_get,
+        iterator_step, throw_not_callable, to_boolean, try_get,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, ScopeToken, Scoped, bindable_handle},
     heap::{CompactionLists, HeapMarkAndSweep, WellKnownSymbols, WorkQueues},
@@ -157,6 +157,21 @@ impl<'a> ActiveIterator<'a> {
                 Ok(slice_ref.unshift(agent, gc.into_nogc()))
             }
             VmIteratorRecord::EmptySliceIterator => Ok(None),
+        }
+    }
+
+    /// Perform IteratorStep: the value isn't read from the result object. The
+    /// result is false if the iterator has completed.
+    pub(super) fn step<'gc>(
+        &mut self,
+        agent: &mut Agent,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, bool> {
+        if let VmIteratorRecord::GenericIterator(iterator_record) = self.get(agent) {
+            let iterator_record = iterator_record.unbind();
+            iterator_step(agent, iterator_record, gc).map(|result| result.is_some())
+        } else {
+            self.step_value(agent, gc).map(|value| value.is_some())
         }
     }
 

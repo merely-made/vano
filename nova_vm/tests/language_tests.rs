@@ -444,6 +444,16 @@ fn object_spread_tests() {
 }
 
 #[test]
+fn async_generator_delegation_tests() {
+    run_test_file("asyncGeneratorDelegation.test.js");
+}
+
+#[test]
 fn async_iterator_close_tests() {
     run_test_file("asyncIteratorClose.test.js");
+}
+
+#[test]
+fn iteration_values_tests() {
+    run_test_file("iterationValues.test.js");
 }

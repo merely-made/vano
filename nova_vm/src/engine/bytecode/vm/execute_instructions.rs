@@ -2811,6 +2811,25 @@ pub(super) fn execute_iterator_step_value_or_undefined<'gc>(
     Ok(())
 }
 
+pub(super) fn execute_iterator_step<'gc>(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
+    let has_value = with_vm_gc(
+        agent,
+        vm,
+        |agent, gc| ActiveIterator::new(agent, gc.nogc()).step(agent, gc),
+        gc,
+    );
+    if !matches!(has_value, Ok(true)) {
+        // Note: see execute_iterator_step_value_or_undefined.
+        *vm.get_active_iterator_mut() = VmIteratorRecord::EmptySliceIterator;
+    }
+    vm.result = Some(Value::Undefined);
+    has_value.map(|_| ())
+}
+
 pub(super) fn execute_iterator_call_next_method<'gc>(
     agent: &mut Agent,
     vm: &mut Vm,
@@ -2858,24 +2877,7 @@ pub(super) fn execute_iterator_complete<'gc>(
     };
     // 3. If done is true, then
     if done {
-        // SAFETY: Result was checked to be an Object already.
-        let result = unsafe {
-            Object::try_from(vm.result.unwrap_unchecked())
-                .unwrap_unchecked()
-                .bind(gc.nogc())
-        };
-        // i. Return ? IteratorValue(innerResult).
-        let result = {
-            let result = result.unbind();
-            with_vm_gc(
-                agent,
-                vm,
-                // SAFETY: not shared.
-                |agent, gc| iterator_value(agent, result, gc),
-                gc,
-            )?
-        };
-        vm.result = Some(result.unbind());
+        // Note: only some callers read the value of the last result object.
         let ip = instr.get_jump_slot();
         if agent.options.print_internals {
             eprintln!("IteratorComplete returned true, jumping to {ip}");

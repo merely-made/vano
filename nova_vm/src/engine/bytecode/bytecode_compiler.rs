@@ -2533,6 +2533,13 @@ fn compile_delegate_yield_expression<'s>(
     let jump_to_throw_result_handling = {
         // ### Return result handling
         // We should be +1 try-catch block here.
+        if generator_kind_is_async {
+            // ### AsyncGeneratorUnwrapYieldResumption
+            // 2. Let awaited be Completion(Await(resumptionValue.[[Value]])).
+            // 3. If awaited is a throw completion, return ? awaited.
+            // => received is a throw completion then.
+            ctx.add_instruction(Instruction::Await);
+        }
         // +0
         let jump_to_throw_result_handling = try_catch_block.exit(ctx);
         let jump_over_return_call = ctx.add_instruction_with_jump_slot(Instruction::IteratorReturn);
@@ -2547,9 +2554,6 @@ fn compile_delegate_yield_expression<'s>(
         }
         // vi. If innerReturnResult is not an Object, throw a TypeError exception.
         // vii. Let done be ? IteratorComplete(innerReturnResult).
-        // viii. If done is true, then
-        //     1. Set value to ? IteratorValue(innerReturnResult).
-        //     2. Return ReturnCompletion(value).
         let jump_to_return = ctx.add_instruction_with_jump_slot(Instruction::IteratorComplete);
         // ix. If generatorKind is async,
         //     set received to Completion(
@@ -2563,13 +2567,24 @@ fn compile_delegate_yield_expression<'s>(
 
         // We should be +0 try-catch block here.
         ctx.set_jump_target_here(jump_over_return_call);
-        // 1. Set value to received.[[Value]].
-        ctx.set_jump_target_here(jump_to_return);
+        // 1. Let receivedValue be received.[[Value]].
         // 2. If generatorKind is async, then
-        // a. Set value to ? Await(value).
-        // Note: compile_return performs await on value in async generators.
-        // 3. Return ReturnCompletion(value).
-        ctx.compile_return(true);
+        if generator_kind_is_async {
+            // a. Set receivedValue to ? Await(receivedValue).
+            ctx.add_instruction(Instruction::Await);
+        }
+        // 3. Return ReturnCompletion(receivedValue).
+        // Note: the value has been awaited, so this isn't left to
+        // compile_return.
+        ctx.compile_return(false);
+
+        ctx.set_jump_target_here(jump_to_return);
+        // viii. If done is true, then
+        //     1. Set value to ? IteratorValue(innerReturnResult).
+        ctx.add_instruction(Instruction::IteratorValue);
+        //     2. Return ReturnCompletion(value).
+        // Note: this value isn't awaited.
+        ctx.compile_return(false);
         jump_to_throw_result_handling
     };
     // b. Else if received is a throw completion, then
@@ -2638,6 +2653,8 @@ fn compile_delegate_yield_expression<'s>(
 
     // We should be +0 try-catch block here.
     ctx.set_jump_target_here(jump_to_end);
+    // Return ? IteratorValue(innerResult).
+    ctx.add_instruction(Instruction::IteratorValue);
     ctx.add_instruction(Instruction::PopExceptionJumpTarget);
     ctx.add_instruction(Instruction::IteratorPop);
     Ok(())
@@ -3136,12 +3153,12 @@ where
     ctx.lexical_binding_state = has_environment;
     let result = 'iter: {
         for ele in elements {
-            ctx.add_instruction(Instruction::IteratorStepValueOrUndefined);
-
             let Some(ele) = ele else {
+                ctx.add_instruction(Instruction::IteratorStep);
                 continue;
             };
 
+            ctx.add_instruction(Instruction::IteratorStepValueOrUndefined);
             if let Err(err) = ele.compile(ctx) {
                 break 'iter Err(err);
             }

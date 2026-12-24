@@ -522,7 +522,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
                     // Elision : ,
                     // 1. If iteratorRecord.[[Done]] is false, then
                     // a. Perform ? IteratorStep(iteratorRecord).
-                    ctx.add_instruction(Instruction::IteratorStepValueOrUndefined);
+                    ctx.add_instruction(Instruction::IteratorStep);
                     // 2. Return unused.
                 }
             }
