@@ -13,7 +13,7 @@ use std::sync::Arc;
 use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast};
 use oxc_diagnostics::OxcDiagnostic;
-use oxc_parser::{Parser, ParserReturn};
+use oxc_parser::{ParseOptions, Parser, ParserReturn};
 use oxc_semantic::{AstNodes, Scoping, SemanticBuilder, SemanticBuilderReturn};
 use oxc_span::{GetSpan, SourceType, Span};
 
@@ -191,6 +191,13 @@ impl<'a> SourceCode<'a> {
         let mut allocator = Allocator::new();
         let is_direct_eval = matches!(source_type, SourceCodeType::Eval { direct: true, .. });
 
+        // A regular expression literal with an invalid pattern is an early
+        // error.
+        let parse_options = ParseOptions {
+            parse_regular_expression: true,
+            ..ParseOptions::default()
+        };
+
         let parser_result = match source_type {
             SourceCodeType::Script { strict } | SourceCodeType::Eval { strict, .. } => {
                 // Potentially strict script! We first parse and syntax check
@@ -199,7 +206,9 @@ impl<'a> SourceCode<'a> {
                 // strict, then we parse the script as a module which sets
                 // strict mode on.
                 let source_type = SourceType::script().with_typescript(typescript);
-                let sloppy_result = Parser::new(&allocator, &source_text, source_type).parse();
+                let sloppy_result = Parser::new(&allocator, &source_text, source_type)
+                    .with_options(parse_options)
+                    .parse();
                 if strict {
                     let ParserReturn {
                         errors: sloppy_errors,
@@ -239,7 +248,9 @@ impl<'a> SourceCode<'a> {
                     }
 
                     let source_type = SourceType::mjs().with_typescript(typescript);
-                    let strict_result = Parser::new(&allocator, &source_text, source_type).parse();
+                    let strict_result = Parser::new(&allocator, &source_text, source_type)
+                        .with_options(parse_options)
+                        .parse();
                     if strict_result.panicked {
                         let errors = strict_result.errors;
                         return Err(errors);
@@ -252,7 +263,9 @@ impl<'a> SourceCode<'a> {
             }
             SourceCodeType::Module => {
                 let source_type = SourceType::mjs().with_typescript(typescript);
-                Parser::new(&allocator, &source_text, source_type).parse()
+                Parser::new(&allocator, &source_text, source_type)
+                    .with_options(parse_options)
+                    .parse()
             }
         };
 

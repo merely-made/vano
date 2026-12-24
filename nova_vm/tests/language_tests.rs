@@ -253,6 +253,12 @@ fn reg_exp_match_tests() {
 }
 
 #[test]
+#[cfg(feature = "regexp")]
+fn reg_exp_early_error_tests() {
+    run_test_file("regExpEarlyErrors.test.js");
+}
+
+#[test]
 #[cfg(feature = "date")]
 fn date_tests() {
     run_test_file("dates.test.js");
