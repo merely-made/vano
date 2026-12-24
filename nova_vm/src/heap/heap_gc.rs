@@ -51,8 +51,10 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
     let mut bits = HeapBits::new(&agent.heap);
     bits.strings
         .mark_range(0..(BUILTIN_STRINGS_LIST.len() as u32), &mut bits.bits);
-    bits.symbols
-        .mark_range(0..(WellKnownSymbols::Unscopables as u32), &mut bits.bits);
+    bits.symbols.mark_range(
+        0..(WellKnownSymbols::Unscopables as u32 + 1),
+        &mut bits.bits,
+    );
     let mut queues = WorkQueues::new(&agent.heap, &bits);
     root_realms.iter().for_each(|realm| {
         if let Some(realm) = realm {

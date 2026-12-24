@@ -1610,6 +1610,10 @@ impl HeapMarkAndSweep for Intrinsics {
         self.eval_error().mark_values(queues);
         self.finalization_registry_prototype().mark_values(queues);
         self.finalization_registry().mark_values(queues);
+        #[cfg(feature = "proposal-float16array")]
+        self.float16_array().mark_values(queues);
+        #[cfg(feature = "proposal-float16array")]
+        self.float16_array_prototype().mark_values(queues);
         #[cfg(feature = "array-buffer")]
         self.float32_array().mark_values(queues);
         #[cfg(feature = "array-buffer")]
@@ -1640,6 +1644,7 @@ impl HeapMarkAndSweep for Intrinsics {
         self.is_finite().mark_values(queues);
         self.is_nan().mark_values(queues);
         self.iterator_prototype().mark_values(queues);
+        self.iterator().mark_values(queues);
         self.iterator_helper_prototype().mark_values(queues);
         self.wrap_for_valid_iterator_prototype().mark_values(queues);
         #[cfg(feature = "json")]
@@ -1694,6 +1699,20 @@ impl HeapMarkAndSweep for Intrinsics {
         self.symbol().mark_values(queues);
         self.syntax_error_prototype().mark_values(queues);
         self.syntax_error().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_duration_prototype().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_duration().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_instant_prototype().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_instant().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_plain_time_prototype().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_plain_time().mark_values(queues);
         self.throw_type_error().mark_values(queues);
         #[cfg(feature = "array-buffer")]
         self.typed_array_prototype_values().mark_values(queues);

@@ -906,4 +906,46 @@ mod test {
         #[cfg(feature = "regexp")]
         assert!(agent.heap.regexps.is_empty());
     }
+
+    /// Intrinsics are found by their place in the heap, so a collection has to
+    /// keep every one of them, also those that scripts can't reach any more.
+    #[test]
+    fn test_all_intrinsics_are_marked() {
+        use super::initialize_default_realm;
+        use crate::{
+            ecmascript::{Agent, AgentOptions, DefaultHostHooks},
+            heap::{HeapBits, HeapMarkAndSweep, WorkQueues, intrinsic_function_count},
+        };
+
+        let mut agent = Agent::new(AgentOptions::default(), &DefaultHostHooks);
+        let (mut gc, mut scope) = unsafe { GcScope::create_root() };
+        let gc = GcScope::new(&mut gc, &mut scope);
+        initialize_default_realm(&mut agent, gc);
+        let bits = HeapBits::new(&agent.heap);
+        let mut queues = WorkQueues::new(&agent.heap, &bits);
+        agent
+            .current_realm_record()
+            .intrinsics()
+            .mark_values(&mut queues);
+        for index in 0..intrinsic_function_count() {
+            if !queues
+                .builtin_functions
+                .iter()
+                .any(|function| function.get_index() == index)
+            {
+                panic_builtin_function_missing(index);
+            }
+        }
+        for index in 0..=LAST_INTRINSIC_OBJECT_INDEX as usize {
+            // Marking the array marks its object.
+            if index != IntrinsicObjectIndexes::ArrayPrototype as usize
+                && !queues
+                    .objects
+                    .iter()
+                    .any(|object| object.get_index() == index)
+            {
+                panic_blank_object(index);
+            }
+        }
+    }
 }

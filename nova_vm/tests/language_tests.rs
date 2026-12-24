@@ -291,6 +291,11 @@ fn optional_chain_tests() {
 }
 
 #[test]
+fn removed_global_tests() {
+    run_test_file("removedGlobals.test.js");
+}
+
+#[test]
 fn large_program_tests() {
     run_test_file("largePrograms.test.js");
 }
