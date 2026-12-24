@@ -480,6 +480,17 @@ impl<'a, 's, 'gc, 'scope> CompileLabelledEvaluation<'a, 's, 'gc, 'scope>
         label_set: Option<&mut Vec<&'s ast::LabelIdentifier<'s>>>,
         ctx: &mut CompileContext<'_, 's, 'gc, '_>,
     ) -> Self::Output {
+        // ### [B.3.5 Initializers in ForIn Statement Heads](https://tc39.es/ecma262/#sec-initializers-in-forin-statement-heads)
+        // ForInOfStatement : for ( var BindingIdentifier Initializer in Expression ) Statement
+        // Note: steps 1 to 5 are those of a variable statement. The parser
+        // accepts the initializer in sloppy mode code only.
+        if let ast::ForStatementLeft::VariableDeclaration(declaration) = &self.left
+            && declaration.kind.is_var()
+            && let Err(e) = declaration.compile(ctx)
+        {
+            return ControlFlow::Break(e.into());
+        }
+
         let mut uninitialized_bound_names = vec![];
 
         let lhs_kind =
