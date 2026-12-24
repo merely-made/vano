@@ -5,6 +5,8 @@
 use oxc_ast::ast::RegExpFlags;
 use wtf8::Wtf8Buf;
 
+#[cfg(feature = "annex-b-regexp")]
+use crate::ecmascript::{has_legacy_features, reg_exp_initialize};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
@@ -31,6 +33,14 @@ impl Builtin for RegExpPrototypeExec {
 }
 impl BuiltinIntrinsic for RegExpPrototypeExec {
     const INDEX: IntrinsicFunctionIndexes = IntrinsicFunctionIndexes::RegExpPrototypeExec;
+}
+#[cfg(feature = "annex-b-regexp")]
+struct RegExpPrototypeCompile;
+#[cfg(feature = "annex-b-regexp")]
+impl Builtin for RegExpPrototypeCompile {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.compile;
+    const LENGTH: u8 = 2;
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(RegExpPrototype::compile);
 }
 struct RegExpPrototypeGetDotAll;
 impl Builtin for RegExpPrototypeGetDotAll {
@@ -194,6 +204,61 @@ impl RegExpPrototype {
         // 4. Return ? RegExpBuiltinExec(R, S).
         reg_exp_builtin_exec(agent, r.unbind(), s.unbind(), gc)
             .map(|r| r.map_or(Value::Null, |a| a.into()))
+    }
+
+    /// ### [B.2.4.1 RegExp.prototype.compile ( pattern, flags )](https://tc39.es/ecma262/#sec-regexp.prototype.compile)
+    ///
+    /// The steps 3 to 6 are those of the proposal
+    /// [Legacy RegExp Features in JavaScript](https://github.com/tc39/proposal-regexp-legacy-features).
+    #[cfg(feature = "annex-b-regexp")]
+    fn compile<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        arguments: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let pattern = arguments.get(0).bind(gc.nogc());
+        let flags = arguments.get(1).bind(gc.nogc());
+        // 1. Let O be the this value.
+        // 2. Perform ? RequireInternalSlot(O, [[RegExpMatcher]]).
+        let o = require_internal_slot_reg_exp(agent, this_value, gc.nogc())
+            .unbind()?
+            .bind(gc.nogc());
+        // 3. Let thisRealm be the current Realm Record.
+        // 4. Let oRealm be the value of O's [[Realm]] internal slot.
+        // 5. If SameValue(thisRealm, oRealm) is false, throw a TypeError exception.
+        // 6. If the value of O's [[LegacyFeaturesEnabled]] internal slot is false,
+        //    throw a TypeError exception.
+        if !has_legacy_features(agent, o) {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Can't compile a regular expression of a subclass or of another realm",
+                gc.into_nogc(),
+            ));
+        }
+        // 7. If pattern is an Object and pattern has a [[RegExpMatcher]] internal slot, then
+        let (p, f) = if let Value::RegExp(pattern) = pattern {
+            // a. If flags is not undefined, throw a TypeError exception.
+            if !flags.is_undefined() {
+                return Err(agent.throw_exception_with_static_message(
+                    ExceptionType::TypeError,
+                    "Can't give flags to a regular expression that has flags",
+                    gc.into_nogc(),
+                ));
+            }
+            // b. Let P be pattern.[[OriginalSource]].
+            // c. Let F be pattern.[[OriginalFlags]].
+            let p: Value = pattern.original_source(agent).into();
+            (p, Ok(pattern.original_flags(agent)))
+        } else {
+            // 8. Else,
+            // a. Let P be pattern.
+            // b. Let F be flags.
+            (pattern, Err(flags.scope(agent, gc.nogc())))
+        };
+        let p = p.scope(agent, gc.nogc());
+        // 9. Return ? RegExpInitialize(O, P, F).
+        reg_exp_initialize(agent, o.unbind(), p, f, gc).map(|o| o.into())
     }
 
     /// ### [22.2.6.3 get RegExp.prototype.dotAll](https://tc39.es/ecma262/#sec-get-regexp.prototype.dotAll)
@@ -1563,8 +1628,12 @@ impl RegExpPrototype {
         let this = intrinsics.reg_exp_prototype();
         let reg_exp_constructor = intrinsics.reg_exp();
 
-        OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
-            .with_property_capacity(19)
+        let builder = OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
+            .with_property_capacity(if cfg!(feature = "annex-b-regexp") {
+                20
+            } else {
+                19
+            })
             .with_prototype(object_prototype)
             .with_constructor_property(reg_exp_constructor)
             .with_builtin_intrinsic_function_property::<RegExpPrototypeExec>()
@@ -1584,8 +1653,12 @@ impl RegExpPrototype {
             .with_builtin_function_getter_property::<RegExpPrototypeGetMultiline>()
             .with_builtin_function_property::<RegExpPrototypeReplace>()
             .with_builtin_function_property::<RegExpPrototypeSearch>()
-            .with_builtin_function_property::<RegExpPrototypeSplit>()
-            .build();
+            .with_builtin_function_property::<RegExpPrototypeSplit>();
+
+        #[cfg(feature = "annex-b-regexp")]
+        let builder = builder.with_builtin_function_property::<RegExpPrototypeCompile>();
+
+        builder.build();
     }
 }
 

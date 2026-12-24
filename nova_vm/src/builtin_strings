@@ -92,6 +92,7 @@ clear
 #[cfg(feature = "math")]clz32
 codePointAt
 #[cfg(feature = "atomics")]compareExchange
+#[cfg(feature = "annex-b-regexp")]compile
 concat
 configurable
 construct
@@ -200,6 +201,10 @@ get disposed
 #[cfg(feature = "regexp")]get hasIndices
 #[cfg(feature = "temporal")]get hour
 #[cfg(feature = "regexp")]get ignoreCase
+#[cfg(feature = "annex-b-regexp")]get input
+#[cfg(feature = "annex-b-regexp")]get lastMatch
+#[cfg(feature = "annex-b-regexp")]get lastParen
+#[cfg(feature = "annex-b-regexp")]get leftContext
 #[cfg(feature = "array-buffer")]get length
 #[cfg(feature = "array-buffer")]get maxByteLength
 #[cfg(feature = "temporal")]get microsecond
@@ -208,6 +213,7 @@ get disposed
 #[cfg(feature = "regexp")]get multiline
 #[cfg(feature = "regexp")]get nanosecond
 #[cfg(feature = "array-buffer")]get resizable
+#[cfg(feature = "annex-b-regexp")]get rightContext
 #[cfg(feature = "temporal")]get second
 get size
 #[cfg(feature = "regexp")]get source
@@ -310,6 +316,9 @@ keys
 #[cfg(feature = "array-buffer")]lastChunkHandling
 #[cfg(feature = "regexp")]lastIndex
 lastIndexOf
+#[cfg(feature = "annex-b-regexp")]lastMatch
+#[cfg(feature = "annex-b-regexp")]lastParen
+#[cfg(feature = "annex-b-regexp")]leftContext
 length
 #[cfg(feature = "annex-b-string")]link
 #[cfg(feature = "math")]LN10
@@ -412,6 +421,7 @@ return
 reverse
 revocable
 revoke
+#[cfg(feature = "annex-b-regexp")]rightContext
 #[cfg(any(feature = "math", feature = "temporal"))]round
 #[cfg(feature = "temporal")]roundingMode
 #[cfg(feature = "temporal")]roundingIncrement
@@ -423,6 +433,7 @@ set
 #[cfg(feature = "set")]Set
 set [Symbol.toStringTag]
 set constructor
+#[cfg(feature = "annex-b-regexp")]set input
 #[cfg(feature = "set")]Set Iterator
 set stack
 #[cfg(feature = "array-buffer")]setBigInt64

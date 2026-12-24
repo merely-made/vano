@@ -4,6 +4,15 @@
 
 use wtf8::CodePoint;
 
+#[cfg(feature = "annex-b-regexp")]
+use crate::ecmascript::{
+    RegExpGetDollar1, RegExpGetDollar2, RegExpGetDollar3, RegExpGetDollar4, RegExpGetDollar5,
+    RegExpGetDollar6, RegExpGetDollar7, RegExpGetDollar8, RegExpGetDollar9,
+    RegExpGetDollarAmpersand, RegExpGetDollarApostrophe, RegExpGetDollarBacktick,
+    RegExpGetDollarPlus, RegExpGetDollarUnderscore, RegExpGetInput, RegExpGetLastMatch,
+    RegExpGetLastParen, RegExpGetLeftContext, RegExpGetRightContext, RegExpSetDollarUnderscore,
+    RegExpSetInput,
+};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
@@ -252,12 +261,72 @@ impl RegExpConstructor {
         let intrinsics = agent.get_realm_record_by_id(realm).intrinsics();
         let regexp_prototype = intrinsics.reg_exp_prototype();
 
-        BuiltinFunctionBuilder::new_intrinsic_constructor::<RegExpConstructor>(agent, realm)
-            .with_property_capacity(3)
-            .with_prototype_property(regexp_prototype.into())
-            .with_builtin_function_property::<RegExpEscape>()
-            .with_builtin_function_getter_property::<RegExpGetSpecies>()
-            .build();
+        let builder =
+            BuiltinFunctionBuilder::new_intrinsic_constructor::<RegExpConstructor>(agent, realm)
+                .with_property_capacity(if cfg!(feature = "annex-b-regexp") {
+                    22
+                } else {
+                    3
+                })
+                .with_prototype_property(regexp_prototype.into())
+                .with_builtin_function_property::<RegExpEscape>()
+                .with_builtin_function_getter_property::<RegExpGetSpecies>();
+
+        #[cfg(feature = "annex-b-regexp")]
+        let builder = builder
+            .with_property(|builder| {
+                builder
+                    .with_key(RegExpGetInput::KEY.unwrap())
+                    .with_configurable(true)
+                    .with_enumerable(false)
+                    .with_getter_and_setter(|agent| {
+                        (
+                            BuiltinFunctionBuilder::new::<RegExpGetInput>(agent, realm)
+                                .build()
+                                .into(),
+                            BuiltinFunctionBuilder::new::<RegExpSetInput>(agent, realm)
+                                .build()
+                                .into(),
+                        )
+                    })
+                    .build()
+            })
+            .with_property(|builder| {
+                builder
+                    .with_key(RegExpGetDollarUnderscore::KEY.unwrap())
+                    .with_configurable(true)
+                    .with_enumerable(false)
+                    .with_getter_and_setter(|agent| {
+                        (
+                            BuiltinFunctionBuilder::new::<RegExpGetDollarUnderscore>(agent, realm)
+                                .build()
+                                .into(),
+                            BuiltinFunctionBuilder::new::<RegExpSetDollarUnderscore>(agent, realm)
+                                .build()
+                                .into(),
+                        )
+                    })
+                    .build()
+            })
+            .with_builtin_function_getter_property::<RegExpGetLastMatch>()
+            .with_builtin_function_getter_property::<RegExpGetDollarAmpersand>()
+            .with_builtin_function_getter_property::<RegExpGetLastParen>()
+            .with_builtin_function_getter_property::<RegExpGetDollarPlus>()
+            .with_builtin_function_getter_property::<RegExpGetLeftContext>()
+            .with_builtin_function_getter_property::<RegExpGetDollarBacktick>()
+            .with_builtin_function_getter_property::<RegExpGetRightContext>()
+            .with_builtin_function_getter_property::<RegExpGetDollarApostrophe>()
+            .with_builtin_function_getter_property::<RegExpGetDollar1>()
+            .with_builtin_function_getter_property::<RegExpGetDollar2>()
+            .with_builtin_function_getter_property::<RegExpGetDollar3>()
+            .with_builtin_function_getter_property::<RegExpGetDollar4>()
+            .with_builtin_function_getter_property::<RegExpGetDollar5>()
+            .with_builtin_function_getter_property::<RegExpGetDollar6>()
+            .with_builtin_function_getter_property::<RegExpGetDollar7>()
+            .with_builtin_function_getter_property::<RegExpGetDollar8>()
+            .with_builtin_function_getter_property::<RegExpGetDollar9>();
+
+        builder.build();
     }
 }
 

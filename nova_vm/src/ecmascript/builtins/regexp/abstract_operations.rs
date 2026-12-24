@@ -8,6 +8,8 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::RegExpFlags;
 use oxc_regular_expression::{LiteralParser, Options};
 
+#[cfg(feature = "annex-b-regexp")]
+use super::legacy_features::{RegExpOrigin, update_legacy_static_properties};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, ExceptionType, Function, InternalSlots,
@@ -39,6 +41,10 @@ pub(crate) fn reg_exp_create<'a>(
     // 1. Let obj be ! RegExpAlloc(%RegExp%).
     let obj: RegExp = agent.heap.create(RegExpHeapData::default()).bind(gc.nogc());
     obj.create_backing_object(agent);
+    #[cfg(feature = "annex-b-regexp")]
+    {
+        obj.get_mut(agent).origin = RegExpOrigin::new(agent, true);
+    }
     // 2. Return ? RegExpInitialize(obj, P, F).
     reg_exp_initialize(agent, obj.unbind(), p, f, gc)
 }
@@ -83,6 +89,10 @@ pub(crate) fn reg_exp_evaluate_literal<'a>(
     debug_assert!(data.object_index.is_none());
     let obj: RegExp = agent.heap.create(data);
     obj.create_backing_object(agent);
+    #[cfg(feature = "annex-b-regexp")]
+    {
+        obj.get_mut(agent).origin = RegExpOrigin::new(agent, true);
+    }
     obj.bind(gc)
 }
 
@@ -96,6 +106,9 @@ pub(crate) fn reg_exp_alloc<'a>(
     new_target: Function,
     gc: GcScope<'a, '_>,
 ) -> JsResult<'a, RegExp<'a>> {
+    #[cfg(feature = "annex-b-regexp")]
+    let new_target_is_reg_exp =
+        new_target == Function::from(agent.current_realm_record().intrinsics().reg_exp());
     // 1. Let obj be ? OrdinaryCreateFromConstructor(newTarget, "%RegExp.prototype%", « [[OriginalSource]], [[OriginalFlags]], [[RegExpRecord]], [[RegExpMatcher]] »).
     let obj = RegExp::try_from(ordinary_create_from_constructor(
         agent,
@@ -104,6 +117,10 @@ pub(crate) fn reg_exp_alloc<'a>(
         gc,
     )?)
     .unwrap();
+    #[cfg(feature = "annex-b-regexp")]
+    {
+        obj.get_mut(agent).origin = RegExpOrigin::new(agent, new_target_is_reg_exp);
+    }
     // 2. Perform ! DefinePropertyOrThrow(obj, "lastIndex", PropertyDescriptor { [[Writable]]: true, [[Enumerable]]: false, [[Configurable]]: false }).
     // 3. Return obj.
     Ok(obj)
@@ -604,6 +621,10 @@ fn reg_exp_match<'a>(
                 gc,
             ));
         }
+    }
+    #[cfg(feature = "annex-b-regexp")]
+    if let Some(found) = &found {
+        update_legacy_static_properties(agent, r, s, found);
     }
     Ok(found)
 }

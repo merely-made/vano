@@ -9,6 +9,8 @@ pub use intrinsics::*;
 use super::{
     Agent, ExecutionContext, JsResult, environments::GlobalEnvironment, new_global_environment,
 };
+#[cfg(feature = "annex-b-regexp")]
+use crate::ecmascript::RegExpStatics;
 use crate::{
     ecmascript::{
         AbstractModule, BUILTIN_STRING_MEMORY, BuiltinFunction, HostDefined, LoadedModules,
@@ -260,6 +262,10 @@ pub(crate) struct RealmRecord<'a> {
     /// [`Realm::finish_global_this_initialization`] or by the first time code
     /// runs in this realm, whichever happens first.
     pub(crate) global_this_fixed: bool,
+
+    /// The legacy static properties of this realm's %RegExp%.
+    #[cfg(feature = "annex-b-regexp")]
+    pub(crate) reg_exp_statics: RegExpStatics<'a>,
 }
 
 unsafe impl Send for RealmRecord<'_> {}
@@ -283,7 +289,11 @@ impl HeapMarkAndSweep for RealmRecord<'static> {
             loaded_modules,
             host_defined: _,
             global_this_fixed: _,
+            #[cfg(feature = "annex-b-regexp")]
+            reg_exp_statics,
         } = self;
+        #[cfg(feature = "annex-b-regexp")]
+        reg_exp_statics.mark_values(queues);
         intrinsics.mark_values(queues);
         global_env.mark_values(queues);
         global_object.mark_values(queues);
@@ -300,7 +310,11 @@ impl HeapMarkAndSweep for RealmRecord<'static> {
             loaded_modules,
             host_defined: _,
             global_this_fixed: _,
+            #[cfg(feature = "annex-b-regexp")]
+            reg_exp_statics,
         } = self;
+        #[cfg(feature = "annex-b-regexp")]
+        reg_exp_statics.sweep_values(compactions);
         intrinsics.sweep_values(compactions);
         global_env.sweep_values(compactions);
         global_object.sweep_values(compactions);
@@ -334,6 +348,8 @@ pub(crate) fn create_realm<'gc>(agent: &mut Agent, gc: NoGcScope<'gc, '_>) -> Re
         host_defined: None,
         loaded_modules: Default::default(),
         global_this_fixed: false,
+        #[cfg(feature = "annex-b-regexp")]
+        reg_exp_statics: Default::default(),
     };
 
     // 7. Return realmRec.

@@ -400,25 +400,11 @@ impl FunctionPrototype {
             // String that would be matched by NativeFunctionAccessor_opt
             // PropertyName must be the value of func.[[InitialName]].
             Function::BuiltinFunction(idx) => {
-                let data = &idx.get(agent);
-                let initial_name = data.initial_name.map_or_else(
-                    || "function () { [native code] }".into(),
-                    |initial_name| match initial_name {
-                        crate::ecmascript::types::String::String(idx) => {
-                            format!(
-                                "function {}() {{ [native code] }}",
-                                idx.get(agent).to_string_lossy()
-                            )
-                        }
-                        crate::ecmascript::types::String::SmallString(string) => {
-                            format!(
-                                "function {}() {{ [native code] }}",
-                                string.to_string_lossy()
-                            )
-                        }
-                    },
-                );
-                Ok(Value::from_string(agent, initial_name, gc.nogc()).unbind())
+                let source_text = match idx.get(agent).initial_name {
+                    Some(name) => native_function_text(&name.to_string_lossy(agent)),
+                    None => native_function_text(""),
+                };
+                Ok(Value::from_string(agent, source_text, gc.nogc()).unbind())
             }
             // Note: These are the default constructors of classes, which have a
             // [[SourceText]] too.
@@ -570,4 +556,23 @@ fn create_throw_type_error_backing_object(
     // The value of the [[Extensible]] internal slot of this function is false.
     object.internal_set_extensible(agent, false);
     object
+}
+
+/// The text of a built-in function, which must have the syntax of a
+/// [NativeFunction](https://tc39.es/ecma262/#prod-NativeFunction).
+///
+/// A name that can't stand there, such as that of the getter of `RegExp["$&"]`, is
+/// left out.
+fn native_function_text(name: &str) -> std::string::String {
+    let (accessor, name) = match name.split_at_checked(4) {
+        Some((accessor @ ("get " | "set "), name)) => (accessor, name),
+        _ => ("", name),
+    };
+    let is_symbol = name.starts_with('[') && name.ends_with(']');
+    let is_identifier = !name.starts_with(|first: char| first.is_ascii_digit())
+        && name
+            .chars()
+            .all(|character| character.is_alphanumeric() || matches!(character, '_' | '$'));
+    let name = if is_symbol || is_identifier { name } else { "" };
+    format!("function {accessor}{name}() {{ [native code] }}")
 }

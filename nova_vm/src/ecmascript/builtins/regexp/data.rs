@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use oxc_ast::ast::RegExpFlags;
 
+#[cfg(feature = "annex-b-regexp")]
+use super::legacy_features::RegExpOrigin;
 use crate::{
     ecmascript::{Matcher, OrdinaryObject, PropertyDescriptor, String, Value, execution::Agent},
     engine::bindable_handle,
@@ -122,6 +124,8 @@ pub(crate) struct RegExpHeapData<'a> {
     pub(super) original_source: String<'a>,
     pub(super) original_flags: RegExpFlags,
     pub(super) last_index: RegExpLastIndex,
+    #[cfg(feature = "annex-b-regexp")]
+    pub(super) origin: RegExpOrigin<'a>,
 }
 
 impl<'a> RegExpHeapData<'a> {
@@ -145,6 +149,8 @@ impl<'a> RegExpHeapData<'a> {
             original_source: source,
             original_flags: flags,
             last_index: RegExpLastIndex::ZERO,
+            #[cfg(feature = "annex-b-regexp")]
+            origin: Default::default(),
         }
     }
 }
@@ -159,6 +165,8 @@ impl Default for RegExpHeapData<'_> {
             original_source: String::EMPTY_STRING,
             original_flags: RegExpFlags::empty(),
             last_index: Default::default(),
+            #[cfg(feature = "annex-b-regexp")]
+            origin: Default::default(),
         }
     }
 }
@@ -173,9 +181,13 @@ impl HeapMarkAndSweep for RegExpHeapData<'static> {
             original_source,
             original_flags: _,
             last_index: _,
+            #[cfg(feature = "annex-b-regexp")]
+            origin,
         } = self;
         object_index.mark_values(queues);
         original_source.mark_values(queues);
+        #[cfg(feature = "annex-b-regexp")]
+        origin.mark_values(queues);
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -185,8 +197,12 @@ impl HeapMarkAndSweep for RegExpHeapData<'static> {
             original_source,
             original_flags: _,
             last_index: _,
+            #[cfg(feature = "annex-b-regexp")]
+            origin,
         } = self;
         object_index.sweep_values(compactions);
         original_source.sweep_values(compactions);
+        #[cfg(feature = "annex-b-regexp")]
+        origin.sweep_values(compactions);
     }
 }
