@@ -2423,6 +2423,8 @@ pub(super) fn execute_push_exception_jump_target(agent: &Agent, vm: &mut Vm, ins
             // conversion is lossless.
             ip: instr.get_jump_slot() as u32,
             code: agent.current_code_evaluation_state(),
+            stack_depth: vm.stack.len() as u32,
+            reference_stack_depth: vm.reference_stack.len() as u32,
         });
 }
 

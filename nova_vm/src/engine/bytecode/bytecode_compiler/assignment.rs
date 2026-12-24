@@ -605,7 +605,6 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
                 // Properties and rest: we need to create a copy of source on
                 // the stack, and our cutoff happens on the last property:
                 // before it we need to StoreCopy, at cutoff we use Store.
-                ctx.add_instruction(Instruction::LoadCopy);
                 self.properties.len() - 1
             }
         } else {
@@ -625,16 +624,21 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
                 // on the stack, and our cutoff happens on the second to last
                 // property: before it we need to StoreCopy, at cutoff we use
                 // Store, and the last property does nothing.
-                ctx.add_instruction(Instruction::LoadCopy);
                 self.properties.len() - 2
             }
         };
+        let mut source_on_stack = Some(ctx.load_copy_to_stack());
         // result: source
         // stack: [source?]
         for (index, property) in self.properties.iter().enumerate() {
             // result: source
             // stack: [source?]
-            compile_assignment_target_property(property, ctx, has_rest)?;
+            if let Err(err) = compile_assignment_target_property(property, ctx, has_rest) {
+                if let Some(source_on_stack) = source_on_stack {
+                    source_on_stack.forget(ctx);
+                }
+                return Err(err);
+            }
             // result: None
             // stack: [source?]
             match index.cmp(&store_copy_cutoff) {
@@ -652,7 +656,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
                     // property is the last one that needs the source. Thus we
                     // perform a Store to get the source back into result while
                     // removing it from stack.
-                    ctx.add_instruction(Instruction::Store);
+                    source_on_stack.take().unwrap().store(ctx);
                     // result: source
                     // stack: []
                 }

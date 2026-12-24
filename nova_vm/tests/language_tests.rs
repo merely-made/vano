@@ -252,6 +252,11 @@ fn spread_argument_tests() {
 }
 
 #[test]
+fn values_in_expressions_tests() {
+    run_test_file("valuesInExpressions.test.js");
+}
+
+#[test]
 fn large_program_tests() {
     run_test_file("largePrograms.test.js");
 }

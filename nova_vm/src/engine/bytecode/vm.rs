@@ -73,6 +73,10 @@ enum ExceptionHandler {
         ip: u32,
         /// The state of the code which contains this exception jump target.
         code: ECMAScriptCodeEvaluationState,
+        /// Number of values on the stack.
+        stack_depth: u32,
+        /// Number of references on the reference stack.
+        reference_stack_depth: u32,
     },
     /// The end of a class. This does not handle errors: it keeps the state of
     /// the code around the class for the time when the class is left.
@@ -453,12 +457,22 @@ impl Vm {
     fn handle_error(&mut self, agent: &mut Agent, err: JsError) -> bool {
         while let Some(handler) = self.exception_handler_stack.pop() {
             match handler {
-                ExceptionHandler::CatchBlock { ip, code } => {
+                ExceptionHandler::CatchBlock {
+                    ip,
+                    code,
+                    stack_depth,
+                    reference_stack_depth,
+                } => {
                     if agent.options.print_internals {
                         eprintln!("Error: {:?}", err.value());
                         eprintln!("Jumping to catch block in {ip}\n");
                     }
                     self.ip = ip as usize;
+                    // The error may have interrupted an expression that kept
+                    // values here.
+                    self.stack.truncate(stack_depth as usize);
+                    self.reference_stack
+                        .truncate(reference_stack_depth as usize);
                     agent.set_current_code_evaluation_state(code);
                     self.result = Some(err.value().unbind());
                     return true;
@@ -729,7 +743,6 @@ impl Vm {
             Instruction::PushExceptionJumpTarget => {
                 execute_push_exception_jump_target(agent, vm, instr)
             }
-            Instruction::TruncateStack => vm.stack.truncate(instr.get_first_arg() as usize),
             Instruction::ResolveBindingWithCache => {
                 execute_resolve_binding_with_cache(agent, vm, executable, instr, gc)?
             }
@@ -1482,7 +1495,7 @@ fn with_vm_gc<'a, 'b, R: 'a>(
 impl HeapMarkAndSweep for ExceptionHandler {
     fn mark_values(&self, queues: &mut WorkQueues) {
         match self {
-            ExceptionHandler::CatchBlock { ip: _, code } | ExceptionHandler::ClassEnd { code } => {
+            ExceptionHandler::CatchBlock { code, .. } | ExceptionHandler::ClassEnd { code } => {
                 code.mark_values(queues);
             }
             ExceptionHandler::IgnoreErrorAndNextInstruction => {}
@@ -1491,7 +1504,7 @@ impl HeapMarkAndSweep for ExceptionHandler {
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         match self {
-            ExceptionHandler::CatchBlock { ip: _, code } | ExceptionHandler::ClassEnd { code } => {
+            ExceptionHandler::CatchBlock { code, .. } | ExceptionHandler::ClassEnd { code } => {
                 code.sweep_values(compactions);
             }
             ExceptionHandler::IgnoreErrorAndNextInstruction => {}

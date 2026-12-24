@@ -438,19 +438,6 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
         self.executable.pop_stack();
     }
 
-    /// Reset the runtime stack to the depth that CompileContext thinks it should be.
-    ///
-    /// This should be performed when a thrown error is caught by a catch block
-    /// and control flow returns to user-provided code that indirectly relies on
-    /// the stack depth matching CompileContext's tracking. This particularly
-    /// happens with StackVariables.
-    pub(crate) fn reset_stack_depth(&mut self) {
-        self.executable.add_instruction_with_immediate(
-            Instruction::TruncateStack,
-            self.executable.stack_depth(),
-        );
-    }
-
     /// Enter a class: its own lexical scope, in which all code is strict mode
     /// code.
     pub(super) fn enter_class_scope(&mut self) -> ClassScope {
@@ -603,8 +590,6 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
         // A catch-version of finally stores the caught error and rethrows
         // it after performing the finally-work.
         self.set_jump_target_here(jump_to_catch);
-
-        self.reset_stack_depth();
 
         // Compile the finally-block...
         let finally_block = self.enter_finally_block(true);

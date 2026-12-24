@@ -12,7 +12,7 @@ use crate::{
     },
     engine::{
         BlockEnvPrep, CompileContext, ExpressionError, FunctionExpression, Instruction,
-        NamedEvaluationParameter, SendableRef, ValueOutput,
+        NamedEvaluationParameter, SendableRef, StackValue, ValueOutput,
         bytecode::{
             CompileEvaluation, bytecode_compiler::variable_escapes_scope,
             executable::ClassInitializer,
@@ -120,7 +120,11 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
                 // below should be performed in the parent environment. We do
                 // them in classEnv. Whether there's a difference I don't know.
                 // e. Let superclass be ? GetValue(? superclassRef).
+                let class_name = has_class_name_on_stack.then(|| ctx.mark_stack_value());
                 let superclass = super_class.compile(ctx).and_then(|sc| sc.get_value(ctx));
+                if let Some(class_name) = class_name {
+                    class_name.forget(ctx);
+                }
                 if let Err(err) = superclass {
                     class_scope.exit(ctx);
                     return Err(err);
@@ -629,7 +633,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
             let mut constructor_ctx = CompileContext::new(agent, source_code, gc);
             // Resolve 'this' into the stack.
             constructor_ctx.add_instruction(Instruction::ResolveThisBinding);
-            constructor_ctx.add_instruction(Instruction::Load);
+            let this_value = constructor_ctx.load_to_stack();
             if has_instance_private_fields_or_methods {
                 constructor_ctx.add_instruction(Instruction::ClassInitializePrivateElements);
             }
@@ -665,7 +669,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
                 }
             }
             // Pop the `this` value off the stack.
-            constructor_ctx.add_instruction(Instruction::Store);
+            this_value.store(&mut constructor_ctx);
             let source_code = constructor_ctx.get_source_code();
             if let Some(constructor) = constructor {
                 let mut body_ctx = if is_apart_from_constructor {
@@ -1235,21 +1239,8 @@ fn compile_class_static_id_field<'s>(
     // stack: [constructor]
     // Load the key constant onto the stack.
     let identifier = ctx.create_string(identifier_name);
-    ctx.add_instruction_with_constant(Instruction::LoadConstant, identifier);
-    if let Some(value) = value {
-        if is_anonymous_function_definition(value) {
-            ctx.name_identifier = Some(NamedEvaluationParameter::Stack);
-        }
-        value.compile(ctx)?.get_value(ctx)?;
-    } else {
-        // Same optimisation is unconditionally valid here.
-        ctx.add_instruction_with_constant(Instruction::StoreConstant, Value::Undefined);
-    }
-    // stack: [key, constructor]
-    // result: value
-    ctx.add_instruction(Instruction::ObjectDefineProperty);
-    // stack: [constructor]
-    Ok(())
+    let key = ctx.load_constant_to_stack(identifier);
+    compile_class_field_value(key, value, ctx)
 }
 
 /// Compile a class computed field with an optional initializer.
@@ -1266,17 +1257,34 @@ fn compile_class_computed_field<'s, 'gc>(
     );
     // Load the computed key value into the stack.
     ctx.add_instruction(Instruction::GetValue);
-    ctx.add_instruction(Instruction::Load);
-    if let Some(value) = value {
+    let key = ctx.load_to_stack();
+    compile_class_field_value(key, value, ctx)
+}
+
+/// Compile the value of a class field and define the field. The field's key is
+/// on the stack, and below it is the object that gets the field.
+fn compile_class_field_value<'s>(
+    key: StackValue,
+    value: Option<&'s ast::Expression<'s>>,
+    ctx: &mut CompileContext<'_, 's, '_, '_>,
+) -> Result<(), ExpressionError> {
+    let result = if let Some(value) = value {
         // If we have a value, compile it and put it into the result register.
         if is_anonymous_function_definition(value) {
             ctx.name_identifier = Some(NamedEvaluationParameter::Stack);
         }
-        value.compile(ctx)?.get_value(ctx)?;
+        value
+            .compile(ctx)
+            .and_then(|value| value.get_value(ctx))
+            .map(|_| ())
     } else {
         // Otherwise, put `undefined` into the result register.
         ctx.add_instruction_with_constant(Instruction::StoreConstant, Value::Undefined);
-    }
+        Ok(())
+    };
+    // Note: ObjectDefineProperty takes the key off the stack.
+    key.forget(ctx);
+    result?;
     // stack: [key, constructor]
     // result: value
     ctx.add_instruction(Instruction::ObjectDefineProperty);
