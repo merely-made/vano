@@ -265,6 +265,11 @@ fn reg_exp_early_error_tests() {
 }
 
 #[test]
+fn global_name_tests() {
+    run_test_file("globalNames.test.js");
+}
+
+#[test]
 #[cfg(feature = "date")]
 fn date_tests() {
     run_test_file("dates.test.js");

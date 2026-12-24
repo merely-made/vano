@@ -539,9 +539,11 @@ unsafe fn global_declaration_instantiation<'a>(
             }
         }
     }
+    functions_to_initialize.reverse();
 
     // 9. Let declaredVarNames be a new empty List.
-    let mut declared_var_names = AHashSet::default();
+    let mut declared_var_names = Vec::with_capacity(var_declarations.len());
+    let mut seen_var_names = AHashSet::with_capacity(var_declarations.len());
     // 10. For each element d of varDeclarations, do
     for d in var_declarations {
         // a. If d is either a VariableDeclaration, a ForBinding, or a BindingIdentifier, then
@@ -555,21 +557,16 @@ unsafe fn global_declaration_instantiation<'a>(
                 // 1. If declaredFunctionNames does not contain vn, then
                 if !declared_function_names.contains(&vn) {
                     // a. Let vnDefinable be ? env.CanDeclareGlobalVar(vn).
-                    // TODO: This is a very problematic area for lifetimes.
-                    // CanDeclareGlobalVar can trigger GC, but we also need to
-                    // hash the strings to eliminate duplicates...
-                    let vn = String::from_str(agent, vn.as_str(), gc.nogc()).unbind();
+                    let name = String::from_str(agent, vn.as_str(), gc.nogc());
                     let vn_definable = scoped_env
                         .get(agent)
-                        .can_declare_global_var(agent, vn, gc.reborrow())
+                        .can_declare_global_var(agent, name.unbind(), gc.reborrow())
                         .unbind()?
                         .bind(gc.nogc());
                     // b. If vnDefinable is false, throw a TypeError exception.
                     if !vn_definable {
-                        let error_message = format!(
-                            "Cannot declare global variable '{}'.",
-                            vn.to_string_lossy_(agent)
-                        );
+                        let error_message =
+                            format!("Cannot declare global variable '{}'.", vn.as_str());
                         return Err(agent.throw_exception(
                             ExceptionType::TypeError,
                             error_message,
@@ -577,8 +574,10 @@ unsafe fn global_declaration_instantiation<'a>(
                         ));
                     }
                     // c. If declaredVarNames does not contain vn, then
-                    // i. Append vn to declaredVarNames.
-                    declared_var_names.insert(vn);
+                    if seen_var_names.insert(vn) {
+                        // i. Append vn to declaredVarNames.
+                        declared_var_names.push(vn);
+                    }
                 }
             }
         }
@@ -728,10 +727,11 @@ unsafe fn global_declaration_instantiation<'a>(
     // 17. For each String vn of declaredVarNames, do
     for vn in declared_var_names {
         // a. Perform ? env.CreateGlobalVarBinding(vn, false).
+        let vn = String::from_str(agent, vn.as_str(), gc.nogc());
         let cache = PropertyLookupCache::new(agent, vn.to_property_key());
         scoped_env
             .get(agent)
-            .create_global_var_binding(agent, vn, cache, false, gc.reborrow())
+            .create_global_var_binding(agent, vn.unbind(), cache.unbind(), false, gc.reborrow())
             .unbind()?
             .bind(gc.nogc());
     }

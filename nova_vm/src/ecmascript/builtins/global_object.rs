@@ -656,6 +656,7 @@ fn eval_declaration_instantiation<'a>(
             }
         }
     }
+    functions_to_initialize.reverse();
 
     // 11. Let declaredVarNames be a new empty List.
     let mut declared_var_names_strings = AHashSet::with_capacity(var_declarations.len());
