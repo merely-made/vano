@@ -204,6 +204,29 @@ impl<'a> Array<'a> {
         self.get_elements(agent).is_trivial(agent)
     }
 
+    /// Returns true if nothing that the array inherits from has properties
+    /// with index names. Elements can then be added to the array without
+    /// looking for setters and read-only properties first.
+    pub(crate) fn inherits_no_elements(self, agent: &mut Agent) -> bool {
+        let mut prototype = self.internal_prototype(agent);
+        while let Some(object) = prototype {
+            let has_no_elements = match object {
+                Object::Array(array) => array.len(agent) == 0,
+                Object::Object(object) => !object
+                    .object_shape(agent)
+                    .keys(&agent.heap.object_shapes, &agent.heap.elements)
+                    .iter()
+                    .any(|key| key.is_array_index()),
+                _ => false,
+            };
+            if !has_no_elements {
+                return false;
+            }
+            prototype = object.internal_prototype(agent);
+        }
+        true
+    }
+
     /// Returns the `value` as an Array if it is one and iterating it with
     /// `method` only reads its elements.
     pub(crate) fn is_iterable_array(

@@ -149,8 +149,9 @@ impl InternalBuffer {
         &mut self.data_block
     }
 
+    /// Drops the data. A buffer stays resizable or of fixed length when it is
+    /// detached.
     pub(crate) fn detach(&mut self) {
-        self.capacity = 0;
         self.data_block = DataBlock::DETACHED_DATA_BLOCK;
     }
 

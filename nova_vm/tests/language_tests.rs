@@ -412,3 +412,8 @@ fn half_float_tests() {
 fn weak_map_chain_tests() {
     run_test_file("weakMapChains.test.js");
 }
+
+#[test]
+fn builtin_detail_tests() {
+    run_test_file("builtinDetails.test.js");
+}

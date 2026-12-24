@@ -58,6 +58,9 @@ impl ArrayIteratorPrototype {
                 .map(|o| o.into());
         };
         let mut array = array.bind(gc.nogc());
+        // NOTE: reading the length may call this method again. The index is the
+        // one from before that.
+        let index = iterator.get(agent).next_index;
 
         let len: i64 = match array {
             // ii. Else,
@@ -103,16 +106,15 @@ impl ArrayIteratorPrototype {
         };
 
         // iii. If index ≥ len, return NormalCompletion(undefined).
-        if iterator.get(agent).next_index >= len {
+        if index >= len {
             iterator.get_mut(agent).array = None;
             return create_iter_result_object(agent, Value::Undefined, true, gc.into_nogc())
                 .map(|o| o.into());
         }
 
         // iv. Let indexNumber be 𝔽(index).
-        let index = iterator.get(agent).next_index;
         // viii. Set index to index + 1.
-        iterator.get_mut(agent).next_index += 1;
+        iterator.get_mut(agent).next_index = index + 1;
 
         let result = match iterator.get(agent).kind {
             // v. If kind is key, then

@@ -221,13 +221,9 @@ impl DataViewPrototype {
         // 3. Assert: O has a [[ViewedArrayBuffer]] internal slot.
         // 4. Let viewRecord be MakeDataViewWithBufferWitnessRecord(O, seq-cst).
         let view_record = make_data_view_with_buffer_witness_record(agent, o, Ordering::SeqCst);
-        // 5. If IsViewOutOfBounds(viewRecord) is true, throw a TypeError exception.
+        // 5. If IsViewOutOfBounds(viewRecord) is true, return +0𝔽.
         if is_view_out_of_bounds(agent, &view_record) {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::TypeError,
-                "DataView is out of bounds",
-                gc,
-            ));
+            return Ok(Value::pos_zero());
         }
         // 6. Let size be GetViewByteLength(viewRecord).
         let size = get_view_byte_length(agent, &view_record) as i64;
@@ -252,13 +248,9 @@ impl DataViewPrototype {
         // 3. Assert: O has a [[ViewedArrayBuffer]] internal slot.
         // 4. Let viewRecord be MakeDataViewWithBufferWitnessRecord(O, seq-cst).
         let view_record = make_data_view_with_buffer_witness_record(agent, o, Ordering::SeqCst);
-        // 5. If IsViewOutOfBounds(viewRecord) is true, throw a TypeError exception.
+        // 5. If IsViewOutOfBounds(viewRecord) is true, return +0𝔽.
         if is_view_out_of_bounds(agent, &view_record) {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::TypeError,
-                "DataView is out of bounds",
-                gc,
-            ));
+            return Ok(Value::pos_zero());
         }
         // 6. Let offset be O.[[ByteOffset]].
         // 7. Return 𝔽(offset).

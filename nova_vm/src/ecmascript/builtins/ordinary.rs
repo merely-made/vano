@@ -2029,7 +2029,6 @@ pub(crate) fn get_prototype_from_constructor<'a>(
             return Err(e.unbind().bind(gc.into_nogc()));
         }
         _ => {
-            let scoped_realm = function_realm.map(|r| r.scope(agent, gc.nogc()));
             let scoped_constructor = constructor.scope(agent, gc.nogc());
             let proto = handle_try_get_result(
                 agent,
@@ -2043,8 +2042,9 @@ pub(crate) fn get_prototype_from_constructor<'a>(
             let gc = gc.nogc();
             // SAFETY: not shared.
             constructor = unsafe { scoped_constructor.take(agent) }.bind(gc);
-            // SAFETY: not shared.
-            function_realm = scoped_realm.map(|r| unsafe { r.take(agent) }.bind(gc));
+            // NOTE: a Proxy may have been revoked while its "prototype" property
+            // was read.
+            function_realm = try_get_function_realm(agent, constructor, gc);
             proto
         }
     };

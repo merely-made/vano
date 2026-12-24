@@ -88,12 +88,17 @@ impl<'a> FunctionInternalProperties<'a> for BuiltinConstructorFunction<'a> {
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         // 1. Return ? BuiltinCallOrConstruct(F, thisArgument, argumentsList, undefined).
+        let gc = gc.into_nogc();
+        push_callee_context(agent, self, gc);
         // ii. If NewTarget is undefined, throw a TypeError exception.
-        Err(agent.throw_exception_with_static_message(
+        // NOTE: the error belongs to F's Realm Record.
+        let error = agent.throw_exception_with_static_message(
             ExceptionType::TypeError,
             "class constructors must be invoked with 'new'",
-            gc.into_nogc(),
-        ))
+            gc,
+        );
+        agent.pop_execution_context();
+        Err(error)
     }
 
     /// ### [10.3.2 \[\[Construct\]\] ( argumentsList, newTarget )](https://tc39.es/ecma262/#sec-built-in-function-objects-construct-argumentslist-newtarget)
@@ -127,6 +132,30 @@ fn create_id(agent: &Agent, f: BuiltinConstructorFunction) -> u64 {
     ((f.0.get_index_u32() as u64) << 32) | f.get(agent).source_text.start as u64
 }
 
+/// Steps 1 to 9 of [BuiltinCallOrConstruct](builtin_call_or_construct).
+fn push_callee_context(agent: &mut Agent, f: BuiltinConstructorFunction, gc: NoGcScope) {
+    let f = f.bind(gc);
+    // 1. Let callerContext be the running execution context.
+    let caller_context = agent.running_execution_context();
+    // 2. If callerContext is not already suspended, suspend callerContext.
+    caller_context.suspend();
+    // 5. Let calleeRealm be F.[[Realm]].
+    let callee_realm = f.get(agent).realm;
+    // 3. Let calleeContext be a new execution context.
+    let callee_context = ExecutionContext {
+        // 8. Perform any necessary implementation-defined initialization of calleeContext.
+        ecmascript_code: None,
+        // 4. Set the Function of calleeContext to F.
+        function: Some(f.unbind().into()),
+        // 6. Set the Realm of calleeContext to calleeRealm.
+        realm: callee_realm.unbind(),
+        // 7. Set the ScriptOrModule of calleeContext to null.
+        script_or_module: None,
+    };
+    // 9. Push calleeContext onto the execution context stack; calleeContext is now the running execution context.
+    agent.push_execution_context(callee_context);
+}
+
 /// ### [10.3.3 BuiltinCallOrConstruct ( F, thisArgument, argumentsList, newTarget )](https://tc39.es/ecma262/#sec-builtincallorconstruct)
 ///
 /// The abstract operation BuiltinCallOrConstruct takes arguments F (a built-in
@@ -144,27 +173,9 @@ fn builtin_call_or_construct<'a>(
     let f = f.bind(gc.nogc());
     let arguments_list = arguments_list.bind(gc.nogc());
     let new_target = new_target.bind(gc.nogc());
-    // 1. Let callerContext be the running execution context.
-    let caller_context = agent.running_execution_context();
-    // 2. If callerContext is not already suspended, suspend callerContext.
-    caller_context.suspend();
-    // 5. Let calleeRealm be F.[[Realm]].
-    let heap_data = &f.get(agent);
-    let callee_realm = heap_data.realm;
-    let is_derived = heap_data.is_derived;
-    // 3. Let calleeContext be a new execution context.
-    let callee_context = ExecutionContext {
-        // 8. Perform any necessary implementation-defined initialization of calleeContext.
-        ecmascript_code: None,
-        // 4. Set the Function of calleeContext to F.
-        function: Some(f.unbind().into()),
-        // 6. Set the Realm of calleeContext to calleeRealm.
-        realm: callee_realm.unbind(),
-        // 7. Set the ScriptOrModule of calleeContext to null.
-        script_or_module: None,
-    };
-    // 9. Push calleeContext onto the execution context stack; calleeContext is now the running execution context.
-    agent.push_execution_context(callee_context);
+    let is_derived = f.get(agent).is_derived;
+    // Steps 1 to 9.
+    push_callee_context(agent, f, gc.nogc());
     // 10. Let result be the Completion Record that is the result of evaluating F in a manner that conforms to
     // the specification of F. If thisArgument is uninitialized, the this value is uninitialized; otherwise,
     // thisArgument provides the this value. argumentsList provides the named parameters. newTarget provides the NewTarget value.

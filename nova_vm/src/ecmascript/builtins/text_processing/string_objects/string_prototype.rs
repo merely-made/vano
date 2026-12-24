@@ -8,7 +8,7 @@ use std::{borrow::Cow, cmp::Ordering};
 use unicode_normalization::{
     IsNormalized, UnicodeNormalization, is_nfc_quick, is_nfd_quick, is_nfkc_quick, is_nfkd_quick,
 };
-use wtf8::Wtf8Buf;
+use wtf8::{Wtf8, Wtf8Buf};
 
 #[cfg(feature = "regexp")]
 use crate::ecmascript::{Object, get_object_method, invoke, reg_exp_create};
@@ -1170,7 +1170,7 @@ impl StringPrototype {
             let s = unsafe { s.take(agent) }.bind(gc.nogc());
             (s, that_value)
         };
-        match s.as_wtf8_(agent).cmp(that_value.as_wtf8_(agent)) {
+        match compare_canonically(s.as_wtf8_(agent), that_value.as_wtf8_(agent)) {
             Ordering::Less => Ok((-1).into()),
             Ordering::Equal => Ok(0.into()),
             Ordering::Greater => Ok(1.into()),
@@ -3296,6 +3296,22 @@ impl FromStr for NormalizeForm {
             _ => Err(()),
         }
     }
+}
+
+/// Compares two texts by the code points of their canonical decompositions, so
+/// that canonically equivalent texts are equal and a letter with an accent
+/// comes right after the letter without it.
+fn compare_canonically(a: &Wtf8, b: &Wtf8) -> Ordering {
+    let is_ascii = |text: &Wtf8| text.as_str().is_some_and(str::is_ascii);
+    if a == b || is_ascii(a) && is_ascii(b) {
+        return a.cmp(b);
+    }
+    let decompose = |text: &Wtf8| {
+        map_scalar_text(text, |text| {
+            unicode_normalize(text, NormalizeForm::Nfd).map_or(Cow::Borrowed(text), Cow::Owned)
+        })
+    };
+    decompose(a).cmp(&decompose(b))
 }
 
 fn unicode_normalize(s: &str, f: NormalizeForm) -> Option<std::string::String> {

@@ -19,7 +19,14 @@ impl AsyncFunctionPrototype {
         OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
             .with_prototype(function_prototype)
             .with_property_capacity(2)
-            .with_constructor_property(async_function_constructor)
+            .with_property(|builder| {
+                builder
+                    .with_key(BUILTIN_STRING_MEMORY.constructor.into())
+                    .with_value_readonly(async_function_constructor.into())
+                    .with_enumerable(false)
+                    .with_configurable(true)
+                    .build()
+            })
             .with_property(|builder| {
                 builder
                     .with_key(WellKnownSymbols::ToStringTag.into())

@@ -119,6 +119,24 @@ for (const [numbers, total] of [
   check(`sumPrecise of an iterator, [${text(numbers)}]`, Math.sumPrecise(numbers.values()), total);
 }
 
+// The ends of the range of atanh, and small numbers.
+for (const [x, expected] of [
+  [0.5, 0.5493061443340548],
+  [-0.5, -0.5493061443340548],
+  [1 - 2 ** -53, 18.714973875118524],
+  [-1 + 2 ** -53, -18.714973875118524],
+  [1e-10, 1e-10],
+  [-1e-300, -1e-300],
+  [2 ** -28, 3.725290298461914e-9],
+  [0.1, 0.10033534773107558],
+  [1, Infinity],
+  [-1, -Infinity],
+  [-0, -0],
+  [1.5, NaN],
+]) {
+  check(`atanh(${x})`, Math.atanh(x), expected, 2 ** -51);
+}
+
 // Rounding does not depend on the sign.
 let seed = 1;
 const random = () => {

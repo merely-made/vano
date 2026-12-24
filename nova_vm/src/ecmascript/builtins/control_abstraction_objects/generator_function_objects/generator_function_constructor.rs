@@ -75,10 +75,12 @@ impl GeneratorFunctionConstructor {
     pub(crate) fn create_intrinsic(agent: &mut Agent, realm: Realm<'static>) {
         let intrinsics = agent.get_realm_record_by_id(realm).intrinsics();
         let generator_function_prototype = intrinsics.generator_function_prototype();
+        let function_constructor = intrinsics.function();
 
         BuiltinFunctionBuilder::new_intrinsic_constructor::<GeneratorFunctionConstructor>(
             agent, realm,
         )
+        .with_prototype(function_constructor)
         .with_property_capacity(1)
         .with_prototype_property(generator_function_prototype.into())
         .build();

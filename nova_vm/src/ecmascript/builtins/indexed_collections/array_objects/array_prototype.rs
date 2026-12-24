@@ -1704,9 +1704,6 @@ impl ArrayPrototype {
             .scope(agent, nogc);
         // 2. Let len be ? LengthOfArrayLike(O).
         let len = length_of_array_like(agent, o.get(agent), gc.reborrow()).unbind()?;
-        if len == 0 {
-            return Ok(String::EMPTY_STRING.into());
-        }
         let len = len as usize;
         // 3. If separator is undefined, let sep be ",".
         let separator = if separator.get(agent).is_undefined() {
@@ -1720,6 +1717,9 @@ impl ArrayPrototype {
             // Note: Separator is likely a small string so this is a very cheap.
             unsafe { separator.replace_self(agent, sep.unbind()) }
         };
+        if len == 0 {
+            return Ok(String::EMPTY_STRING.into());
+        }
         // Note: the separators alone may be longer than any string.
         let separator_length = separator.get(agent).as_wtf8_(agent).len();
         if separator_length.saturating_mul(len - 1) > MAX_STRING_BYTES {
@@ -3870,8 +3870,8 @@ impl ArrayPrototype {
         mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         let this_value = this_value.unbind();
-        // Fast path: Array is dense and contains no descriptors. No JS
-        // functions can thus be called by unshift.
+        // Fast path: Array is dense and contains no descriptors, and neither
+        // do its prototypes. No JS functions can thus be called by unshift.
         if let Value::Array(array) = this_value {
             let len = array.len(agent);
             let arg_count = items.len();
@@ -3881,6 +3881,7 @@ impl ArrayPrototype {
                 && array.is_dense(agent)
                 && array.length_writable(agent)
                 && array.internal_extensible(agent)
+                && array.inherits_no_elements(agent)
             {
                 // Fast path: Reserve enough room in the array and set array length.
                 if let Err(err) = array.reserve(agent, arg_count as u32) {
@@ -4194,7 +4195,7 @@ impl ArrayPrototype {
                             .into()
                     })
                     .with_enumerable(false)
-                    .with_configurable(false)
+                    .with_configurable(true)
                     .build()
             })
             .build();

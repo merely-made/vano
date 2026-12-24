@@ -136,7 +136,7 @@ pub(crate) fn create_dynamic_function<'a>(
         .ensure_can_compile_strings(agent.current_realm(gc.nogc()), gc.nogc())
         .unbind()?;
 
-    let source_string = {
+    let (source_string, end_of_parameters) = {
         let parameter_strings_vec;
         let parameter_strings_slice;
         let body_string;
@@ -220,19 +220,25 @@ pub(crate) fn create_dynamic_function<'a>(
             }
             string.push_wtf8(parameter.as_wtf8_(agent));
         }
-        string.push_str("\n) {\n");
+        string.push_str("\n)");
+        let end_of_parameters = string.len();
+        string.push_str(" {\n");
         string.push_wtf8(body_string.as_wtf8_(agent));
         string.push_str("\n}");
 
         debug_assert_eq!(string.len(), str_len);
 
-        String::from_wtf8_buf(agent, string, gc.nogc())
+        (
+            String::from_wtf8_buf(agent, string, gc.nogc()),
+            end_of_parameters,
+        )
     };
 
     // The spec says to parse the parameters and the function body separately to
     // avoid code injection, but oxc doesn't have a public API to do that.
     // Instead, we parse the source string as a script, and throw unless it has
-    // exactly one statement which is a function declaration of the right kind.
+    // exactly one statement which is a function declaration of the right kind,
+    // whose parameters end where the text of the parameters does.
 
     // SAFETY: The safety requirements are that the SourceCode cannot be
     // GC'd before the program is dropped. If this function returns
@@ -274,6 +280,7 @@ pub(crate) fn create_dynamic_function<'a>(
         && !is_strict
         && body.len() == 1
         && kind.function_matches_kind(func)
+        && func.params.span.end as usize == end_of_parameters
     {
         func.as_ref()
     } else {

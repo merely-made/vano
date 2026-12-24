@@ -9,7 +9,7 @@ use crate::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinIntrinsic, Date,
         DateValue, ExceptionType, JsResult, Number, Object, PreferredType, PropertyKey, Realm,
         String, Value, abstract_operations::to_number, builders::OrdinaryObjectBuilder, invoke,
-        ordinary_to_primitive, to_integer_or_infinity_f64, to_object,
+        ordinary_to_primitive, to_integer_or_infinity_f64, to_object, to_primitive_object,
         to_zero_padded_decimal_string,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
@@ -1083,9 +1083,14 @@ impl DatePrototype {
             .unbind()?
             .scope(agent, gc.nogc());
         // 2. Let tv be ? ToPrimitive(O, number).
-        let tv = ordinary_to_primitive(agent, o.get(agent), PreferredType::Number, gc.reborrow())
-            .unbind()?
-            .bind(gc.nogc());
+        let tv = to_primitive_object(
+            agent,
+            o.get(agent),
+            Some(PreferredType::Number),
+            gc.reborrow(),
+        )
+        .unbind()?
+        .bind(gc.nogc());
         // 3. If tv is a Number and tv is not finite, return null.
         if let Ok(tv) = Number::try_from(tv)
             && !tv.is_finite_(agent)

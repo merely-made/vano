@@ -504,7 +504,15 @@ impl MathObject {
         }
 
         // 6. Return an implementation-approximated Number value representing the result of the inverse hyperbolic tangent of ℝ(n).
-        Ok(Value::from_f64(agent, n.atanh(), gc.into_nogc()))
+        // Note: f64::atanh is inexact near -1 and near 0.
+        let x = n.abs();
+        let result = if x < 0.5 {
+            let t = x + x;
+            0.5 * (t + t * x / (1.0 - x)).ln_1p()
+        } else {
+            0.5 * ((x + x) / (1.0 - x)).ln_1p()
+        };
+        Ok(Value::from_f64(agent, result.copysign(n), gc.into_nogc()))
     }
 
     fn atan2<'gc>(
