@@ -512,11 +512,6 @@ impl From<StatementBreak> for StatementResult<'static> {
 }
 
 impl<'s, 'gc> PlaceOrValue<'s, 'gc> {
-    #[inline]
-    fn is_stack_variable(&self) -> bool {
-        matches!(self, PlaceOrValue::Place(Place::Stack { .. }))
-    }
-
     /// Returns true if the expression has a Reference on the reference stack
     /// associated with it.
     #[inline]
@@ -696,13 +691,6 @@ pub(crate) fn is_boolean_literal_true(expression: &ast::Expression) -> bool {
 
 pub(crate) fn is_boolean_literal_false(expression: &ast::Expression) -> bool {
     matches!(expression.get_inner_expression(), ast::Expression::BooleanLiteral(lit) if !lit.value)
-}
-
-fn is_chain_expression(expression: &ast::Expression) -> bool {
-    matches!(
-        expression.get_inner_expression(),
-        ast::Expression::ChainExpression(_)
-    )
 }
 
 impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::NumericLiteral<'s> {
@@ -1158,14 +1146,19 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::UnaryE
             UnaryOperator::Typeof => {
                 // 1. Let val be ? Evaluation of UnaryExpression.
                 let val = self.argument.compile(ctx)?;
-                if val.is_stack_variable() {
-                    // Stack variables would normally be references but as
-                    // they have no Reference (and are known to be resolvable),
-                    // we call GetValue directly.
+                if val.has_reference() {
+                    // 2. If val is a Reference Record, then
+                    //    a. If IsUnresolvableReference(val) is true, return
+                    //       "undefined".
+                    // 3. Set val to ? GetValue(val).
+                    ctx.add_instruction(Instruction::TypeofReference);
+                } else {
+                    // Note: stack variables would normally be references but
+                    // as they have no Reference (and are known to be
+                    // resolvable), we call GetValue directly.
                     val.get_value(ctx)?;
+                    ctx.add_instruction(Instruction::Typeof);
                 }
-                // 3. Set val to ? GetValue(val).
-                ctx.add_instruction(Instruction::Typeof);
                 Ok(ValueOutput::Value)
             }
             // 13.5.2 The void operator
@@ -1185,6 +1178,12 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::UnaryE
             // https://tc39.es/ecma262/#sec-delete-operator-runtime-semantics-evaluation
             // UnaryExpression : delete UnaryExpression
             UnaryOperator::Delete => {
+                if let ast::Expression::ChainExpression(chain) =
+                    self.argument.get_inner_expression()
+                {
+                    compile_optional_chain(chain, ChainUse::Delete, ctx)?;
+                    return Ok(ValueOutput::Value);
+                }
                 // Let ref be ? Evaluation of UnaryExpression.
                 self.argument.compile(ctx)?.delete(ctx)
             }
@@ -1821,11 +1820,8 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::CallEx
     type Output = Result<ValueOutput<'gc>, ExpressionError>;
 
     fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
-        if !self.optional
-            && let ast::Expression::Identifier(ident) = &self.callee
-            && ident.name == "eval"
-        {
-            // Direct eval(...)
+        if !self.optional && self.callee.is_specific_id("eval") {
+            // Direct eval(...), also with parentheses around the name.
             let num_arguments = compile_arguments(ctx, &self.arguments)?;
             ctx.add_instruction_with_immediate(Instruction::DirectEvalCall, num_arguments);
             return Ok(ValueOutput::Value);
@@ -1836,14 +1832,12 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::CallEx
             return Ok(ValueOutput::Value);
         }
         // 1. Let ref be ? Evaluation of CallExpression.
-        ctx.is_call_optional_chain_this = is_chain_expression(&self.callee);
-        let r#ref = self.callee.compile(ctx)?;
+        // 2. Let func be ? GetValue(ref).
+        let has_reference = compile_callee(&self.callee, ctx)?;
         // Optimization: If we know arguments is empty, we don't need to
         // worry about arguments evaluation clobbering our function's this
         // reference.
-        let need_pop_reference = r#ref.has_reference() && !self.arguments.is_empty();
-        // 2. Let func be ? GetValue(ref).
-        let _func = r#ref.get_value_keep_reference(ctx)?;
+        let need_pop_reference = has_reference && !self.arguments.is_empty();
         if need_pop_reference {
             ctx.add_instruction(Instruction::PushReference);
         }
@@ -1880,14 +1874,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::CallEx
         } else {
             ctx.load_to_stack()
         };
-        // If we're in an optional chain, we need to pluck it out while we're
-        // compiling the parameters: They do not join our chain.
-        let optional_chain = ctx.optional_chains.take();
         let result = compile_arguments(ctx, &self.arguments);
-        // After we're done with compiling parameters we go back into the chain.
-        if let Some(optional_chain) = optional_chain {
-            ctx.optional_chains.replace(optional_chain);
-        }
 
         // Note: func on stack is consumed by EvaluateCall.
         func_on_stack.forget(ctx);
@@ -1897,8 +1884,17 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::CallEx
         if need_pop_reference {
             ctx.add_instruction(Instruction::PopReference);
         }
-        ctx.add_instruction_with_immediate(Instruction::EvaluateCall, num_arguments);
+        ctx.add_instruction_with_immediate(call_instruction(has_reference), num_arguments);
         Ok(ValueOutput::Value)
+    }
+}
+
+/// The instruction for a call whose function has a reference or not.
+fn call_instruction(has_reference: bool) -> Instruction {
+    if has_reference {
+        Instruction::EvaluateCallWithReference
+    } else {
+        Instruction::EvaluateCall
     }
 }
 
@@ -1992,17 +1988,9 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
         }
         let base_value_on_stack = ctx.mark_stack_value();
 
-        // If we're in an optional chain, we need to pluck it out while we're
-        // compiling the member expression: They do not join our chain.
-        let optional_chain = ctx.optional_chains.take();
         // 1. Let baseReference be ? Evaluation of expression.
         // 2. Let baseValue be ? GetValue(baseReference).
         let output = self.expression.compile(ctx).and_then(|r| r.get_value(ctx));
-        // After we're done with compiling the member expression we go back
-        // into the chain.
-        if let Some(optional_chain) = optional_chain {
-            ctx.optional_chains.replace(optional_chain);
-        }
 
         let output = match output {
             Ok(o) => o,
@@ -2097,91 +2085,123 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::AwaitE
     }
 }
 
+/// What happens to the reference that an optional chain evaluates to.
+#[derive(Clone, Copy)]
+enum ChainUse {
+    /// Its value is read.
+    Value,
+    /// Its value is called: the reference is kept, as it gives the `this` value.
+    Callee,
+    /// Its property is deleted.
+    Delete,
+}
+
+/// Compile an optional chain. Returns true if there is a reference afterwards.
+fn compile_optional_chain<'s>(
+    chain: &'s ast::ChainExpression<'s>,
+    chain_use: ChainUse,
+    ctx: &mut CompileContext<'_, 's, '_, '_>,
+) -> Result<bool, ExpressionError> {
+    // The expressions in a chain can contain other chains. If one of those
+    // ends early, then only the rest of that chain is skipped.
+    // Note: one jump out of the chain is often enough. Three are rare.
+    let outer_chain = ctx.optional_chains.replace(Vec::with_capacity(2));
+    let element: Result<PlaceOrValue, _> = match &chain.expression {
+        ast::ChainElement::CallExpression(expr) => expr.compile(ctx).map(Into::into),
+        ast::ChainElement::ComputedMemberExpression(expr) => expr.compile(ctx).map(Into::into),
+        ast::ChainElement::StaticMemberExpression(expr) => expr.compile(ctx).map(Into::into),
+        ast::ChainElement::PrivateFieldExpression(expr) => expr.compile(ctx).map(Into::into),
+        #[cfg(feature = "typescript")]
+        ast::ChainElement::TSNonNullExpression(expr) => expr.expression.compile(ctx),
+        #[cfg(not(feature = "typescript"))]
+        ast::ChainElement::TSNonNullExpression(_) => unreachable!(),
+    };
+    let result = element.and_then(|element| match chain_use {
+        ChainUse::Value => element.get_value(ctx).map(|_| false),
+        ChainUse::Callee => {
+            let has_reference = element.has_reference();
+            element.get_value_keep_reference(ctx).map(|_| has_reference)
+        }
+        ChainUse::Delete => element.delete(ctx).map(|_| false),
+    });
+    let jumps_out = core::mem::replace(&mut ctx.optional_chains, outer_chain).unwrap();
+    if jumps_out.is_empty() {
+        return result;
+    }
+    // If the chain succeeded, then we come here and should jump over the
+    // nullish case handling.
+    let jump_over_nullish_case = if ctx.is_unreachable() {
+        None
+    } else {
+        Some(ctx.add_instruction_with_jump_slot(Instruction::Jump))
+    };
+    for jump_out in jumps_out {
+        ctx.set_jump_target_here(jump_out);
+    }
+    // All jumps come here with a copy of their null or undefined baseValue on
+    // the stack, and those from a call may have its reference. Drop both.
+    ctx.add_instruction(Instruction::Store);
+    let has_reference = result.unwrap_or(false);
+    if has_reference {
+        // The call that follows expects a reference. It has no function to
+        // call: this reference is for its error.
+        let name = chain_element_name(&chain.expression, ctx);
+        ctx.add_instruction_with_identifier(
+            Instruction::EvaluatePropertyAccessWithIdentifierKey,
+            name,
+        );
+    } else {
+        ctx.add_instruction(Instruction::ForgetReference);
+    }
+    // a. Return undefined.
+    // Note: undefined isn't a Reference Record, so deleting it gives true.
+    let value = match chain_use {
+        ChainUse::Value | ChainUse::Callee => Value::Undefined,
+        ChainUse::Delete => Value::Boolean(true),
+    };
+    ctx.add_instruction_with_constant(Instruction::StoreConstant, value);
+    if let Some(jump_over_nullish_case) = jump_over_nullish_case {
+        ctx.set_jump_target_here(jump_over_nullish_case);
+    }
+    Ok(has_reference)
+}
+
+/// The name that ends an optional chain, or an empty one if it is computed.
+fn chain_element_name<'gc>(
+    element: &ast::ChainElement,
+    ctx: &mut CompileContext<'_, '_, 'gc, '_>,
+) -> PropertyKey<'gc> {
+    let name = match element {
+        ast::ChainElement::StaticMemberExpression(expr) => expr.property.name.as_str(),
+        _ => "",
+    };
+    ctx.create_string(name).to_property_key()
+}
+
 impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::ChainExpression<'s> {
     type Output = Result<ValueOutput<'gc>, ExpressionError>;
 
     fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
-        // It's possible that we're compiling a ChainExpression inside a call
-        // that is itself in a ChainExpression. We will drop into the previous
-        // chain in this case.
-        let installed_own_chains = if ctx.optional_chains.is_none() {
-            // We prepare for at least two chains to exist. One chain is often
-            // enough but two is a bit safer. Three is rare.
-            ctx.optional_chains.replace(Vec::with_capacity(2));
-            true
-        } else {
-            false
-        };
-        let result = match &self.expression {
-            ast::ChainElement::CallExpression(expr) => expr.compile(ctx),
-            ast::ChainElement::ComputedMemberExpression(expr) => {
-                let place = expr.compile(ctx);
-                let result = place.and_then(|p| {
-                    p.get_value_maybe_keep_reference(ctx, ctx.is_call_optional_chain_this)
-                });
-                ctx.is_call_optional_chain_this = false;
-                result
-            }
-            ast::ChainElement::StaticMemberExpression(expr) => {
-                let place = expr.compile(ctx);
-                let result = place.and_then(|p| {
-                    p.get_value_maybe_keep_reference(ctx, ctx.is_call_optional_chain_this)
-                });
-                ctx.is_call_optional_chain_this = false;
-                result
-            }
-            ast::ChainElement::PrivateFieldExpression(expr) => {
-                let place = expr.compile(ctx);
-                let result = place.and_then(|p| {
-                    p.get_value_maybe_keep_reference(ctx, ctx.is_call_optional_chain_this)
-                });
-                ctx.is_call_optional_chain_this = false;
-                result
-            }
-            #[cfg(feature = "typescript")]
-            ast::ChainElement::TSNonNullExpression(expr) => {
-                let result = expr.expression.compile(ctx).and_then(|r| match r {
-                    PlaceOrValue::Value(r) => Ok(r),
-                    PlaceOrValue::Place(place) => {
-                        place.get_value_maybe_keep_reference(ctx, ctx.is_call_optional_chain_this)
-                    }
-                });
-                ctx.is_call_optional_chain_this = false;
-                result
-            }
-            #[cfg(not(feature = "typescript"))]
-            ast::ChainElement::TSNonNullExpression(_) => unreachable!(),
-        };
-        // If chain succeeded, we come here and should jump over the nullish
-        // case handling.
-        if installed_own_chains {
-            let own_chains = ctx.optional_chains.take().unwrap();
-            if !own_chains.is_empty() {
-                let jump_over_return_undefined =
-                    ctx.add_instruction_with_jump_slot(Instruction::Jump);
-                for jump_to_return_undefined in own_chains {
-                    ctx.set_jump_target_here(jump_to_return_undefined);
-                }
-                // All optional chains come here with a copy of their null or
-                // undefined baseValue on the stack. Pop it off.
-                ctx.add_instruction(Instruction::Store);
-                // Replace any possible null with undefined.
-                ctx.add_instruction_with_constant(Instruction::StoreConstant, Value::Undefined);
-                ctx.set_jump_target_here(jump_over_return_undefined);
-                // Note: because we have incoming jumps, it's possible for us to
-                // return any result.
-                Ok(ValueOutput::Value)
-            } else {
-                // If we have no incoming jumps, then the expression result
-                // rules.
-                result
-            }
-        } else {
-            // If we're just a link in a chain, then our own result is our final
-            // word.
-            result
-        }
+        compile_optional_chain(self, ChainUse::Value, ctx)?;
+        Ok(ValueOutput::Value)
     }
+}
+
+/// Evaluate the function of a call and its value. Returns true if there is a
+/// reference afterwards: the call takes its `this` value from it.
+fn compile_callee<'s>(
+    callee: &'s ast::Expression<'s>,
+    ctx: &mut CompileContext<'_, 's, '_, '_>,
+) -> Result<bool, ExpressionError> {
+    if let ast::Expression::ChainExpression(chain) = callee.get_inner_expression() {
+        return compile_optional_chain(chain, ChainUse::Callee, ctx);
+    }
+    // 1. Let ref be ? Evaluation of CallExpression.
+    let r#ref = callee.compile(ctx)?;
+    let has_reference = r#ref.has_reference();
+    // 2. Let func be ? GetValue(ref).
+    r#ref.get_value_keep_reference(ctx)?;
+    Ok(has_reference)
 }
 
 impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
@@ -2377,11 +2397,9 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
         //  CallExpression : CallExpression TemplateLiteral
 
         // 1. Let tagRef be ? Evaluation of MemberExpression/CallExpression.
-        let tag_ref = self.tag.compile(ctx)?;
         // 2. Let tagFunc be ? GetValue(tagRef).
-        let _tag_func = tag_ref.get_value_keep_reference(ctx)?;
-        let need_pop_reference =
-            tag_ref.has_reference() && !self.quasi.is_no_substitution_template();
+        let has_reference = compile_callee(&self.tag, ctx)?;
+        let need_pop_reference = has_reference && !self.quasi.is_no_substitution_template();
         // Load tagFunc to the stack.
         let tag_func_on_stack = ctx.load_to_stack();
 
@@ -2442,7 +2460,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
             arg.forget(ctx);
         }
         tag_func_on_stack.forget(ctx);
-        ctx.add_instruction_with_immediate(Instruction::EvaluateCall, num_arguments);
+        ctx.add_instruction_with_immediate(call_instruction(has_reference), num_arguments);
         Ok(ValueOutput::Value)
     }
 }

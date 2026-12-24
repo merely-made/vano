@@ -98,9 +98,6 @@ pub(crate) struct CompileContext<'agent, 'script, 'gc, 'scope> {
     pub(super) lexical_binding_state: bool,
     /// `?.` chain jumps that were present in a chain expression.
     pub(super) optional_chains: Option<Vec<JumpIndex>>,
-    /// In a `(a?.b).unbind()?.bind(gc.nogc()).()` chain the evaluation of `(a?.b)` must be considered a
-    /// reference.
-    pub(super) is_call_optional_chain_this: bool,
     /// Stores data needed to generate control flow graph transition points.
     control_flow_stack: Vec<ControlFlowStackEntry<'script>>,
     /// Stores a stack of variables on the stack that are accessed by stack
@@ -139,7 +136,6 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
             name_identifier: None,
             lexical_binding_state: false,
             optional_chains: None,
-            is_call_optional_chain_this: false,
             control_flow_stack: Vec::new(),
             stack_variables: Vec::new(),
             generator_kind: None,

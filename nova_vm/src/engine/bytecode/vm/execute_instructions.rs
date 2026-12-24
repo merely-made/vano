@@ -829,38 +829,41 @@ fn handle_keep_reference<'gc>(
     }
 }
 
-pub(super) fn execute_typeof<'gc>(
+pub(super) fn execute_typeof(agent: &mut Agent, vm: &mut Vm, gc: NoGcScope) {
+    debug_assert!(vm.reference.is_none());
+    let val = vm.result.take().unwrap().bind(gc);
+    vm.result = Some(typeof_operator(agent, val).into());
+}
+
+pub(super) fn execute_typeof_reference<'gc>(
     agent: &mut Agent,
     vm: &mut Vm,
     mut gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, ()> {
     // 2. If val is a Reference Record, then
-    let val = if let Some(reference) = vm.reference.take() {
-        // a. If IsUnresolvableReference(val) is true,
-        if is_unresolvable_reference(&reference) {
-            // return "undefined".
-            Value::Undefined
-        } else {
-            // 3. Set val to ? GetValue(val).
-            let result = try_get_value(agent, &reference, None, gc.nogc());
-            match result {
-                ControlFlow::Continue(TryGetValueContinue::Unset) => Value::Undefined,
-                ControlFlow::Continue(TryGetValueContinue::Value(value)) => value,
-                ControlFlow::Break(TryError::Err(err)) => {
-                    return Err(err.unbind().bind(gc.into_nogc()));
-                }
-                _ => with_vm_gc(
-                    agent,
-                    vm,
-                    |agent, gc| get_value(agent, &reference, gc),
-                    gc.reborrow(),
-                )
-                .unbind()?
-                .bind(gc.nogc()),
-            }
-        }
+    let reference = vm.reference.take().unwrap();
+    // a. If IsUnresolvableReference(val) is true,
+    let val = if is_unresolvable_reference(&reference) {
+        // return "undefined".
+        Value::Undefined
     } else {
-        vm.result.unwrap().bind(gc.nogc())
+        // 3. Set val to ? GetValue(val).
+        let result = try_get_value(agent, &reference, None, gc.nogc());
+        match result {
+            ControlFlow::Continue(TryGetValueContinue::Unset) => Value::Undefined,
+            ControlFlow::Continue(TryGetValueContinue::Value(value)) => value,
+            ControlFlow::Break(TryError::Err(err)) => {
+                return Err(err.unbind().bind(gc.into_nogc()));
+            }
+            _ => with_vm_gc(
+                agent,
+                vm,
+                |agent, gc| get_value(agent, &reference, gc),
+                gc.reborrow(),
+            )
+            .unbind()?
+            .bind(gc.nogc()),
+        }
     };
     vm.result = Some(typeof_operator(agent, val).into());
     Ok(())
@@ -1624,33 +1627,52 @@ pub(super) fn execute_evaluate_call<'gc>(
     instr: Instr,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, ()> {
-    let reference = vm.reference.take();
+    debug_assert!(vm.reference.is_none());
+    // 2. Else,
+    // a. Let thisValue be undefined.
+    evaluate_call(agent, vm, instr, Value::Undefined, None, gc)
+}
+
+pub(super) fn execute_evaluate_call_with_reference<'gc>(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    instr: Instr,
+    gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
     // 1. If ref is a Reference Record, then
-    let this_value = if let Some(reference) = &reference {
-        // a. If IsPropertyReference(ref) is true, then
-        if is_property_reference(reference) {
-            // i. Let thisValue be GetThisValue(ref).
-            get_this_value(reference).bind(gc.nogc())
-        } else {
-            // b. Else,
-            // i. Let refEnv be ref.[[Base]].
-            // ii. Assert: refEnv is an Environment Record.
-            let ref_env = reference.base_env();
-            // iii. Let thisValue be refEnv.WithBaseObject().
-            ref_env
-                .with_base_object(agent)
-                .map_or(Value::Undefined, |object| object.into())
-                .bind(gc.nogc())
-        }
+    let reference = vm.reference.take().unwrap();
+    // a. If IsPropertyReference(ref) is true, then
+    let this_value = if is_property_reference(&reference) {
+        // i. Let thisValue be GetThisValue(ref).
+        get_this_value(&reference).bind(gc.nogc())
     } else {
-        // 2. Else,
-        // a. Let thisValue be undefined.
-        Value::Undefined
+        // b. Else,
+        // i. Let refEnv be ref.[[Base]].
+        // ii. Assert: refEnv is an Environment Record.
+        let ref_env = reference.base_env();
+        // iii. Let thisValue be refEnv.WithBaseObject().
+        ref_env
+            .with_base_object(agent)
+            .map_or(Value::Undefined, |object| object.into())
+            .bind(gc.nogc())
     };
+    let this_value = this_value.unbind();
+    evaluate_call(agent, vm, instr, this_value, Some(&reference), gc)
+}
+
+/// Call the function that is on the stack below its arguments. If it isn't
+/// callable, then the error names the reference that it came from.
+fn evaluate_call<'gc>(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    instr: Instr,
+    this_value: Value<'static>,
+    reference: Option<&Reference<'static>>,
+    gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
     let mut args = vm.get_call_args(instr, gc.nogc()).unbind();
     let func = vm.stack.pop().unwrap().unbind();
-    let this_value = this_value.unbind();
-    if let Some(reference) = &reference
+    if let Some(reference) = reference
         && is_callable(agent, func, gc.nogc()).is_none()
     {
         return Err(throw_callee_not_callable(agent, reference, gc.into_nogc()));

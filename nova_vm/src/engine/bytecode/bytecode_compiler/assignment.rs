@@ -220,6 +220,10 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Assign
                 // Pop lref off the reference stack.
                 ctx.add_instruction(Instruction::PopReference);
             }
+            if lref.has_reference() {
+                // No value was put into lref.
+                ctx.add_instruction(Instruction::ForgetReference);
+            }
             // Phi-join: after this both branches finally unify.
             if let Some(jump_over_else) = jump_to_return_rval {
                 ctx.set_jump_target_here(jump_over_else);

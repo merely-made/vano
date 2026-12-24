@@ -257,6 +257,11 @@ fn values_in_expressions_tests() {
 }
 
 #[test]
+fn optional_chain_tests() {
+    run_test_file("optionalChains.test.js");
+}
+
+#[test]
 fn large_program_tests() {
     run_test_file("largePrograms.test.js");
 }

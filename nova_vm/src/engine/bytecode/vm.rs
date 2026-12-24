@@ -471,6 +471,7 @@ impl Vm {
                     // The error may have interrupted an expression that kept
                     // values here.
                     self.stack.truncate(stack_depth as usize);
+                    self.reference = None;
                     self.reference_stack
                         .truncate(reference_stack_depth as usize);
                     agent.set_current_code_evaluation_state(code);
@@ -613,6 +614,7 @@ impl Vm {
             }
             Instruction::Return => return Ok(ContinuationKind::Return),
             Instruction::SwapReference => vm.execute_swap_reference(),
+            Instruction::ForgetReference => vm.reference = None,
             Instruction::Await => {
                 execute_await_promise_resolve(agent, vm, gc)?;
                 return Ok(ContinuationKind::Await);
@@ -667,6 +669,9 @@ impl Vm {
             Instruction::Delete => execute_delete(agent, vm, gc)?,
             Instruction::DirectEvalCall => execute_direct_eval_call(agent, vm, instr, gc)?,
             Instruction::EvaluateCall => execute_evaluate_call(agent, vm, instr, gc)?,
+            Instruction::EvaluateCallWithReference => {
+                execute_evaluate_call_with_reference(agent, vm, instr, gc)?
+            }
             Instruction::EvaluateNew => execute_evaluate_new(agent, vm, instr, gc)?,
             Instruction::EvaluateSuper => execute_evaluate_super(agent, vm, instr, gc)?,
             Instruction::MakePrivateReference => {
@@ -755,7 +760,8 @@ impl Vm {
             Instruction::ThrowError => execute_throw_error(agent, vm, instr, gc.into_nogc())?,
             Instruction::ToNumber => execute_to_number(agent, vm, gc)?,
             Instruction::ToObject => execute_to_object(agent, vm, gc.into_nogc())?,
-            Instruction::Typeof => execute_typeof(agent, vm, gc)?,
+            Instruction::Typeof => execute_typeof(agent, vm, gc.into_nogc()),
+            Instruction::TypeofReference => execute_typeof_reference(agent, vm, gc)?,
             Instruction::UnaryMinus => execute_unary_minus(agent, vm, gc.into_nogc()),
             Instruction::InitializeVariableEnvironment => {
                 execute_initialize_variable_environment(agent, vm, instr, gc.into_nogc())

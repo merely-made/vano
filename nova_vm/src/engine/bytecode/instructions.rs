@@ -81,6 +81,9 @@ pub(crate) enum Instruction {
     PushReference,
     /// Pop the last stored reference.
     PopReference,
+    /// Drop the current reference, if there is one: the code that would have
+    /// used it was skipped.
+    ForgetReference,
     /// Swap the last evaluated reference with the last stored reference.
     SwapReference,
     /// Perform EvaluatePropertyAccessWithIdentifierKey with the `baseValue` in
@@ -199,12 +202,20 @@ pub(crate) enum Instruction {
     /// This instruction has the number of argument values that need to be
     /// popped from the stack (last to first) as an argument.
     DirectEvalCall,
-    /// Store EvaluateCall() as the result value.
+    /// Store EvaluateCall() as the result value. The function doesn't come from
+    /// a Reference, so its `this` value is undefined.
     ///
     /// This instruction has the number of argument values that need to be
     /// popped from the stack (last to first) as an argument, and finally the
     /// function to call.
     EvaluateCall,
+    /// Store EvaluateCall() as the result value, with the `this` value of the
+    /// current reference.
+    ///
+    /// This instruction has the number of argument values that need to be
+    /// popped from the stack (last to first) as an argument, and finally the
+    /// function to call.
+    EvaluateCallWithReference,
     /// Store EvaluateNew() as the result value.
     ///
     /// This instruction has the number of argument values that need to be
@@ -332,9 +343,13 @@ pub(crate) enum Instruction {
     ToNumber,
     /// Store ToObject() as the result value.
     ToObject,
-    /// Apply the typeof operation to the evaluated expression and set it as
-    /// the result value.
+    /// Apply the typeof operation to the result value and set it as the result
+    /// value.
     Typeof,
+    /// Apply the typeof operation to the value of the current reference and set
+    /// it as the result value. A reference that can't be resolved has the type
+    /// "undefined".
+    TypeofReference,
     /// Performs steps 3 and 4 from the [UnaryExpression - Runtime Semantics](https://tc39.es/ecma262/#sec-unary-minus-operator-runtime-semantics-evaluation).
     UnaryMinus,
 
@@ -611,6 +626,7 @@ impl Instruction {
             | Self::EnterPrivateEnvironment
             | Self::EvaluateBlockLevelFunction
             | Self::EvaluateCall
+            | Self::EvaluateCallWithReference
             | Self::EvaluateNew
             | Self::EvaluatePropertyAccessWithIdentifierKey
             | Self::EvaluateSuper
@@ -1266,6 +1282,7 @@ impl TryFrom<u8> for Instruction {
         const DIRECTEVALCALL: u8 = Instruction::DirectEvalCall.as_u8();
         const EVALUATEBLOCKLEVELFUNCTION: u8 = Instruction::EvaluateBlockLevelFunction.as_u8();
         const EVALUATECALL: u8 = Instruction::EvaluateCall.as_u8();
+        const EVALUATECALLWITHREFERENCE: u8 = Instruction::EvaluateCallWithReference.as_u8();
         const EVALUATENEW: u8 = Instruction::EvaluateNew.as_u8();
         const EVALUATESUPER: u8 = Instruction::EvaluateSuper.as_u8();
         const EVALUATEPROPERTYACCESSWITHEXPRESSIONKEY: u8 =
@@ -1334,6 +1351,7 @@ impl TryFrom<u8> for Instruction {
         const OBJECTSETPROTOTYPE: u8 = Instruction::ObjectSetPrototype.as_u8();
         const POPEXCEPTIONJUMPTARGET: u8 = Instruction::PopExceptionJumpTarget.as_u8();
         const POPREFERENCE: u8 = Instruction::PopReference.as_u8();
+        const FORGETREFERENCE: u8 = Instruction::ForgetReference.as_u8();
         const PUSHEXCEPTIONJUMPTARGET: u8 = Instruction::PushExceptionJumpTarget.as_u8();
         const PUSHREFERENCE: u8 = Instruction::PushReference.as_u8();
         const PUTVALUE: u8 = Instruction::PutValue.as_u8();
@@ -1353,6 +1371,7 @@ impl TryFrom<u8> for Instruction {
         const TONUMERIC: u8 = Instruction::ToNumeric.as_u8();
         const TOOBJECT: u8 = Instruction::ToObject.as_u8();
         const TYPEOF: u8 = Instruction::Typeof.as_u8();
+        const TYPEOFREFERENCE: u8 = Instruction::TypeofReference.as_u8();
         const UNARYMINUS: u8 = Instruction::UnaryMinus.as_u8();
         const YIELD: u8 = Instruction::Yield.as_u8();
         const CREATEIMMUTABLEBINDING: u8 = Instruction::CreateImmutableBinding.as_u8();
@@ -1434,6 +1453,7 @@ impl TryFrom<u8> for Instruction {
             DIRECTEVALCALL => Ok(Instruction::DirectEvalCall),
             EVALUATEBLOCKLEVELFUNCTION => Ok(Instruction::EvaluateBlockLevelFunction),
             EVALUATECALL => Ok(Instruction::EvaluateCall),
+            EVALUATECALLWITHREFERENCE => Ok(Instruction::EvaluateCallWithReference),
             EVALUATENEW => Ok(Instruction::EvaluateNew),
             EVALUATESUPER => Ok(Instruction::EvaluateSuper),
             EVALUATEPROPERTYACCESSWITHEXPRESSIONKEY => {
@@ -1504,6 +1524,7 @@ impl TryFrom<u8> for Instruction {
             OBJECTSETPROTOTYPE => Ok(Instruction::ObjectSetPrototype),
             POPEXCEPTIONJUMPTARGET => Ok(Instruction::PopExceptionJumpTarget),
             POPREFERENCE => Ok(Instruction::PopReference),
+            FORGETREFERENCE => Ok(Instruction::ForgetReference),
             PUSHEXCEPTIONJUMPTARGET => Ok(Instruction::PushExceptionJumpTarget),
             PUSHREFERENCE => Ok(Instruction::PushReference),
             SWAPREFERENCE => Ok(Instruction::SwapReference),
@@ -1524,6 +1545,7 @@ impl TryFrom<u8> for Instruction {
             TONUMERIC => Ok(Instruction::ToNumeric),
             TOOBJECT => Ok(Instruction::ToObject),
             TYPEOF => Ok(Instruction::Typeof),
+            TYPEOFREFERENCE => Ok(Instruction::TypeofReference),
             UNARYMINUS => Ok(Instruction::UnaryMinus),
             YIELD => Ok(Instruction::Yield),
             CREATEIMMUTABLEBINDING => Ok(Instruction::CreateImmutableBinding),
