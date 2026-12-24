@@ -63,6 +63,11 @@ impl ScopedCollection<'_, Vec<Value<'static>>> {
         })
     }
 
+    /// Read the Value at an index of the scoped Vec.
+    pub(crate) fn get<'a>(&self, agent: &Agent, index: usize, gc: NoGcScope<'a, '_>) -> Value<'a> {
+        self.with_cb(agent, |value_vec| value_vec[index].bind(gc))
+    }
+
     /// Returns `true` if the scoped Vec contains a Value.
     pub fn contains(&self, agent: &Agent, value: Value) -> bool {
         self.with_cb(agent, |value_vec| value_vec.contains(&value.unbind()))

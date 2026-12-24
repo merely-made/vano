@@ -12,6 +12,8 @@ mod data_view_objects;
 mod json_object;
 #[cfg(feature = "json")]
 mod json_parse;
+#[cfg(feature = "json")]
+mod json_parse_record;
 #[cfg(feature = "shared-array-buffer")]
 mod shared_array_buffer_objects;
 

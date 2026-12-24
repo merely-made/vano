@@ -55,6 +55,16 @@ impl ScopedCollection<'_, Vec<PropertyKey<'static>>> {
         });
     }
 
+    /// Read the PropertyKey at an index of the scoped vec.
+    pub(crate) fn get<'a>(
+        &self,
+        agent: &Agent,
+        index: usize,
+        gc: NoGcScope<'a, '_>,
+    ) -> PropertyKey<'a> {
+        self.with_cb(agent, |property_key_vec| property_key_vec[index].bind(gc))
+    }
+
     /// Returns `true` if the scoped vec contains a PropertyKey.
     pub fn contains(&self, agent: &Agent, value: PropertyKey) -> bool {
         self.with_cb(agent, |property_key_vec| {

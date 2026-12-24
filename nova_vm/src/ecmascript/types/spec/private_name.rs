@@ -30,6 +30,10 @@ use crate::{
 pub struct PrivateName(u32);
 
 impl PrivateName {
+    /// Marks the objects that JSON.rawJSON has created, which stands for their
+    /// \[\[IsRawJSON]] internal slot. Classes never get this name.
+    pub(crate) const IS_RAW_JSON: Self = Self(u32::MAX);
+
     /// Get the inner u32 value from a PrivateName.
     pub(crate) const fn into_u32(self) -> u32 {
         self.0

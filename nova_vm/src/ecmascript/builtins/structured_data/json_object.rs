@@ -4,24 +4,38 @@
 
 use wtf8::{CodePoint, Wtf8Buf};
 
+use super::{
+    json_parse::parse_json_text,
+    json_parse_record::{ParsedValues, Snapshot},
+};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, ExceptionType, Function,
-        InternalMethods, JsResult, Number, Object, Primitive, PrimitiveObject, PrimitiveObjectData,
-        PropertyDescriptor, PropertyKey, ProtoIntrinsics, Realm, ScopedPropertyKey, SmallInteger,
-        String, Value, builders::OrdinaryObjectBuilder, call_function, create_data_property,
-        enumerable_own_keys, get, get_v, is_array, is_callable, length_of_array_like,
+        InternalMethods, InternalSlots, JsResult, Number, Object, OrdinaryObject, Primitive,
+        PrimitiveObject, PrimitiveObjectData, PrivateName, PropertyDescriptor, PropertyKey,
+        ProtoIntrinsics, Realm, ScopedPropertyKey, SmallInteger, String, Value,
+        builders::OrdinaryObjectBuilder, call_function, create_data_property, enumerable_own_keys,
+        get, get_v, is_array, is_callable, length_of_array_like,
         ordinary_object_create_with_intrinsics, scoped_enumerable_own_keys,
         to_integer_or_infinity_number, to_number, to_property_key, to_property_key_simple,
-        to_string, try_create_data_property_or_throw, unwrap_try,
+        to_string, try_create_data_property_or_throw, try_get, unwrap_try, unwrap_try_get_value,
     },
     engine::{
         Bindable, GcScope, NoGcScope, Scopable, ScopableCollection, Scoped, ScopedCollection,
     },
-    heap::{ArenaAccess, WellKnownSymbols},
+    heap::{ArenaAccess, ObjectEntry, ObjectEntryPropertyDescriptor, WellKnownSymbols},
 };
 
 pub(crate) struct JSONObject;
+
+struct JSONObjectIsRawJSON;
+impl Builtin for JSONObjectIsRawJSON {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.isRawJSON;
+
+    const LENGTH: u8 = 1;
+
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(JSONObject::is_raw_json);
+}
 
 struct JSONObjectParse;
 impl Builtin for JSONObjectParse {
@@ -30,6 +44,15 @@ impl Builtin for JSONObjectParse {
     const LENGTH: u8 = 2;
 
     const BEHAVIOUR: Behaviour = Behaviour::Regular(JSONObject::parse);
+}
+
+struct JSONObjectRawJSON;
+impl Builtin for JSONObjectRawJSON {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.rawJSON;
+
+    const LENGTH: u8 = 1;
+
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(JSONObject::raw_json);
 }
 
 struct JSONObjectStringify;
@@ -42,7 +65,21 @@ impl Builtin for JSONObjectStringify {
 }
 
 impl JSONObject {
-    /// ### [25.5.1 JSON.parse ( text \[ , reviver \] )](https://tc39.es/ecma262/#sec-json.parse)
+    /// ### [25.5.1 JSON.isRawJSON ( obj )](https://tc39.es/ecma262/#sec-json.israwjson)
+    fn is_raw_json<'gc>(
+        agent: &mut Agent,
+        _this_value: Value,
+        arguments: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        // 1. If obj is an Object and obj has an [[IsRawJSON]] internal slot,
+        //    return true.
+        // 2. Return false.
+        let obj = arguments.get(0).bind(gc.nogc());
+        Ok(is_raw_json(agent, obj).into())
+    }
+
+    /// ### [25.5.2 JSON.parse ( text \[ , reviver \] )](https://tc39.es/ecma262/#sec-json.parse)
     ///
     /// This function parses a JSON text (a JSON-formatted String) and produces
     /// an ECMAScript language value. The JSON format represents literals,
@@ -53,26 +90,12 @@ impl JSONObject {
     /// booleans, and null are realized as ECMAScript Strings, Numbers,
     /// Booleans, and null.
     ///
-    /// The optional reviver parameter is a function that takes two parameters,
-    /// key and value. It can filter and transform the results. It is called
-    /// with each of the key/value pairs produced by the parse, and its return
-    /// value is used instead of the original value. If it returns what it
-    /// received, the structure is not modified. If it returns undefined then
-    /// the property is deleted from the result.
-    ///
-    /// > Note 1
-    /// > Valid JSON text is a subset of the ECMAScript PrimaryExpression
-    /// > syntax. Step 2 verifies that jsonString conforms to that subset, and
-    /// > step 10 asserts that that parsing and evaluation returns a value of
-    /// > an appropriate type.
-    /// >
-    /// > However, because 13.2.5.5 behaves differently during JSON.parse, the
-    /// > same source text can produce different results when evaluated as a
-    /// > PrimaryExpression rather than as JSON. Furthermore, the Early Error
-    /// > for duplicate "__proto__" properties in object literals, which
-    /// > likewise does not apply during JSON.parse, means that not all texts
-    /// > accepted by JSON.parse are valid as a PrimaryExpression, despite
-    /// > matching the grammar.
+    /// The optional reviver parameter is a function that can filter and
+    /// transform the results. For each value produced by the parse, reviver is
+    /// called with three arguments (the associated property key, the value, and
+    /// a context object). If the property is unmodified and its value is
+    /// primitive, the provided context object has a "source" property that
+    /// refers to the associated source text.
     fn parse<'gc>(
         agent: &mut Agent,
         _this_value: Value,
@@ -87,20 +110,14 @@ impl JSONObject {
             .unbind()?
             .bind(gc.nogc());
 
-        // 2. Parse StringToCodePoints(jsonString) as a JSON text as specified in ECMA-404. Throw a SyntaxError exception if it is not a valid JSON text as defined in that specification.
-        // 3. Let scriptString be the string-concatenation of "(", jsonString, and ");".
-        // 4. Let script be ParseText(scriptString, Script).
-        // 5. NOTE: The early error rules defined in 13.2.5.1 have special handling for the above invocation of ParseText.
-        // 6. Assert: script is a Parse Node.
-        // 7. Let completion be Completion(Evaluation of script).
-        // The JSON grammar is read over the code points, so lone surrogates
-        // survive, and values are built as it is read.
-        let points: Vec<u32> = json_string
-            .as_wtf8(agent)
-            .code_points()
-            .map(|point| point.to_u32())
-            .collect();
-        let completion = match super::json_parse::parse_json_text(agent, &points, gc.nogc()) {
+        let reviver = is_callable(agent, reviver.get(agent), gc.nogc());
+
+        // 2. Let parseResult be ? ParseJSON(jsonString).
+        let points = code_points(agent, json_string);
+        let mut parsed = reviver.is_some().then(ParsedValues::default);
+        let parse_result = parse_json_text(agent, &points, parsed.as_mut(), gc.nogc());
+        // 3. Let unfiltered be parseResult.[[Value]].
+        let unfiltered = match parse_result {
             Ok(value) => value,
             Err(message) => {
                 return Err(agent.throw_exception(
@@ -111,58 +128,118 @@ impl JSONObject {
             }
         };
 
-        // 8. NOTE: The PropertyDefinitionEvaluation semantics defined in 13.2.5.5 have special handling for the above evaluation.
-        // 9. Let unfiltered be completion.[[Value]].
-        let unfiltered = completion;
+        // 4. If IsCallable(reviver) is false, return unfiltered.
+        let (Some(reviver), Some(parsed)) = (reviver, parsed) else {
+            return Ok(unfiltered.unbind());
+        };
 
-        // 10. Assert: unfiltered is either a String, a Number, a Boolean, an Object that is defined by either an ArrayLiteral or an ObjectLiteral, or null.
-        assert!(
-            unfiltered.is_string()
-                || unfiltered.is_number()
-                || unfiltered.is_boolean()
-                || unfiltered.is_object()
-                || unfiltered.is_null()
-        );
+        // 5. Let root be OrdinaryObjectCreate(%Object.prototype%).
+        let Object::Object(root) =
+            ordinary_object_create_with_intrinsics(agent, ProtoIntrinsics::Object, None, gc.nogc())
+        else {
+            unreachable!()
+        };
 
-        // 11. If IsCallable(reviver) is true, then
-        let reviver = reviver.get(agent).bind(gc.nogc());
-        if let Some(reviver) = is_callable(agent, reviver, gc.nogc()) {
-            let reviver = reviver.bind(gc.nogc());
-            // a. Let root be OrdinaryObjectCreate(%Object.prototype%).
-            let Object::Object(root) = ordinary_object_create_with_intrinsics(
-                agent,
-                ProtoIntrinsics::Object,
-                None,
-                gc.nogc(),
-            ) else {
-                unreachable!()
-            };
+        // 6. Let rootName be the empty String.
+        let root_name = String::EMPTY_STRING
+            .to_property_key()
+            .unbind()
+            .scope_static();
 
-            // b. Let rootName be the empty String.
-            let root_name = String::EMPTY_STRING
-                .to_property_key()
-                .unbind()
-                .scope_static();
+        // 7. Perform ! CreateDataPropertyOrThrow(root, rootName, unfiltered).
+        unwrap_try(try_create_data_property_or_throw(
+            agent,
+            root,
+            root_name.unwrap(),
+            unfiltered,
+            None,
+            gc.nogc(),
+        ));
 
-            // c. Perform ! CreateDataPropertyOrThrow(root, rootName, unfiltered).
-            unwrap_try(try_create_data_property_or_throw(
-                agent,
-                root,
-                root_name.unwrap(),
-                unfiltered,
-                None,
-                gc.nogc(),
-            ));
+        // 8. Let snapshot be CreateJSONParseRecord(parseResult.[[ParseNode]],
+        //    rootName, unfiltered).
+        let snapshot = Snapshot::new(agent, points, parsed, gc.nogc());
 
-            // d. Return ? InternalizeJSONProperty(root, rootName, reviver).
-            let root = Object::from(root).unbind().scope(agent, gc.nogc());
-            let reviver = reviver.unbind().scope(agent, gc.nogc());
-            return internalize_json_property(agent, root, root_name, reviver, gc);
+        // 9. Return ? InternalizeJSONProperty(root, rootName, reviver, snapshot).
+        let root = Object::from(root).unbind().scope(agent, gc.nogc());
+        let reviver = reviver.unbind().scope(agent, gc.nogc());
+        internalize_json_property(
+            agent,
+            root,
+            root_name,
+            reviver,
+            &snapshot,
+            Some(snapshot.root()),
+            gc,
+        )
+    }
+
+    /// ### [25.5.3 JSON.rawJSON ( text )](https://tc39.es/ecma262/#sec-json.rawjson)
+    ///
+    /// This function returns an object representing raw JSON text of a string,
+    /// number, boolean, or null value.
+    fn raw_json<'gc>(
+        agent: &mut Agent,
+        _this_value: Value,
+        arguments: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        // 1. Let jsonString be ? ToString(text).
+        let json_string = to_string(agent, arguments.get(0), gc.reborrow())
+            .unbind()?
+            .bind(gc.nogc());
+        let points = code_points(agent, json_string);
+        // 2. If jsonString is the empty String, throw a SyntaxError exception.
+        // 3. If the first code unit of jsonString is not either an ASCII
+        //    lowercase letter code unit (0x0061 through 0x007A, inclusive), an
+        //    ASCII digit code unit (0x0030 through 0x0039, inclusive), 0x0022
+        //    (QUOTATION MARK), or 0x002D (HYPHEN-MINUS), throw a SyntaxError
+        //    exception.
+        // 4. If the last code unit of jsonString is not either an ASCII
+        //    lowercase letter code unit, an ASCII digit code unit, or 0x0022
+        //    (QUOTATION MARK), throw a SyntaxError exception.
+        let ends_primitive = |point: &u32| matches!(point, 0x22 | 0x30..=0x39 | 0x61..=0x7A);
+        let is_primitive = points
+            .first()
+            .is_some_and(|c| *c == 0x2D || ends_primitive(c))
+            && points.last().is_some_and(ends_primitive);
+        // 5. Let parseResult be ? ParseJSON(jsonString).
+        // 6. Assert: parseResult.[[Value]] is either a String, a Number, a
+        //    Boolean, or null.
+        let error = if is_primitive {
+            parse_json_text(agent, &points, None, gc.nogc()).err()
+        } else {
+            Some("JSON.rawJSON: expected the text of a string, number, boolean or null".into())
+        };
+        if let Some(message) = error {
+            return Err(agent.throw_exception(ExceptionType::SyntaxError, message, gc.into_nogc()));
         }
-
-        // 12. Else,
-        // a. Return unfiltered.
-        Ok(unfiltered.unbind())
+        // 8. Let obj be OrdinaryObjectCreate(null, internalSlotsList).
+        // 9. Perform ! CreateDataPropertyOrThrow(obj, "rawJSON", jsonString).
+        let raw_json = ObjectEntry {
+            key: BUILTIN_STRING_MEMORY.rawJSON.to_property_key(),
+            value: ObjectEntryPropertyDescriptor::Data {
+                value: json_string.into(),
+                writable: false,
+                enumerable: true,
+                configurable: false,
+            },
+        };
+        let obj = OrdinaryObject::create_object(agent, None, &[raw_json]).and_then(|obj| {
+            // 7. Let internalSlotsList be « [[IsRawJSON]] ».
+            obj.property_storage()
+                .add_private_field_slot(agent, PrivateName::IS_RAW_JSON)?;
+            Ok(obj)
+        });
+        match obj {
+            Ok(obj) => {
+                // 10. Perform ! SetIntegrityLevel(obj, frozen).
+                obj.internal_set_extensible(agent, false);
+                // 11. Return obj.
+                Ok(obj.unbind().into())
+            }
+            Err(err) => Err(agent.throw_allocation_exception(err, gc.into_nogc())),
+        }
     }
 
     /// ### [25.5.1 JSON.stringify ( value \[ , replacer \[ , space \] ] )](https://tc39.es/ecma262/#sec-json.stringify)
@@ -452,9 +529,11 @@ impl JSONObject {
         let this = intrinsics.json();
 
         OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
-            .with_property_capacity(3)
+            .with_property_capacity(5)
             .with_prototype(object_prototype)
+            .with_builtin_function_property::<JSONObjectIsRawJSON>()
             .with_builtin_function_property::<JSONObjectParse>()
+            .with_builtin_function_property::<JSONObjectRawJSON>()
             .with_builtin_function_property::<JSONObjectStringify>()
             .with_property(|builder| {
                 builder
@@ -468,12 +547,12 @@ impl JSONObject {
     }
 }
 
-/// ### [25.5.1.1 InternalizeJSONProperty ( holder, name, reviver )](https://tc39.es/ecma262/#sec-internalizejsonproperty)
+/// ### [25.5.2.4 InternalizeJSONProperty ( holder, name, reviver, parseRecord )](https://tc39.es/ecma262/#sec-internalizejsonproperty)
 ///
 /// The abstract operation InternalizeJSONProperty takes arguments holder (an
-/// Object), name (a String), and reviver (a function object) and returns
-/// either a normal completion containing an ECMAScript language value or a
-/// throw completion.
+/// Object), name (a String), reviver (a function object), and parseRecord (a
+/// JSON Parse Record or empty) and returns either a normal completion
+/// containing an ECMAScript language value or a throw completion.
 ///
 /// > Note 1
 /// > This algorithm intentionally does not throw an exception if either
@@ -487,11 +566,13 @@ fn internalize_json_property<'a>(
     holder: Scoped<Object>,
     name: impl IndirectPropertyKey,
     reviver: Scoped<Function>,
+    snapshot: &Snapshot,
+    parse_record: Option<usize>,
     mut gc: GcScope<'a, '_>,
 ) -> JsResult<'a, Value<'a>> {
     // Each level of a deeply nested value recurses on the native stack.
     agent.check_call_depth(gc.nogc()).unbind()?;
-    // 1. Let val be ? Get(holder, name).
+    // 1. Let value be ? Get(holder, name).
     let val = get(
         agent,
         holder.get(agent),
@@ -500,44 +581,59 @@ fn internalize_json_property<'a>(
     )
     .unbind()?
     .bind(gc.nogc());
-    // 2. If val is an Object, then
+    // 3. If parseRecord is a JSON Parse Record and
+    //    SameValue(parseRecord.[[Value]], value) is true, then
+    // 4. Else,
+    //    a. Let elementRecords be a new empty List.
+    //    b. Let entryRecords be a new empty List.
+    let parse_record =
+        parse_record.filter(|record| snapshot.is_unmodified(agent, *record, val, gc.nogc()));
+    // 5. If value is an Object, then
     let val = if let Ok(val) = Object::try_from(val) {
-        // a. Let isArray be ? IsArray(val).
+        // a. Let isArray be ? IsArray(value).
         // b. If isArray is true, then
         let scoped_val = val.scope(agent, gc.nogc());
         if is_array(agent, val, gc.nogc()).unbind()? {
-            // i. Let len be ? LengthOfArrayLike(val).
+            // i. Let elementRecordsLength be the number of elements in elementRecords.
+            let mut element_records = parse_record
+                .map_or(Vec::new(), |record| snapshot.children(record))
+                .into_iter();
+            // ii. Let length be ? LengthOfArrayLike(value).
             let len = length_of_array_like(agent, val.unbind(), gc.reborrow()).unbind()?;
-            // let val = val.scope(agent, gc.nogc());
-            // ii. Let I be 0.
+            // iii. Let index be 0.
             let mut i = 0;
-            // iii. Repeat, while I < len,
+            // iv. Repeat, while index < length,
             while i < len {
-                // 1. Let prop be ! ToString(𝔽(I)).
+                // 1. Let propertyKey be ! ToString(𝔽(index)).
                 let prop = PropertyKey::from(SmallInteger::try_from(i).unwrap()).scope_static();
 
-                // 2. Let newElement be ? InternalizeJSONProperty(val, prop, reviver).
+                // 2. If index < elementRecordsLength, let elementRecord be
+                //    elementRecords[index]; else let elementRecord be empty.
+                let element_record = element_records.next();
+                // 3. Let newElement be ? InternalizeJSONProperty(value, propertyKey, reviver, elementRecord).
                 let new_element = internalize_json_property(
                     agent,
                     scoped_val.clone(),
                     prop.clone(),
                     reviver.clone(),
+                    snapshot,
+                    element_record,
                     gc.reborrow(),
                 )
                 .unbind()?
                 .bind(gc.nogc());
 
-                // 3. If newElement is undefined, then
+                // 4. If newElement is undefined, then
                 if new_element.is_undefined() {
-                    // a. Perform ? val.[[Delete]](prop).
+                    // a. Perform ? value.[[Delete]](propertyKey).
                     // Note: Deleting from an Array never calls into JavaScript.
                     scoped_val
                         .get(agent)
                         .internal_delete(agent, prop.unwrap(), gc.reborrow())
                         .unbind()?;
                 } else {
-                    // 4. Else,
-                    // a. Perform ? CreateDataProperty(val, prop, newElement).
+                    // 5. Else,
+                    // a. Perform ? CreateDataProperty(value, propertyKey, newElement).
                     // Note: Defining a property on an Array never calls into
                     // JavaScript.
                     create_data_property(
@@ -550,39 +646,53 @@ fn internalize_json_property<'a>(
                     .unbind()?;
                 }
 
-                // 5. Set I to I + 1.
+                // 6. Set index to index + 1.
                 i += 1;
             }
         } else {
             // c. Else,
-            // i. Let keys be ? EnumerableOwnProperties(val, KEY).
+            // i. Let keys be ? EnumerableOwnProperties(value, key).
             let keys = scoped_enumerable_own_keys(agent, scoped_val.clone(), gc.reborrow())
                 .unbind()?
                 .bind(gc.nogc());
 
-            // ii. For each String P of keys, do
+            // Note: The records are looked up before the reviver can change
+            // the object.
+            let mut entry_records = parse_record
+                .map_or(Vec::new(), |record| {
+                    snapshot.entries(agent, record, &keys, gc.nogc())
+                })
+                .into_iter();
+
+            // ii. For each String propertyKey of keys, do
             for p in keys.iter(agent) {
-                // 1. Let newElement be ? InternalizeJSONProperty(val, P, reviver).
+                // 1. If there exists an element entry of entryRecords such
+                //    that entry.[[Key]] is propertyKey, let entryRecord be
+                //    entry; else let entryRecord be empty.
+                let entry_record = entry_records.next().flatten();
+                // 2. Let newElement be ? InternalizeJSONProperty(value, propertyKey, reviver, entryRecord).
                 let new_element = internalize_json_property(
                     agent,
                     scoped_val.clone(),
                     p,
                     reviver.clone(),
+                    snapshot,
+                    entry_record,
                     gc.reborrow(),
                 )
                 .unbind()?
                 .bind(gc.nogc());
 
-                // 2. If newElement is undefined, then
+                // 3. If newElement is undefined, then
                 if new_element.is_undefined() {
-                    // a. Perform ? val.[[Delete]](P).
+                    // a. Perform ? value.[[Delete]](propertyKey).
                     scoped_val
                         .get(agent)
                         .internal_delete(agent, p.get_key(agent, gc.nogc()).unbind(), gc.reborrow())
                         .unbind()?;
                 } else {
-                    // 3. Else,
-                    // a. Perform ? CreateDataProperty(val, P, newElement).
+                    // 4. Else,
+                    // a. Perform ? CreateDataProperty(value, propertyKey, newElement).
                     create_data_property(
                         agent,
                         scoped_val.get(agent),
@@ -602,7 +712,28 @@ fn internalize_json_property<'a>(
         val
     };
 
-    // 3. Return ? Call(reviver, holder, « name, val »).
+    // 2. Let context be OrdinaryObjectCreate(%Object.prototype%).
+    let Object::Object(context) =
+        ordinary_object_create_with_intrinsics(agent, ProtoIntrinsics::Object, None, gc.nogc())
+    else {
+        unreachable!()
+    };
+    // 3.a. If value is not an Object, then
+    if let Some(record) = parse_record.filter(|_| !val.is_object()) {
+        // iii. Let sourceText be the source text matched by parseNode.
+        let source_text = snapshot.source_text(agent, record, gc.nogc());
+        // iv. Perform ! CreateDataPropertyOrThrow(context, "source", CodePointsToString(sourceText)).
+        unwrap_try(try_create_data_property_or_throw(
+            agent,
+            context,
+            BUILTIN_STRING_MEMORY.source.to_property_key(),
+            source_text.into(),
+            None,
+            gc.nogc(),
+        ));
+    }
+
+    // 6. Return ? Call(reviver, holder, « name, value, context »).
     // Note: Because this call gets holder as `this`, it can do dirty things to
     // it, such as `holder[other_key] = new Proxy()`.
     let name = name
@@ -615,9 +746,30 @@ fn internalize_json_property<'a>(
         Some(ArgumentsList::from_mut_slice(&mut [
             name.unbind().into(),
             val.unbind(),
+            context.unbind().into(),
         ])),
         gc,
     )
+}
+
+/// Has the value an \[\[IsRawJSON]] internal slot?
+fn is_raw_json(agent: &Agent, value: Value) -> bool {
+    // Note: These objects are frozen, so most others can be told apart without
+    // a search.
+    matches!(value, Value::Object(object) if !object.internal_extensible(agent)
+        && object
+            .property_storage()
+            .private_element_find(agent, PrivateName::IS_RAW_JSON)
+            .is_some())
+}
+
+/// StringToCodePoints ( string )
+fn code_points(agent: &Agent, string: String) -> Vec<u32> {
+    string
+        .as_wtf8_(agent)
+        .code_points()
+        .map(|point| point.to_u32())
+        .collect()
 }
 
 struct JSONSerializationRecord<'a> {
@@ -820,6 +972,21 @@ fn serialize_json_property_value<'a, 'b>(
                 // b. Return "null".
                 state.result.push_str("null");
             }
+        }
+        // 4.a. If value has an [[IsRawJSON]] internal slot, then
+        Value::Object(object) if is_raw_json(agent, value) => {
+            // i. Let rawJSON be ! Get(value, "rawJSON").
+            let raw_json = unwrap_try_get_value(try_get(
+                agent,
+                object,
+                BUILTIN_STRING_MEMORY.rawJSON.to_property_key(),
+                None,
+                gc.nogc(),
+            ));
+            // ii. Assert: rawJSON is a String.
+            let raw_json = String::try_from(raw_json).unwrap();
+            // iii. Return rawJSON.
+            state.result.push_wtf8(raw_json.as_wtf8_(agent));
         }
         _ => {
             // 11. If value is an Object and IsCallable(value) is false, then

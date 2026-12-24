@@ -10,6 +10,7 @@
 
 use wtf8::{CodePoint, Wtf8Buf};
 
+use super::json_parse_record::ParsedValues;
 use crate::{
     ecmascript::{
         Agent, Number, Object, PropertyKey, ProtoIntrinsics, SmallInteger, String, Value,
@@ -18,9 +19,21 @@ use crate::{
     engine::NoGcScope,
 };
 
+/// A container that isn't closed yet, with the number of values that were
+/// complete when it was opened.
 enum Frame<'gc> {
-    Array(Vec<Value<'gc>>),
-    Object(Object<'gc>, PropertyKey<'gc>),
+    Array(Vec<Value<'gc>>, usize),
+    Object(Object<'gc>, PropertyKey<'gc>, usize),
+}
+
+impl<'gc> Frame<'gc> {
+    /// The key of the container's next value.
+    fn key(&self) -> PropertyKey<'gc> {
+        match self {
+            Self::Array(items, _) => SmallInteger::try_from(items.len() as i64).unwrap().into(),
+            Self::Object(_, key, _) => *key,
+        }
+    }
 }
 
 struct Text<'a> {
@@ -182,11 +195,14 @@ impl Text<'_> {
     }
 }
 
+/// ### [25.5.2.1 ParseJSON ( text )](https://tc39.es/ecma262/#sec-ParseJSON)
+///
 /// Parse `points` as a JSON text and build its value. The error is the
-/// `SyntaxError` message.
-pub(crate) fn parse_json_text<'gc>(
+/// `SyntaxError` message. `parsed` receives a record of every value.
+pub(super) fn parse_json_text<'gc>(
     agent: &mut Agent,
     points: &[u32],
+    mut parsed: Option<&mut ParsedValues<'gc>>,
     gc: NoGcScope<'gc, '_>,
 ) -> Result<Value<'gc>, std::string::String> {
     let mut text = Text { points, at: 0 };
@@ -196,6 +212,8 @@ pub(crate) fn parse_json_text<'gc>(
         let Some(c) = text.peek() else {
             return Err(text.error("unexpected end of input"));
         };
+        let start = text.at;
+        let mut first = parsed.as_ref().map_or(0, |parsed| parsed.len());
         let mut value: Value<'gc> = match char::from_u32(c) {
             Some('{') => {
                 text.at += 1;
@@ -211,7 +229,7 @@ pub(crate) fn parse_json_text<'gc>(
                     object.into()
                 } else {
                     let key = text.key(agent, gc)?;
-                    stack.push(Frame::Object(object.into(), key));
+                    stack.push(Frame::Object(object.into(), key, first));
                     continue;
                 }
             }
@@ -220,7 +238,7 @@ pub(crate) fn parse_json_text<'gc>(
                 if text.eat(']') {
                     array_create(agent, 0, 0, None, gc).unwrap().into()
                 } else {
-                    stack.push(Frame::Array(Vec::new()));
+                    stack.push(Frame::Array(Vec::new(), first));
                     continue;
                 }
             }
@@ -244,8 +262,15 @@ pub(crate) fn parse_json_text<'gc>(
             Some('-' | '0'..='9') => Number::from_f64(agent, text.number()?, gc).into(),
             _ => return Err(text.error("unexpected token")),
         };
+        let mut source = start..text.at;
         // Hand the value to its container, closing every container it ends.
         loop {
+            if let Some(parsed) = &mut parsed {
+                let key = stack
+                    .last()
+                    .map_or(String::EMPTY_STRING.to_property_key(), Frame::key);
+                parsed.push(key, value, source, first);
+            }
             match stack.last_mut() {
                 None => {
                     text.space();
@@ -254,15 +279,16 @@ pub(crate) fn parse_json_text<'gc>(
                     }
                     return Ok(value);
                 }
-                Some(Frame::Array(items)) => {
+                Some(Frame::Array(items, _)) => {
                     items.push(value);
                     if text.eat(',') {
                         break;
                     }
                     text.expect(']')?;
-                    let Some(Frame::Array(items)) = stack.pop() else {
+                    let Some(Frame::Array(items, opened)) = stack.pop() else {
                         unreachable!()
                     };
+                    first = opened;
                     let array = array_create(agent, items.len(), items.len(), None, gc).unwrap();
                     for (index, item) in items.into_iter().enumerate() {
                         let key = PropertyKey::from(SmallInteger::try_from(index as i64).unwrap());
@@ -270,23 +296,26 @@ pub(crate) fn parse_json_text<'gc>(
                     }
                     value = array.into();
                 }
-                Some(Frame::Object(object, key)) => {
-                    let (object, current) = (*object, *key);
+                Some(Frame::Object(object, key, opened)) => {
+                    let (object, current, opened) = (*object, *key, *opened);
                     unwrap_try(try_create_data_property(
                         agent, object, current, value, None, gc,
                     ));
                     if text.eat(',') {
                         let next = text.key(agent, gc)?;
-                        if let Some(Frame::Object(_, key)) = stack.last_mut() {
+                        if let Some(Frame::Object(_, key, _)) = stack.last_mut() {
                             *key = next;
                         }
                         break;
                     }
                     text.expect('}')?;
                     stack.pop();
+                    first = opened;
                     value = object.into();
                 }
             }
+            // Only the text of primitive values is ever asked for.
+            source = 0..0;
         }
     }
 }

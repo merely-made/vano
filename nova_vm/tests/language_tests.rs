@@ -265,6 +265,12 @@ fn reg_exp_match_tests() {
 }
 
 #[test]
+#[cfg(feature = "json")]
+fn json_source_text_tests() {
+    run_test_file("jsonSourceText.test.js");
+}
+
+#[test]
 #[cfg(feature = "regexp")]
 fn reg_exp_early_error_tests() {
     run_test_file("regExpEarlyErrors.test.js");

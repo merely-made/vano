@@ -290,6 +290,7 @@ isInteger
 #[cfg(feature = "atomics")]isLockFree
 isNaN
 isPrototypeOf
+#[cfg(feature = "json")]isRawJSON
 isSafeInteger
 isSealed
 #[cfg(feature = "set")]isSubsetOf
@@ -390,6 +391,7 @@ race
 #[cfg(feature = "math")]random
 RangeError
 raw
+#[cfg(feature = "json")]rawJSON
 reason
 reduce
 reduceRight
