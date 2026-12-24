@@ -2690,12 +2690,12 @@ impl StringPrototype {
         let colour = args.get(0).bind(gc.nogc());
 
         // 1. Let S be the this value.
-        // 2. Return ? CreateHTML(S, "font", "colour", colour).
+        // 2. Return ? CreateHTML(S, "font", "color", colour).
         create_html(
             agent,
             this_value,
             "font",
-            Some(("colour", colour.unbind())),
+            Some(("color", colour.unbind())),
             gc,
         )
         .map(Value::from)
