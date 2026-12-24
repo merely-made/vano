@@ -9,9 +9,9 @@ use crate::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
         BuiltinSetter, CountedFunction, ExceptionType, IteratorHelper, IteratorHelperClosure,
         IteratorRecord, JsError, JsResult, Limit, Number, Object, PropertyKey, Realm, SmallInteger,
-        String, Value, builders::OrdinaryObjectBuilder, call, get_iterator_direct,
-        if_abrupt_close_iterator, is_callable, is_integral_number, iterator_close_with_error,
-        iterator_close_with_value, iterator_step_value, same_value_zero,
+        String, Value, builders::OrdinaryObjectBuilder, call, call_function, get_iterator_direct,
+        get_method, if_abrupt_close_iterator, is_callable, is_integral_number,
+        iterator_close_with_error, iterator_close_with_value, iterator_step_value, same_value_zero,
         setter_that_ignores_prototype_properties, throw_not_callable, to_boolean, to_number,
         to_string,
     },
@@ -20,6 +20,14 @@ use crate::{
 };
 
 pub(crate) struct IteratorPrototype;
+
+struct IteratorPrototypeDispose;
+impl Builtin for IteratorPrototypeDispose {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY._Symbol_dispose_;
+    const KEY: Option<PropertyKey<'static>> = Some(WellKnownSymbols::Dispose.to_property_key());
+    const LENGTH: u8 = 0;
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(IteratorPrototype::dispose);
+}
 
 struct IteratorPrototypeIterator;
 impl Builtin for IteratorPrototypeIterator {
@@ -1235,14 +1243,44 @@ impl IteratorPrototype {
         Ok(Value::Undefined)
     }
 
+    /// ### [27.1.3.3.17 Iterator.prototype \[ %Symbol.dispose% \] ( )](https://tc39.es/ecma262/#sec-iterator.prototype-%symbol.dispose%)
+    fn dispose<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        _arguments: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        // 1. Let obj be the this value.
+        let scoped_obj = this_value.scope(agent, gc.nogc());
+        // 2. Let return be ? GetMethod(obj, "return").
+        let r#return = get_method(
+            agent,
+            this_value,
+            BUILTIN_STRING_MEMORY.r#return.into(),
+            gc.reborrow(),
+        )
+        .unbind()?
+        .bind(gc.nogc());
+        // 3. If return is not undefined, then
+        if let Some(r#return) = r#return {
+            // a. Perform ? Call(return, obj).
+            // SAFETY: scoped_obj is not shared.
+            let obj = unsafe { scoped_obj.take(agent) };
+            call_function(agent, r#return.unbind(), obj, None, gc)?;
+        }
+        // 4. Return undefined.
+        Ok(Value::Undefined)
+    }
+
     pub(crate) fn create_intrinsic(agent: &mut Agent, realm: Realm<'static>) {
         let intrinsics = agent.get_realm_record_by_id(realm).intrinsics();
         let object_prototype = intrinsics.object_prototype();
         let this = intrinsics.iterator_prototype();
 
         OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
-            .with_property_capacity(18)
+            .with_property_capacity(19)
             .with_prototype(object_prototype)
+            .with_builtin_function_property::<IteratorPrototypeDispose>()
             .with_builtin_function_property::<IteratorPrototypeIterator>()
             .with_builtin_function_property::<IteratorPrototypeChunks>()
             .with_builtin_function_getter_setter_property::<IteratorPrototypeConstructor>()

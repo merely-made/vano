@@ -22,7 +22,7 @@ use std::{convert::Infallible, ops::ControlFlow};
 use super::{FunctionExpression, Instruction, SendableRef, executable::ArrowFunctionExpression};
 use crate::ecmascript::{
     BUILTIN_STRING_MEMORY, BigInt, ContainsExpression, LexicallyScopedDeclaration,
-    LexicallyScopedDeclarations, Number, String, Value,
+    LexicallyScopedDeclarations, Number, String, Value, is_constant_declaration,
 };
 #[cfg(feature = "typescript")]
 use crate::{ecmascript::ObjectShapeRecord, heap::CreateHeapData};
@@ -3739,7 +3739,10 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Variab
                     // 6. Return EMPTY.
                 }
             }
-            ast::VariableDeclarationKind::Let | ast::VariableDeclarationKind::Const => {
+            ast::VariableDeclarationKind::Let
+            | ast::VariableDeclarationKind::Const
+            | ast::VariableDeclarationKind::Using
+            | ast::VariableDeclarationKind::AwaitUsing => {
                 for decl in &self.declarations {
                     let ast::BindingPattern::BindingIdentifier(identifier) = &decl.id else {
                         let init = decl.init.as_ref().unwrap();
@@ -3788,17 +3791,20 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Variab
                     }
                     // b. Let value be ? GetValue(rhs).
                     let value = init.compile(ctx)?.get_value(ctx)?;
+                    // 5. If kind is not normal, then
+                    if self.kind.is_using() {
+                        // d. Perform ? AddDisposableResource(base.[[DisposableResourceStack]], value, kind).
+                        ctx.add_disposable_resource(self.kind);
+                    }
                     if do_push_reference {
                         ctx.add_instruction(Instruction::PopReference);
                     }
 
-                    // 5. Perform ! InitializeReferencedBinding(lhs, value).
+                    // 6. Perform ! InitializeReferencedBinding(lhs, value).
                     lhs.initialise_referenced_binding(ctx, value);
-                    // 6. Return empty.
+                    // 7. Return empty.
                 }
             }
-            ast::VariableDeclarationKind::Using => todo!(),
-            ast::VariableDeclarationKind::AwaitUsing => todo!(),
         }
         Ok(())
     }
@@ -3813,11 +3819,18 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::BlockS
             return ControlFlow::Continue(StatementContinue::Empty);
         }
         block_declaration_instantiation::instantiation(ctx, self, |ctx| {
-            let mut result = StatementContinue::Empty;
+            let disposal_scope = ctx.enter_disposal_scope_of(&self.body);
+            let mut result = ControlFlow::Continue(StatementContinue::Empty);
             for ele in &self.body {
-                result = ele.compile(ctx)?;
+                result = ele.compile(ctx);
+                if result.is_break() {
+                    break;
+                }
             }
-            ControlFlow::Continue(result)
+            if let Some(disposal_scope) = disposal_scope {
+                disposal_scope.exit(ctx);
+            }
+            result
         })
     }
 }
@@ -3832,6 +3845,7 @@ impl<'a, 's, 'gc, 'scope> CompileLabelledEvaluation<'a, 's, 'gc, 'scope> for ast
     ) -> Self::Output {
         let mut per_iteration_env_lets: Vec<String<'_>> = vec![];
         let mut block_prep: Vec<BlockEnvPrep> = vec![];
+        let mut disposal_scope = None;
 
         let result = if let Some(init) = &self.init {
             match init {
@@ -3840,7 +3854,7 @@ impl<'a, 's, 'gc, 'scope> CompileLabelledEvaluation<'a, 's, 'gc, 'scope> for ast
                         // 1. Let oldEnv be the running execution context's LexicalEnvironment.
                         // 2. Let loopEnv be NewDeclarativeEnvironment(oldEnv).
                         // 3. Let isConst be IsConstantDeclaration of LexicalDeclaration.
-                        let is_const = init.kind.is_const();
+                        let is_const = is_constant_declaration(init.kind);
                         // 4. Let boundNames be the BoundNames of LexicalDeclaration.
                         // 5. For each element dn of boundNames, do
                         // a. If isConst is true, then
@@ -3889,7 +3903,11 @@ impl<'a, 's, 'gc, 'scope> CompileLabelledEvaluation<'a, 's, 'gc, 'scope> for ast
                             });
                         }
                         // 6. Set the running execution context's LexicalEnvironment to loopEnv.
+                        if init.kind.is_using() {
+                            disposal_scope = Some(ctx.enter_disposal_scope(init.kind.is_await()));
+                        }
                     }
+                    // 7. Let forDcl be Completion(Evaluation of LexicalDeclaration).
                     init.compile(ctx)
                 }
                 _ => {
@@ -3901,10 +3919,17 @@ impl<'a, 's, 'gc, 'scope> CompileLabelledEvaluation<'a, 's, 'gc, 'scope> for ast
             Ok(())
         };
 
+        // 8. If forDcl is an abrupt completion, then
         if let Err(err) = result {
+            // a. Set forDcl to Completion(DisposeResources(loopEnv.[[DisposableResourceStack]], forDcl)).
+            if let Some(disposal_scope) = disposal_scope {
+                disposal_scope.exit(ctx);
+            }
+            // c. Set the running execution context's LexicalEnvironment to oldEnv.
             for block_prep in block_prep.into_iter().rev() {
                 block_prep.exit(ctx);
             }
+            // d. Return ? forDcl.
             return ControlFlow::Break(err.into());
         }
         // 2. Perform ? CreatePerIterationEnvironment(perIterationBindings).
@@ -3990,6 +4015,10 @@ impl<'a, 's, 'gc, 'scope> CompileLabelledEvaluation<'a, 's, 'gc, 'scope> for ast
         l.exit(ctx, continue_label);
         v.forget(ctx);
 
+        // 11. Set bodyResult to Completion(DisposeResources(loopEnv.[[DisposableResourceStack]], bodyResult)).
+        if let Some(disposal_scope) = disposal_scope {
+            disposal_scope.exit(ctx);
+        }
         for block_prep in block_prep.into_iter().rev() {
             block_prep.exit(ctx);
         }

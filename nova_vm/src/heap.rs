@@ -48,12 +48,13 @@ use crate::{
     ecmascript::{
         Agent, ArrayHeapData, ArrayIteratorHeapData, AsyncGeneratorHeapData, AwaitReactionRecord,
         BUILTIN_STRING_MEMORY, BUILTIN_STRINGS_LIST, BigIntHeapData, BoundFunctionHeapData,
-        BuiltinConstructorRecord, BuiltinFunctionHeapData, Caches, ECMAScriptFunctionHeapData,
-        EmbedderObjectHeapData, Environments, ErrorHeapData, FinalizationRegistryRecord,
-        GeneratorHeapData, HeapString, IteratorHelperRecord, MapHeapData, MapIteratorHeapData,
-        MappedArgumentsRecord, ModuleHeapData, ModuleRequestRecord, NumberHeapData, ObjectRecord,
-        ObjectShapeRecord, ObjectShapeTransitionMap, PrimitiveObjectRecord,
-        PromiseFinallyFunctionHeapData, PromiseGroupRecord, PromiseHeapData, PromiseReactionRecord,
+        BuiltinConstructorRecord, BuiltinFunctionHeapData, Caches, DisposableStackRecord,
+        ECMAScriptFunctionHeapData, EmbedderObjectHeapData, Environments, ErrorHeapData,
+        FinalizationRegistryRecord, GeneratorHeapData, HeapString, IteratorHelperRecord,
+        MapHeapData, MapIteratorHeapData, MappedArgumentsRecord, ModuleHeapData,
+        ModuleRequestRecord, NumberHeapData, ObjectRecord, ObjectShapeRecord,
+        ObjectShapeTransitionMap, PrimitiveObjectRecord, PromiseFinallyFunctionHeapData,
+        PromiseGroupRecord, PromiseHeapData, PromiseReactionRecord,
         PromiseResolvingFunctionHeapData, PrototypeShapeTable, ProxyHeapData,
         ProxyRevokerFunctionHeapData, RealmRecord, ScriptRecord, SourceCodeHeapData,
         SourceTextModuleHeap, String, StringIteratorHeapData, StringRecord, SymbolHeapData,
@@ -170,6 +171,7 @@ pub(crate) struct Heap {
     pub(crate) source_text_module_records: SourceTextModuleHeap,
     pub(crate) scripts: Vec<ScriptRecord<'static>>,
     pub(crate) string_iterators: Vec<StringIteratorHeapData<'static>>,
+    pub(crate) disposable_stacks: Vec<DisposableStackRecord<'static>>,
     pub(crate) iterator_helpers: Vec<IteratorHelperRecord<'static>>,
     // Parsed ASTs referred by functions must be dropped after functions.
     // These are held in the SourceCodeHeapData structs.
@@ -307,6 +309,7 @@ impl Clone for Heap {
             source_text_module_records: self.source_text_module_records.clone(),
             scripts: self.scripts.clone(),
             string_iterators: self.string_iterators.clone(),
+            disposable_stacks: self.disposable_stacks.clone(),
             iterator_helpers: self.iterator_helpers.clone(),
             source_codes: self.source_codes.clone(),
             strings: self.strings.clone(),
@@ -457,6 +460,7 @@ impl Heap {
             source_text_module_records: SourceTextModuleHeap(Vec::with_capacity(128)),
             strings: Vec::with_capacity(1024),
             string_iterators: Vec::with_capacity(0),
+            disposable_stacks: Vec::with_capacity(0),
             iterator_helpers: Vec::with_capacity(0),
             string_lookup_table: HashTable::with_capacity(1024),
             string_hasher: ahash::RandomState::new(),
@@ -513,7 +517,9 @@ impl Heap {
         }
 
         heap.symbols.extend_from_slice(&[
+            SymbolHeapData::new(BUILTIN_STRING_MEMORY.Symbol_asyncDispose),
             SymbolHeapData::new(BUILTIN_STRING_MEMORY.Symbol_asyncIterator),
+            SymbolHeapData::new(BUILTIN_STRING_MEMORY.Symbol_dispose),
             SymbolHeapData::new(BUILTIN_STRING_MEMORY.Symbol_hasInstance),
             SymbolHeapData::new(BUILTIN_STRING_MEMORY.Symbol_isConcatSpreadable),
             SymbolHeapData::new(BUILTIN_STRING_MEMORY.Symbol_iterator),

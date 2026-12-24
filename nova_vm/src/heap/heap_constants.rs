@@ -103,6 +103,8 @@ pub(crate) enum IntrinsicObjectIndexes {
 
     // Control abstraction objects
     IteratorPrototype,
+    DisposableStackPrototype,
+    AsyncDisposableStackPrototype,
     IteratorHelperPrototype,
     WrapForValidIteratorPrototype,
     ArrayIteratorPrototype,
@@ -135,6 +137,7 @@ pub(crate) enum IntrinsicObjectIndexes {
     EvalErrorPrototype,
     RangeErrorPrototype,
     ReferenceErrorPrototype,
+    SuppressedErrorPrototype,
     SyntaxErrorPrototype,
     TypeErrorPrototype,
 
@@ -246,6 +249,8 @@ pub(crate) enum IntrinsicConstructorIndexes {
 
     // Control abstraction objects
     Iterator,
+    DisposableStack,
+    AsyncDisposableStack,
     Promise,
     GeneratorFunction,
     AsyncGeneratorFunction,
@@ -260,6 +265,7 @@ pub(crate) enum IntrinsicConstructorIndexes {
     EvalError,
     RangeError,
     ReferenceError,
+    SuppressedError,
     SyntaxError,
     TypeError,
 
@@ -279,10 +285,12 @@ pub(crate) enum IntrinsicFunctionIndexes {
     ArrayPrototypeSort,
     ArrayPrototypeToString,
     ArrayPrototypeValues,
+    AsyncDisposableStackPrototypeDisposeAsync,
     #[cfg(feature = "date")]
     DatePrototypeToUTCString,
     DecodeURI,
     DecodeURIComponent,
+    DisposableStackPrototypeDispose,
     EncodeURI,
     EncodeURIComponent,
     #[cfg(feature = "annex-b-global")]
@@ -391,7 +399,9 @@ impl IntrinsicObjectShapes {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub(crate) enum WellKnownSymbols {
+    AsyncDispose,
     AsyncIterator,
+    Dispose,
     HasInstance,
     IsConcatSpreadable,
     Iterator,
@@ -427,7 +437,9 @@ impl TryFrom<Symbol<'_>> for WellKnownSymbols {
     type Error = ();
 
     fn try_from(value: Symbol<'_>) -> Result<Self, Self::Error> {
+        const ASYNCDISPOSE: u32 = WellKnownSymbols::AsyncDispose as u32;
         const ASYNCITERATOR: u32 = WellKnownSymbols::AsyncIterator as u32;
+        const DISPOSE: u32 = WellKnownSymbols::Dispose as u32;
         const HASINSTANCE: u32 = WellKnownSymbols::HasInstance as u32;
         const ISCONCATSPREADABLE: u32 = WellKnownSymbols::IsConcatSpreadable as u32;
         const ITERATOR: u32 = WellKnownSymbols::Iterator as u32;
@@ -441,7 +453,9 @@ impl TryFrom<Symbol<'_>> for WellKnownSymbols {
         const TOSTRINGTAG: u32 = WellKnownSymbols::ToStringTag as u32;
         const UNSCOPABLES: u32 = WellKnownSymbols::Unscopables as u32;
         match value.get_index_u32() {
+            ASYNCDISPOSE => Ok(Self::AsyncDispose),
             ASYNCITERATOR => Ok(Self::AsyncIterator),
+            DISPOSE => Ok(Self::Dispose),
             HASINSTANCE => Ok(Self::HasInstance),
             ISCONCATSPREADABLE => Ok(Self::IsConcatSpreadable),
             ITERATOR => Ok(Self::Iterator),

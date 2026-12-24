@@ -11,7 +11,7 @@ use crate::engine::bytecode::bytecode_compiler::{
 
 use super::{
     CompileContext, CompileEvaluation, Instruction, LexicallyScopedDeclaration,
-    LexicallyScopedDeclarations,
+    LexicallyScopedDeclarations, is_constant_declaration,
 };
 
 /// ### [14.2.3 BlockDeclarationInstantiation ( code, env )](https://tc39.es/ecma262/#sec-blockdeclarationinstantiation)
@@ -86,7 +86,7 @@ fn handle_block_lexically_scoped_declaration<'s>(
 ) {
     match d {
         // a. For each element dn of the BoundNames of d, do
-        LexicallyScopedDeclaration::Variable(decl) if decl.kind.is_const() => {
+        LexicallyScopedDeclaration::Variable(decl) if is_constant_declaration(decl.kind) => {
             // i. If IsConstantDeclaration of d is true, then
             decl.id.bound_names(&mut |identifier| {
                 if handle_lexical_variable(ctx, identifier, block_prep, None) {

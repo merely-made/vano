@@ -1887,6 +1887,8 @@ pub enum ExceptionType {
     TypeError,
     /// ### [19.3.39 URIError ( . . . )](https://tc39.es/ecma262/#sec-constructor-properties-of-the-global-object-urierror)
     UriError,
+    /// ### [19.3.34 SuppressedError ( . . . )](https://tc39.es/ecma262/#sec-constructor-properties-of-the-global-object-suppressederror)
+    SuppressedError,
 }
 
 impl TryFrom<u16> for ExceptionType {
@@ -1902,6 +1904,7 @@ impl TryFrom<u16> for ExceptionType {
             5 => Ok(Self::SyntaxError),
             6 => Ok(Self::TypeError),
             7 => Ok(Self::UriError),
+            8 => Ok(Self::SuppressedError),
             _ => Err(()),
         }
     }

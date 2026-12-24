@@ -40,19 +40,22 @@ use crate::{
     ecmascript::{
         AbstractModuleSourceConstructor, AbstractModuleSourcePrototype, Agent,
         AggregateErrorConstructor, AggregateErrorPrototype, Array, ArrayConstructor,
-        ArrayIteratorPrototype, ArrayPrototype, AsyncFunctionConstructor, AsyncFunctionPrototype,
+        ArrayIteratorPrototype, ArrayPrototype, AsyncDisposableStackConstructor,
+        AsyncDisposableStackPrototype, AsyncFunctionConstructor, AsyncFunctionPrototype,
         AsyncGeneratorFunctionConstructor, AsyncGeneratorFunctionPrototype,
         AsyncGeneratorPrototype, AsyncIteratorPrototype, BigIntConstructor, BigIntPrototype,
         BooleanConstructor, BooleanPrototype, BuiltinFunction, BuiltinFunctionHeapData,
-        ErrorConstructor, ErrorPrototype, FinalizationRegistryConstructor,
-        FinalizationRegistryPrototype, Function, FunctionConstructor, FunctionPrototype,
-        GeneratorFunctionConstructor, GeneratorFunctionPrototype, GeneratorPrototype, GlobalObject,
-        IteratorConstructor, IteratorHelperPrototype, IteratorPrototype, MapConstructor,
-        MapIteratorPrototype, MapPrototype, NativeErrorConstructors, NativeErrorPrototypes,
-        NumberConstructor, NumberPrototype, Object, ObjectConstructor, ObjectPrototype,
-        ObjectRecord, ObjectShape, OrdinaryObject, PrimitiveObject, PrimitiveObjectRecord,
-        PromiseConstructor, PromisePrototype, ProxyConstructor, ReflectObject, StringConstructor,
-        StringIteratorPrototype, StringPrototype, SymbolConstructor, SymbolPrototype,
+        DisposableStackConstructor, DisposableStackPrototype, ErrorConstructor, ErrorPrototype,
+        FinalizationRegistryConstructor, FinalizationRegistryPrototype, Function,
+        FunctionConstructor, FunctionPrototype, GeneratorFunctionConstructor,
+        GeneratorFunctionPrototype, GeneratorPrototype, GlobalObject, IteratorConstructor,
+        IteratorHelperPrototype, IteratorPrototype, MapConstructor, MapIteratorPrototype,
+        MapPrototype, NativeErrorConstructors, NativeErrorPrototypes, NumberConstructor,
+        NumberPrototype, Object, ObjectConstructor, ObjectPrototype, ObjectRecord, ObjectShape,
+        OrdinaryObject, PrimitiveObject, PrimitiveObjectRecord, PromiseConstructor,
+        PromisePrototype, ProxyConstructor, ReflectObject, StringConstructor,
+        StringIteratorPrototype, StringPrototype, SuppressedErrorConstructor,
+        SuppressedErrorPrototype, SymbolConstructor, SymbolPrototype,
         WrapForValidIteratorPrototype,
     },
     engine::NoGcScope,
@@ -96,6 +99,10 @@ pub enum ProtoIntrinsics {
     /// Object.getPrototypeOf([].values())
     /// ```
     ArrayIterator,
+    /// ```javascript
+    /// AsyncDisposableStack.prototype
+    /// ```
+    AsyncDisposableStack,
     /// ```javascript
     /// Object.getPrototypeOf(async () => {})
     /// ```
@@ -141,6 +148,10 @@ pub enum ProtoIntrinsics {
     /// Date.prototype
     /// ```
     Date,
+    /// ```javascript
+    /// DisposableStack.prototype
+    /// ```
+    DisposableStack,
     /// ```javascript
     /// Error.prototype
     /// ```
@@ -260,6 +271,10 @@ pub enum ProtoIntrinsics {
     /// Object.getPrototypeOf("".matchAll(/./g))
     /// ```
     RegExpStringIterator,
+    /// ```javascript
+    /// SuppressedError.prototype
+    /// ```
+    SuppressedError,
     /// ```javascript
     /// Symbol.prototype
     /// ```
@@ -384,6 +399,8 @@ impl Intrinsics {
         NativeErrorConstructors::create_intrinsic(agent, realm);
         AggregateErrorPrototype::create_intrinsic(agent, realm);
         AggregateErrorConstructor::create_intrinsic(agent, realm);
+        SuppressedErrorPrototype::create_intrinsic(agent, realm);
+        SuppressedErrorConstructor::create_intrinsic(agent, realm);
         NumberPrototype::create_intrinsic(agent, realm);
         NumberConstructor::create_intrinsic(agent, realm, gc);
         BigIntPrototype::create_intrinsic(agent, realm);
@@ -467,6 +484,10 @@ impl Intrinsics {
         IteratorHelperPrototype::create_intrinsic(agent, realm);
         WrapForValidIteratorPrototype::create_intrinsic(agent, realm);
         AsyncIteratorPrototype::create_intrinsic(agent, realm);
+        DisposableStackPrototype::create_intrinsic(agent, realm);
+        DisposableStackConstructor::create_intrinsic(agent, realm);
+        AsyncDisposableStackPrototype::create_intrinsic(agent, realm);
+        AsyncDisposableStackConstructor::create_intrinsic(agent, realm);
         PromisePrototype::create_intrinsic(agent, realm);
         PromiseConstructor::create_intrinsic(agent, realm);
         GeneratorFunctionPrototype::create_intrinsic(agent, realm);
@@ -522,6 +543,9 @@ impl Intrinsics {
             ProtoIntrinsics::TypeError => self.type_error().into(),
             ProtoIntrinsics::URIError => self.uri_error().into(),
             ProtoIntrinsics::AggregateError => self.aggregate_error().into(),
+            ProtoIntrinsics::SuppressedError => self.suppressed_error().into(),
+            ProtoIntrinsics::DisposableStack => self.disposable_stack().into(),
+            ProtoIntrinsics::AsyncDisposableStack => self.async_disposable_stack().into(),
             ProtoIntrinsics::AsyncFunction => self.async_function().into(),
             ProtoIntrinsics::AsyncGenerator => self.async_generator_function().into(),
             ProtoIntrinsics::AsyncGeneratorFunction => self.async_generator_function().into(),
@@ -617,6 +641,9 @@ impl Intrinsics {
             ProtoIntrinsics::TypeError => self.type_error_prototype().into(),
             ProtoIntrinsics::URIError => self.uri_error_prototype().into(),
             ProtoIntrinsics::AggregateError => self.aggregate_error_prototype().into(),
+            ProtoIntrinsics::SuppressedError => self.suppressed_error_prototype().into(),
+            ProtoIntrinsics::DisposableStack => self.disposable_stack_prototype().into(),
+            ProtoIntrinsics::AsyncDisposableStack => self.async_disposable_stack_prototype().into(),
             ProtoIntrinsics::AsyncFunction => self.async_function_prototype().into(),
             ProtoIntrinsics::AsyncGenerator => self.async_generator_prototype().into(),
             ProtoIntrinsics::AsyncGeneratorFunction => {
@@ -1373,6 +1400,54 @@ impl Intrinsics {
         IntrinsicObjectShapes::String.get_object_shape_index(self.object_shape_base)
     }
 
+    /// %DisposableStack.prototype.dispose%
+    pub(crate) const fn disposable_stack_prototype_dispose(&self) -> BuiltinFunction<'static> {
+        IntrinsicFunctionIndexes::DisposableStackPrototypeDispose
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
+    /// %DisposableStack.prototype%
+    pub(crate) const fn disposable_stack_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::DisposableStackPrototype.get_backing_object(self.object_index_base)
+    }
+
+    /// %DisposableStack%
+    pub(crate) const fn disposable_stack(&self) -> BuiltinFunction<'static> {
+        IntrinsicConstructorIndexes::DisposableStack
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
+    /// %AsyncDisposableStack.prototype.disposeAsync%
+    pub(crate) const fn async_disposable_stack_prototype_dispose_async(
+        &self,
+    ) -> BuiltinFunction<'static> {
+        IntrinsicFunctionIndexes::AsyncDisposableStackPrototypeDisposeAsync
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
+    /// %AsyncDisposableStack.prototype%
+    pub(crate) const fn async_disposable_stack_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::AsyncDisposableStackPrototype
+            .get_backing_object(self.object_index_base)
+    }
+
+    /// %AsyncDisposableStack%
+    pub(crate) const fn async_disposable_stack(&self) -> BuiltinFunction<'static> {
+        IntrinsicConstructorIndexes::AsyncDisposableStack
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
+    /// %SuppressedError.prototype%
+    pub(crate) const fn suppressed_error_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::SuppressedErrorPrototype.get_backing_object(self.object_index_base)
+    }
+
+    /// %SuppressedError%
+    pub(crate) const fn suppressed_error(&self) -> BuiltinFunction<'static> {
+        IntrinsicConstructorIndexes::SuppressedError
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
     /// %IteratorHelperPrototype%
     pub(crate) const fn iterator_helper_prototype(&self) -> OrdinaryObject<'static> {
         IntrinsicObjectIndexes::IteratorHelperPrototype.get_backing_object(self.object_index_base)
@@ -1555,6 +1630,8 @@ impl HeapMarkAndSweep for Intrinsics {
         self.abstract_module_source().mark_values(queues);
         self.aggregate_error_prototype().mark_values(queues);
         self.aggregate_error().mark_values(queues);
+        self.suppressed_error_prototype().mark_values(queues);
+        self.suppressed_error().mark_values(queues);
         self.array_iterator_prototype_next().mark_values(queues);
         self.array_prototype_sort().mark_values(queues);
         self.array_prototype_to_string().mark_values(queues);
@@ -1644,6 +1721,14 @@ impl HeapMarkAndSweep for Intrinsics {
         self.is_finite().mark_values(queues);
         self.is_nan().mark_values(queues);
         self.iterator_prototype().mark_values(queues);
+        self.disposable_stack_prototype_dispose()
+            .mark_values(queues);
+        self.disposable_stack_prototype().mark_values(queues);
+        self.disposable_stack().mark_values(queues);
+        self.async_disposable_stack_prototype_dispose_async()
+            .mark_values(queues);
+        self.async_disposable_stack_prototype().mark_values(queues);
+        self.async_disposable_stack().mark_values(queues);
         self.iterator().mark_values(queues);
         self.iterator_helper_prototype().mark_values(queues);
         self.wrap_for_valid_iterator_prototype().mark_values(queues);

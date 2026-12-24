@@ -4,8 +4,8 @@
 
 use crate::{
     ecmascript::{
-        AbstractModule, Agent, AsyncGenerator, AwaitReaction, Function, Object, Promise, Realm,
-        ResultCapability, SourceTextModule,
+        AbstractModule, Agent, AsyncGenerator, AwaitReaction, DisposableStack, Function, Object,
+        Promise, Realm, ResultCapability, SourceTextModule,
     },
     engine::{Bindable, NoGcScope, bindable_handle},
     heap::{
@@ -46,6 +46,8 @@ pub(crate) enum PromiseReactionHandler<'a> {
     },
     AsyncFromSyncIteratorClose(Object<'a>),
     AsyncModule(SourceTextModule<'a>),
+    /// Await in AsyncDisposableStack.prototype.disposeAsync.
+    AsyncDisposal(DisposableStack<'a>),
     DynamicImport {
         promise: Promise<'a>,
         module: AbstractModule<'a>,
@@ -54,6 +56,8 @@ pub(crate) enum PromiseReactionHandler<'a> {
         promise: Promise<'a>,
         module: AbstractModule<'a>,
     },
+    /// Closure that returns undefined.
+    ReturnUndefined,
     Empty,
 }
 bindable_handle!(PromiseReactionHandler);
@@ -63,11 +67,12 @@ impl PromiseReactionHandler<'_> {
     /// own realm, or have none, need no record.
     pub(crate) fn realm<'gc>(self, agent: &Agent, gc: NoGcScope<'gc, '_>) -> Option<Realm<'gc>> {
         match self {
-            Self::JobCallback(_) | Self::Await(_) | Self::Empty => None,
+            Self::JobCallback(_) | Self::Await(_) | Self::ReturnUndefined | Self::Empty => None,
             Self::AsyncGenerator(_)
             | Self::AsyncFromSyncIterator { .. }
             | Self::AsyncFromSyncIteratorClose(_)
             | Self::AsyncModule(_)
+            | Self::AsyncDisposal(_)
             | Self::DynamicImport { .. }
             | Self::DynamicImportEvaluate { .. } => Some(agent.current_realm(gc)),
         }
@@ -83,12 +88,13 @@ impl HeapMarkAndSweep for PromiseReactionHandler<'static> {
             Self::AsyncFromSyncIterator { done: _ } => {}
             Self::AsyncFromSyncIteratorClose(object) => object.mark_values(queues),
             Self::AsyncModule(module) => module.mark_values(queues),
+            Self::AsyncDisposal(stack) => stack.mark_values(queues),
             Self::DynamicImport { promise, module }
             | Self::DynamicImportEvaluate { promise, module } => {
                 promise.mark_values(queues);
                 module.mark_values(queues);
             }
-            Self::Empty => {}
+            Self::ReturnUndefined | Self::Empty => {}
         }
     }
 
@@ -102,12 +108,13 @@ impl HeapMarkAndSweep for PromiseReactionHandler<'static> {
             Self::AsyncFromSyncIterator { done: _ } => {}
             Self::AsyncFromSyncIteratorClose(object) => object.sweep_values(compactions),
             Self::AsyncModule(module) => module.sweep_values(compactions),
+            Self::AsyncDisposal(stack) => stack.sweep_values(compactions),
             Self::DynamicImport { promise, module }
             | Self::DynamicImportEvaluate { promise, module } => {
                 promise.sweep_values(compactions);
                 module.sweep_values(compactions);
             }
-            Self::Empty => {}
+            Self::ReturnUndefined | Self::Empty => {}
         }
     }
 }

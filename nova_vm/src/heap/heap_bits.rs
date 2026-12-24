@@ -38,12 +38,12 @@ use crate::{
         Array, ArrayIterator, AsyncGenerator, AwaitReaction, BoundFunction,
         BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
         BuiltinPromiseResolvingFunction, BuiltinProxyRevokerFunction, DeclarativeEnvironment,
-        ECMAScriptFunction, EmbedderObject, Error, FinalizationRegistry, FunctionEnvironment,
-        Generator, GlobalEnvironment, HeapBigInt, HeapNumber, HeapString, IteratorHelper, Map,
-        MapIterator, MappedArguments, Module, ModuleEnvironment, ModuleRequest, ObjectEnvironment,
-        ObjectShape, OrdinaryObject, PrimitiveObject, PrivateEnvironment, Promise, PromiseGroup,
-        PromiseReaction, PropertyLookupCache, Proxy, Realm, Script, SourceCode, SourceTextModule,
-        StringIterator, Symbol, Value, WeakKey,
+        DisposableStack, ECMAScriptFunction, EmbedderObject, Error, FinalizationRegistry,
+        FunctionEnvironment, Generator, GlobalEnvironment, HeapBigInt, HeapNumber, HeapString,
+        IteratorHelper, Map, MapIterator, MappedArguments, Module, ModuleEnvironment,
+        ModuleRequest, ObjectEnvironment, ObjectShape, OrdinaryObject, PrimitiveObject,
+        PrivateEnvironment, Promise, PromiseGroup, PromiseReaction, PropertyLookupCache, Proxy,
+        Realm, Script, SourceCode, SourceTextModule, StringIterator, Symbol, Value, WeakKey,
     },
     engine::Executable,
     heap::{
@@ -470,6 +470,7 @@ pub(crate) struct HeapBits {
     pub(super) shared_typed_arrays: BitRange,
     pub(super) source_text_module_records: BitRange,
     pub(super) string_iterators: BitRange,
+    pub(super) disposable_stacks: BitRange,
     pub(super) iterator_helpers: BitRange,
     pub(super) strings: BitRange,
     pub(super) symbols: BitRange,
@@ -577,6 +578,7 @@ pub(crate) struct WorkQueues<'a> {
     pub(crate) shared_typed_arrays: Vec<SharedVoidArray<'static>>,
     pub(crate) source_text_module_records: Vec<SourceTextModule<'static>>,
     pub(crate) string_iterators: Vec<StringIterator<'static>>,
+    pub(crate) disposable_stacks: Vec<DisposableStack<'static>>,
     pub(crate) iterator_helpers: Vec<IteratorHelper<'static>>,
     pub(crate) symbols: Vec<Symbol<'static>>,
     #[cfg(feature = "array-buffer")]
@@ -743,6 +745,8 @@ impl HeapBits {
             BitRange::from_bit_count_and_len(&mut bit_count, heap.source_text_module_records.len());
         let string_iterators =
             BitRange::from_bit_count_and_len(&mut bit_count, heap.string_iterators.len());
+        let disposable_stacks =
+            BitRange::from_bit_count_and_len(&mut bit_count, heap.disposable_stacks.len());
         let iterator_helpers =
             BitRange::from_bit_count_and_len(&mut bit_count, heap.iterator_helpers.len());
         let strings = BitRange::from_bit_count_and_len(&mut bit_count, heap.strings.len());
@@ -853,6 +857,7 @@ impl HeapBits {
             shared_typed_arrays,
             source_text_module_records,
             string_iterators,
+            disposable_stacks,
             iterator_helpers,
             strings,
             symbols,
@@ -1010,6 +1015,9 @@ impl HeapBits {
             #[cfg(feature = "set")]
             WeakKey::MapIterator(d) => self.map_iterators.get_bit(d.get_index(), &self.bits),
             WeakKey::StringIterator(d) => self.string_iterators.get_bit(d.get_index(), &self.bits),
+            WeakKey::DisposableStack(d) => {
+                self.disposable_stacks.get_bit(d.get_index(), &self.bits)
+            }
             WeakKey::IteratorHelper(d) => self.iterator_helpers.get_bit(d.get_index(), &self.bits),
             #[cfg(feature = "regexp")]
             WeakKey::RegExpStringIterator(d) => self
@@ -1123,6 +1131,7 @@ impl<'a> WorkQueues<'a> {
                 heap.source_text_module_records.len() / 4,
             ),
             string_iterators: Vec::with_capacity(heap.string_iterators.len() / 4),
+            disposable_stacks: Vec::with_capacity(heap.disposable_stacks.len() / 4),
             iterator_helpers: Vec::with_capacity(heap.iterator_helpers.len() / 4),
             symbols: Vec::with_capacity((heap.symbols.len() / 4).max(13)),
             #[cfg(feature = "array-buffer")]
@@ -1243,6 +1252,7 @@ impl<'a> WorkQueues<'a> {
             shared_typed_arrays,
             source_text_module_records,
             string_iterators,
+            disposable_stacks,
             iterator_helpers,
             symbols,
             #[cfg(feature = "array-buffer")]
@@ -1366,6 +1376,7 @@ impl<'a> WorkQueues<'a> {
             && shared_typed_arrays.is_empty()
             && source_text_module_records.is_empty()
             && string_iterators.is_empty()
+            && disposable_stacks.is_empty()
             && iterator_helpers.is_empty()
             && symbols.is_empty()
             && typed_arrays.is_empty()
@@ -1741,6 +1752,7 @@ pub(crate) struct CompactionLists {
     #[cfg(feature = "shared-array-buffer")]
     pub(crate) shared_typed_arrays: CompactionList,
     pub(crate) string_iterators: CompactionList,
+    pub(crate) disposable_stacks: CompactionList,
     pub(crate) iterator_helpers: CompactionList,
     pub(crate) strings: CompactionList,
     pub(crate) symbols: CompactionList,
@@ -1891,6 +1903,7 @@ impl CompactionLists {
             #[cfg(feature = "set")]
             set_iterators: CompactionList::from_mark_bits(&bits.set_iterators, &bits.bits),
             string_iterators: CompactionList::from_mark_bits(&bits.string_iterators, &bits.bits),
+            disposable_stacks: CompactionList::from_mark_bits(&bits.disposable_stacks, &bits.bits),
             iterator_helpers: CompactionList::from_mark_bits(&bits.iterator_helpers, &bits.bits),
             strings: CompactionList::from_mark_bits(&bits.strings, &bits.bits),
             #[cfg(feature = "shared-array-buffer")]

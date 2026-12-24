@@ -15,7 +15,9 @@
 [object RegExp]
 [object String]
 [object Undefined]
+[Symbol.asyncDispose]
 [Symbol.asyncIterator]
+[Symbol.dispose]
 [Symbol.hasInstance]
 [Symbol.iterator]
 [Symbol.match]
@@ -30,6 +32,7 @@ __proto__
 #[cfg(feature = "math")]acosh
 #[cfg(any(feature = "atomics", feature = "set", feature = "weak-refs", feature = "temporal"))]add
 AbstractModuleSource
+adopt
 AggregateError
 all
 allSettled
@@ -47,6 +50,8 @@ Array Iterator
 asIntN
 assign
 asUintN
+AsyncDisposableStack
+asyncDispose
 AsyncFunction
 AsyncGenerator
 AsyncGeneratorFunction
@@ -101,6 +106,7 @@ create
 decodeURI
 decodeURIComponent
 default
+defer
 defineProperties
 defineProperty
 delete
@@ -109,6 +115,10 @@ deleteProperty
 description
 #[cfg(feature = "array-buffer")]detached
 #[cfg(feature = "set")]difference
+DisposableStack
+dispose
+disposeAsync
+disposed
 done
 #[cfg(feature = "regexp")]dotAll
 drop
@@ -124,6 +134,7 @@ enumerable
 EPSILON
 #[cfg(feature = "temporal")]equals
 Error
+error
 errors
 #[cfg(any(feature = "annex-b-string", feature = "regexp"))]escape
 eval
@@ -179,6 +190,7 @@ get [Symbol.toStringTag]
 get constructor
 get description
 #[cfg(feature = "array-buffer")]get detached
+get disposed
 #[cfg(feature = "regexp")]get dotAll
 #[cfg(feature = "regexp")]get flags
 #[cfg(feature = "regexp")]get global
@@ -329,6 +341,7 @@ mode
 MIN_SAFE_INTEGER
 MIN_VALUE
 Module
+move
 #[cfg(feature = "regexp")]multiline
 name
 NaN
@@ -470,10 +483,14 @@ substring
 #[cfg(feature = "temporal")]subtract
 sumPrecise
 #[cfg(feature = "annex-b-string")]sup
+suppressed
+SuppressedError
 symbol
 Symbol
 Symbol()
+Symbol.asyncDispose
 Symbol.asyncIterator
+Symbol.dispose
 Symbol.hasInstance
 Symbol.isConcatSpreadable
 Symbol.iterator
@@ -551,6 +568,7 @@ unscopables
 unshift
 #[cfg(feature = "temporal")]until
 URIError
+use
 #[cfg(feature = "date")]UTC
 value
 valueOf

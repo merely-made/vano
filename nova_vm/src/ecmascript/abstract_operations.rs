@@ -10,12 +10,14 @@
 //! defined throughout this specification.
 
 mod keyed_group;
+mod operations_on_disposable_objects;
 mod operations_on_iterator_objects;
 mod operations_on_objects;
 mod testing_and_comparison;
 mod type_conversion;
 
 pub(crate) use keyed_group::*;
+pub(crate) use operations_on_disposable_objects::*;
 pub(crate) use operations_on_iterator_objects::*;
 pub(crate) use operations_on_objects::*;
 pub(crate) use testing_and_comparison::*;

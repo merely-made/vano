@@ -4,12 +4,12 @@
 // Syntax that the parser reads but that cannot be evaluated is an error.
 
 const refused = [
-  "{ using x = null; }",
-  "function f() { using x = null; }",
-  "for (using x of []) {}",
-  "for (using x = null; ;) {}",
-  "async function f() { await using x = null; }",
-  "async function f() { for (await using x of []) {} }",
+  "{ await using x = null; }",
+  "function f() { await using x = null; }",
+  "async function f() { function g() { await using x = null; } }",
+  "async function f(a = () => { await using x = null; }) {}",
+  "function f() { for (await using x of []) {} }",
+  "class A { async f() {} static { await using x = null; } }",
   "@((x) => x) class A {}",
   "(@((x) => x) class {})",
   "class A { @((x) => x) m() {} }",

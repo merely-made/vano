@@ -751,6 +751,16 @@ impl Vm {
             Instruction::PushExceptionJumpTarget => {
                 execute_push_exception_jump_target(agent, vm, instr)
             }
+            Instruction::EnterDisposalScope => execute_enter_disposal_scope(agent, vm),
+            Instruction::AddDisposableResource => {
+                execute_add_disposable_resource(agent, vm, instr, gc)?
+            }
+            Instruction::BeginDisposal => execute_begin_disposal(agent, vm, instr),
+            Instruction::RejectDisposal => {
+                execute_reject_disposal(agent, vm, instr, gc.into_nogc())
+            }
+            Instruction::DisposeResources => execute_dispose_resources(agent, vm, instr, gc),
+            Instruction::EndDisposal => execute_end_disposal(agent, vm, gc)?,
             Instruction::ResolveBindingWithCache => {
                 execute_resolve_binding_with_cache(agent, vm, executable, instr, gc)?
             }
@@ -1317,6 +1327,7 @@ pub(crate) fn typeof_operator(agent: &Agent, val: Value) -> String<'static> {
         Value::ArrayIterator(_) |
         Value::MapIterator(_) |
         Value::StringIterator(_) |
+        Value::DisposableStack(_) |
         Value::IteratorHelper(_) |
         Value::Generator(_) |
         Value::Module(_) |

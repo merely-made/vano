@@ -14,7 +14,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast};
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_parser::{ParseOptions, Parser, ParserReturn};
-use oxc_semantic::{AstNodes, Scoping, SemanticBuilder, SemanticBuilderReturn};
+use oxc_semantic::{AstNodes, NodeId, Scoping, SemanticBuilder, SemanticBuilderReturn};
 use oxc_span::{GetSpan, SourceType, Span};
 
 use crate::{
@@ -54,19 +54,28 @@ impl SourceCodeType {
     }
 }
 
-/// The parser accepts decorators, `using` declarations and the class member
-/// modifiers of TypeScript in every script. None of these can be evaluated, and
-/// ignoring them would change the meaning of the script.
-fn find_unsupported_syntax(nodes: &AstNodes, typescript: bool) -> Vec<OxcDiagnostic> {
+/// The parser accepts decorators and the class member modifiers of TypeScript in
+/// every script. None of these can be evaluated, and ignoring them would change
+/// the meaning of the script.
+fn find_unsupported_syntax(
+    nodes: &AstNodes,
+    source_type: SourceCodeType,
+    typescript: bool,
+) -> Vec<OxcDiagnostic> {
     let error =
         |message: &'static str, span: Span| Some(OxcDiagnostic::error(message).with_label(span));
     nodes
         .iter()
         .filter_map(|node| match node.kind() {
-            AstKind::VariableDeclaration(declaration) if declaration.kind.is_using() => {
-                error("'using' declarations are not supported", declaration.span)
-            }
             AstKind::Decorator(decorator) => error("Decorators are not supported", decorator.span),
+            AstKind::VariableDeclaration(declaration)
+                if declaration.kind.is_await() && !can_await(nodes, node.id(), source_type) =>
+            {
+                error(
+                    "'await using' is only allowed in async functions and at the top level of modules",
+                    declaration.span,
+                )
+            }
             AstKind::AccessorProperty(property) => {
                 error("'accessor' fields are not supported", property.span)
             }
@@ -90,6 +99,19 @@ fn find_unsupported_syntax(nodes: &AstNodes, typescript: bool) -> Vec<OxcDiagnos
             _ => None,
         })
         .collect()
+}
+
+/// Returns true if the code around a node is that of an async function, or
+/// code of a module that isn't in a function at all.
+fn can_await(nodes: &AstNodes, node: NodeId, source_type: SourceCodeType) -> bool {
+    nodes
+        .ancestor_kinds(node)
+        .find_map(|kind| match kind {
+            AstKind::Function(function) => Some(function.r#async),
+            AstKind::ArrowFunctionExpression(function) => Some(function.r#async),
+            _ => None,
+        })
+        .unwrap_or(matches!(source_type, SourceCodeType::Module))
 }
 
 #[derive(Debug)]
@@ -277,12 +299,15 @@ impl<'a> SourceCode<'a> {
             return Err(errors);
         }
 
+        // Note: AstNodes refers to the Program itself too, so it must live as
+        // long as they do.
+        let program = &*allocator.alloc(program);
         let SemanticBuilderReturn {
             mut errors,
             semantic,
         } = SemanticBuilder::new()
             .with_check_syntax_error(true)
-            .build(&program);
+            .build(program);
         if is_direct_eval {
             retain_eval_errors(agent, &mut errors, semantic.nodes(), gc);
         }
@@ -291,7 +316,7 @@ impl<'a> SourceCode<'a> {
             return Err(errors);
         }
         let (scoping, nodes) = semantic.into_scoping_and_nodes();
-        let errors = find_unsupported_syntax(&nodes, typescript);
+        let errors = find_unsupported_syntax(&nodes, source_type, typescript);
         if !errors.is_empty() {
             return Err(errors);
         }

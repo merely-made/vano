@@ -10,7 +10,7 @@ use crate::{
     engine::bytecode::bytecode_compiler::{
         ExpressionError, StatementContinue, StatementResult, ValueOutput,
         compile_context::{BlockEnvPrep, IteratorStackEntry},
-        variable_escapes_scope,
+        is_constant_declaration, variable_escapes_scope,
     },
 };
 use oxc_ast::ast;
@@ -183,6 +183,7 @@ fn for_in_of_body_evaluation<'s, 'gc>(
     };
 
     let mut block_prep: Vec<BlockEnvPrep> = vec![];
+    let mut disposal_scope = None;
     // g. If lhsKind is either ASSIGNMENT or VAR-BINDING, then
     let status = match lhs_kind {
         LeftHandSideKind::Assignment | LeftHandSideKind::VarBinding => {
@@ -238,6 +239,13 @@ fn for_in_of_body_evaluation<'s, 'gc>(
                 unreachable!()
             };
             assert!(lhs.kind.is_lexical());
+            if lhs.kind.is_using() {
+                // NOTE: The disposal doesn't use iterationEnv, so it can take
+                // place after the scope of the binding has been left.
+                disposal_scope = Some(ctx.enter_disposal_scope(lhs.kind.is_await()));
+                // Let status be Completion(AddDisposableResource(base.[[DisposableResourceStack]], nextValue, declKind)).
+                ctx.add_disposable_resource(lhs.kind);
+            }
             // vi. If destructuring is true, then
             if destructuring {
                 // iii. Let iterationEnv be NewDeclarativeEnvironment(oldEnv).
@@ -252,7 +260,7 @@ fn for_in_of_body_evaluation<'s, 'gc>(
                         }
                         let identifier = ctx.create_string(binding_identifier.name.as_str());
                         ctx.add_instruction_with_identifier(
-                            if lhs.kind.is_const() {
+                            if is_constant_declaration(lhs.kind) {
                                 Instruction::CreateImmutableBinding
                             } else {
                                 Instruction::CreateMutableBinding
@@ -294,7 +302,7 @@ fn for_in_of_body_evaluation<'s, 'gc>(
                         // 2. Let lhsName be the sole element of the BoundNames of lhs.
                         let lhs_name = ctx.create_string(binding_identifier.name.as_str());
                         ctx.add_instruction_with_identifier(
-                            if lhs.kind.is_const() {
+                            if is_constant_declaration(lhs.kind) {
                                 Instruction::CreateImmutableBinding
                             } else {
                                 Instruction::CreateMutableBinding
@@ -333,6 +341,10 @@ fn for_in_of_body_evaluation<'s, 'gc>(
     // k. Set the running execution context's LexicalEnvironment to oldEnv.
     for block_prep in block_prep.into_iter().rev() {
         block_prep.exit(ctx);
+    }
+    // Set result to Completion(DisposeResources(iterationEnv.[[DisposableResourceStack]], result)).
+    if let Some(disposal_scope) = disposal_scope {
+        disposal_scope.exit(ctx);
     }
 
     let continue_target = ctx.get_jump_index_to_here();

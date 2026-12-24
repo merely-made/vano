@@ -160,5 +160,6 @@ fn kind_name(kind: ExceptionType) -> String<'static> {
         ExceptionType::SyntaxError => BUILTIN_STRING_MEMORY.SyntaxError,
         ExceptionType::TypeError => BUILTIN_STRING_MEMORY.TypeError,
         ExceptionType::UriError => BUILTIN_STRING_MEMORY.URIError,
+        ExceptionType::SuppressedError => BUILTIN_STRING_MEMORY.SuppressedError,
     }
 }

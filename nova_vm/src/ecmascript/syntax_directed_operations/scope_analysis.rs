@@ -44,6 +44,14 @@ impl<'a> LexicallyDeclaredNames<'a> for FunctionBody<'a> {
     }
 }
 
+/// ### [8.2.3 Static Semantics: IsConstantDeclaration](https://tc39.es/ecma262/#sec-static-semantics-isconstantdeclaration)
+///
+/// The bindings of `using` and `await using` declarations can't be assigned to
+/// either.
+pub(crate) fn is_constant_declaration(kind: VariableDeclarationKind) -> bool {
+    kind.is_const() || kind.is_using()
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum LexicallyScopedDeclaration<'a> {
     Variable(&'a VariableDeclarator<'a>),
@@ -58,7 +66,7 @@ impl LexicallyScopedDeclaration<'_> {
     #[inline]
     pub(crate) fn is_const(&self) -> bool {
         if let Self::Variable(v) = self {
-            v.kind.is_const()
+            is_constant_declaration(v.kind)
         } else {
             false
         }

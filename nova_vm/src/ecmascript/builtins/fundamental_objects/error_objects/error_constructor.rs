@@ -62,6 +62,7 @@ impl ErrorConstructor {
             ExceptionType::SyntaxError => ProtoIntrinsics::SyntaxError,
             ExceptionType::TypeError => ProtoIntrinsics::TypeError,
             ExceptionType::UriError => ProtoIntrinsics::URIError,
+            ExceptionType::SuppressedError => ProtoIntrinsics::SuppressedError,
         };
 
         // 1. If NewTarget is undefined, let newTarget be the active function

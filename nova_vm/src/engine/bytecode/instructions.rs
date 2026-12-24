@@ -325,6 +325,28 @@ pub(crate) enum Instruction {
     PushExceptionJumpTarget,
     /// Pop a jump target for uncaught exceptions
     PopExceptionJumpTarget,
+    /// Push the object that keeps the resources of a scope with `using`
+    /// declarations onto the stack.
+    EnterDisposalScope,
+    /// Perform AddDisposableResource with the result value, which stays in the
+    /// result register. The first immediate is the stack index of the scope's
+    /// object, the second one is true for `await using`.
+    AddDisposableResource,
+    /// Start to dispose of the resources of a scope whose object is at the given
+    /// stack index. This drops everything above the object from the stack and
+    /// takes the current result as the completion of the scope.
+    BeginDisposal,
+    /// Like BeginDisposal, but the result value is an error: the one that ended
+    /// the scope, or one that an Await of its disposal has thrown.
+    RejectDisposal,
+    /// Dispose of the resources of the scope at the top of the stack until there
+    /// is a value to await, and store it as the result value. Jump if all of
+    /// them are disposed.
+    DisposeResources,
+    /// Dispose of the resources that are left in the scope at the top of the
+    /// stack and pop its object. Then throw the error of the disposal or
+    /// restore the completion of the scope as the current result.
+    EndDisposal,
     /// Store ResolveBinding() in the reference register using a property
     /// lookup cache.
     ResolveBindingWithCache,
@@ -593,11 +615,13 @@ impl Instruction {
             // Number of repetitions and lexical status
             Self::AsyncIteratorClose
             | Self::BeginSimpleArrayBindingPattern
+            | Self::AddDisposableResource
             | Self::BindingPatternBindNamed
             | Self::BindingPatternBindToIndex
             | Self::ClassDefineConstructor
             | Self::ClassDefinePrivateMethod
             | Self::ClassDefinePrivateProperty
+            | Self::DisposeResources
             | Self::InitializeVariableEnvironment
             | Self::IteratorStepValue
             | Self::IteratorComplete
@@ -614,6 +638,7 @@ impl Instruction {
             Self::PutValueToIndex
             | Self::GetValueFromIndex
             | Self::ArrayCreate
+            | Self::BeginDisposal
             | Self::BeginSimpleObjectBindingPattern
             | Self::BindingPatternBind
             | Self::BindingPatternBindRest
@@ -645,6 +670,7 @@ impl Instruction {
             | Self::MakeSuperPropertyReferenceWithIdentifierKey
             | Self::ObjectCreateWithShape
             | Self::PutValueWithCache
+            | Self::RejectDisposal
             | Self::ResolveBinding
             | Self::StoreConstant
             | Self::StringConcat
@@ -730,6 +756,7 @@ impl Instruction {
         matches!(
             self,
             Self::AsyncIteratorClose
+                | Self::DisposeResources
                 | Self::IteratorComplete
                 | Self::IteratorThrow
                 | Self::IteratorReturn
@@ -1375,6 +1402,12 @@ impl TryFrom<u8> for Instruction {
         const TONUMBER: u8 = Instruction::ToNumber.as_u8();
         const TONUMERIC: u8 = Instruction::ToNumeric.as_u8();
         const TOOBJECT: u8 = Instruction::ToObject.as_u8();
+        const ENTERDISPOSALSCOPE: u8 = Instruction::EnterDisposalScope.as_u8();
+        const ADDDISPOSABLERESOURCE: u8 = Instruction::AddDisposableResource.as_u8();
+        const BEGINDISPOSAL: u8 = Instruction::BeginDisposal.as_u8();
+        const REJECTDISPOSAL: u8 = Instruction::RejectDisposal.as_u8();
+        const DISPOSERESOURCES: u8 = Instruction::DisposeResources.as_u8();
+        const ENDDISPOSAL: u8 = Instruction::EndDisposal.as_u8();
         const TYPEOF: u8 = Instruction::Typeof.as_u8();
         const TYPEOFREFERENCE: u8 = Instruction::TypeofReference.as_u8();
         const UNARYMINUS: u8 = Instruction::UnaryMinus.as_u8();
@@ -1550,6 +1583,12 @@ impl TryFrom<u8> for Instruction {
             TONUMBER => Ok(Instruction::ToNumber),
             TONUMERIC => Ok(Instruction::ToNumeric),
             TOOBJECT => Ok(Instruction::ToObject),
+            ENTERDISPOSALSCOPE => Ok(Instruction::EnterDisposalScope),
+            ADDDISPOSABLERESOURCE => Ok(Instruction::AddDisposableResource),
+            BEGINDISPOSAL => Ok(Instruction::BeginDisposal),
+            REJECTDISPOSAL => Ok(Instruction::RejectDisposal),
+            DISPOSERESOURCES => Ok(Instruction::DisposeResources),
+            ENDDISPOSAL => Ok(Instruction::EndDisposal),
             TYPEOF => Ok(Instruction::Typeof),
             TYPEOFREFERENCE => Ok(Instruction::TypeofReference),
             UNARYMINUS => Ok(Instruction::UnaryMinus),

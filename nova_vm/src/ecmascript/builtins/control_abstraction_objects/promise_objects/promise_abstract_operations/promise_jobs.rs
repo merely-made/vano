@@ -8,9 +8,9 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, Function, InnerJob, Job, JsError, JsResult, Object, Promise,
         PromiseCapability, PromiseReaction, PromiseReactionHandler, PromiseReactionType, Value,
-        async_module_execution_fulfilled, async_module_execution_rejected, call_function,
-        create_iter_result_object, get_function_realm, import_get_module_namespace,
-        iterator_close_with_error, link_and_evaluate,
+        async_disposal_rejected, async_module_execution_fulfilled, async_module_execution_rejected,
+        call_function, continue_async_disposal, create_iter_result_object, get_function_realm,
+        import_get_module_namespace, iterator_close_with_error, link_and_evaluate,
     },
     engine::{Bindable, GcScope, Global, NoGcScope, Scopable},
     heap::ArenaAccess,
@@ -233,6 +233,26 @@ impl PromiseReactionJob {
                 // b. Return undefined.
                 return Ok(());
             }
+            PromiseReactionHandler::ReturnUndefined => (
+                Ok(Value::Undefined),
+                reaction_data
+                    .capability
+                    .clone()
+                    .map(|capability| capability.bind(gc.nogc())),
+            ),
+            PromiseReactionHandler::AsyncDisposal(stack) => {
+                assert!(reaction_data.capability.is_none());
+                match reaction_data.reaction_type {
+                    PromiseReactionType::Fulfill => {
+                        continue_async_disposal(agent, stack.unbind(), gc);
+                    }
+                    PromiseReactionType::Reject => {
+                        let error = JsError::new(argument);
+                        async_disposal_rejected(agent, stack.unbind(), error.unbind(), gc);
+                    }
+                }
+                return Ok(());
+            }
             PromiseReactionHandler::DynamicImport { promise, module } => {
                 assert!(reaction_data.capability.is_none());
                 match reaction_data.reaction_type {
@@ -337,10 +357,12 @@ pub(crate) fn new_promise_reaction_job(
         | PromiseReactionHandler::AsyncFromSyncIterator { .. }
         | PromiseReactionHandler::AsyncFromSyncIteratorClose(_)
         | PromiseReactionHandler::AsyncModule(_)
+        | PromiseReactionHandler::AsyncDisposal(_)
         | PromiseReactionHandler::DynamicImport { .. }
         | PromiseReactionHandler::DynamicImportEvaluate { .. } => reaction.get(agent).handler_realm,
         // 2. Let handlerRealm be null.
-        PromiseReactionHandler::Empty => None,
+        // NOTE: The closure that returns undefined makes no use of its realm.
+        PromiseReactionHandler::ReturnUndefined | PromiseReactionHandler::Empty => None,
     };
 
     // 4. Return the Record { [[Job]]: job, [[Realm]]: handlerRealm }.

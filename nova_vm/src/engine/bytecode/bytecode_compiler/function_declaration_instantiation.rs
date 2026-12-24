@@ -14,7 +14,7 @@ use crate::{
         BUILTIN_STRING_MEMORY, BlockLevelFunction, Contains, ContainsExpression, ContainsSymbol,
         FunctionAstRef, LexicallyDeclaredNames, LexicallyScopedDeclaration,
         LexicallyScopedDeclarations, Value, VarDeclaredNames, VarScopedDeclaration,
-        VarScopedDeclarations, block_level_functions,
+        VarScopedDeclarations, block_level_functions, is_constant_declaration,
     },
     engine::{
         Instruction,
@@ -464,13 +464,13 @@ pub(crate) fn instantiation<'s>(
     // 33. Let lexDeclarations be the LexicallyScopedDeclarations of code.
     // 34. For each element d of lexDeclarations, do
     {
-        let is_constant_declaration = Cell::new(false);
+        let is_constant = Cell::new(false);
         let cb = &mut |identifier: &BindingIdentifier<'s>| {
             if variable_escapes_scope(ctx, identifier) {
                 let dn = ctx.create_string(&identifier.name);
                 ctx.add_instruction_with_identifier(
                     // i. If IsConstantDeclaration of d is true, then
-                    if is_constant_declaration.get() {
+                    if is_constant.get() {
                         // 1. Perform ! lexEnv.CreateImmutableBinding(dn, true).
                         Instruction::CreateImmutableBinding
                     } else {
@@ -493,9 +493,9 @@ pub(crate) fn instantiation<'s>(
             // b. For each element dn of the BoundNames of d, do
             match d {
                 LexicallyScopedDeclaration::Variable(decl) => {
-                    is_constant_declaration.set(decl.kind.is_const());
+                    is_constant.set(is_constant_declaration(decl.kind));
                     decl.id.bound_names(cb);
-                    is_constant_declaration.set(false);
+                    is_constant.set(false);
                 }
                 LexicallyScopedDeclaration::Function(decl) => {
                     // Skip function declarations with declare modifier - they are TypeScript ambient declarations

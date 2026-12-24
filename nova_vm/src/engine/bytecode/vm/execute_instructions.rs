@@ -9,17 +9,18 @@ use crate::ecmascript::reg_exp_evaluate_literal;
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, BigInt, BuiltinConstructorArgs,
-        ConstructorStatus, ECMAScriptCodeEvaluationState, Environment, ExceptionType, Function,
-        FunctionAstRef, ImportPhase, InternalMethods, InternalSlots, JsResult, MAX_ARGUMENTS,
-        Number, Numeric, Object, OrdinaryFunctionCreateParams, OrdinaryObject, Primitive,
-        PrivateMethod, Promise, PropertyDescriptor, PropertyKey, PropertyKeySet,
-        PropertyLookupCache, ProtoIntrinsics, Reference, ScriptOrModule, SetFunctionNamePrefix,
-        SetResult, SmallInteger, String, TryError, TryGetValueContinue, TryHasResult, TryResult,
-        Value, array_create, call, call_function, call_proxy_set, construct, copy_data_properties,
+        ConstructorStatus, DisposableStack, DisposeKind, ECMAScriptCodeEvaluationState,
+        Environment, ExceptionType, Function, FunctionAstRef, ImportPhase, InternalMethods,
+        InternalSlots, JsError, JsResult, MAX_ARGUMENTS, Number, Numeric, Object,
+        OrdinaryFunctionCreateParams, OrdinaryObject, Primitive, PrivateMethod, Promise,
+        PropertyDescriptor, PropertyKey, PropertyKeySet, PropertyLookupCache, ProtoIntrinsics,
+        Reference, ScriptOrModule, SetFunctionNamePrefix, SetResult, SmallInteger, String,
+        TryError, TryGetValueContinue, TryHasResult, TryResult, Value, add_disposable_resource,
+        array_create, call, call_function, call_proxy_set, construct, copy_data_properties,
         copy_data_properties_into_object, create_builtin_constructor,
         create_data_property_or_throw, create_mapped_arguments_object,
-        create_unmapped_arguments_object, define_property_or_throw, evaluate_import_call,
-        get_this_environment, get_this_value, get_value, has_property,
+        create_unmapped_arguments_object, define_property_or_throw, dispose_resources,
+        evaluate_import_call, get_this_environment, get_this_value, get_value, has_property,
         initialize_ecmascript_class_instance_elements, is_callable, is_constructor, is_less_than,
         is_loosely_equal, is_private_reference, is_property_reference, is_strictly_equal,
         is_super_reference, is_unresolvable_reference, iterator_complete, iterator_value,
@@ -2475,6 +2476,90 @@ pub(super) fn execute_push_exception_jump_target(agent: &Agent, vm: &mut Vm, ins
             stack_depth: vm.stack.len() as u32,
             reference_stack_depth: vm.reference_stack.len() as u32,
         });
+}
+
+pub(super) fn execute_enter_disposal_scope(agent: &mut Agent, vm: &mut Vm) {
+    vm.stack.push(DisposableStack::new_scope(agent).into());
+}
+
+/// Drops everything above a scope's object from the stack.
+fn truncate_to_disposal_scope(vm: &mut Vm, instr: Instr) {
+    vm.stack.truncate(instr.get_first_index() + 1);
+}
+
+/// The object of the disposal scope at the top of the stack.
+fn current_disposal_scope(vm: &Vm) -> DisposableStack<'static> {
+    let Some(Value::DisposableStack(scope)) = vm.stack.last() else {
+        unreachable!()
+    };
+    *scope
+}
+
+pub(super) fn execute_add_disposable_resource<'gc>(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    instr: Instr,
+    gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
+    let Value::DisposableStack(scope) = vm.stack[instr.get_first_index()] else {
+        unreachable!()
+    };
+    let kind = if instr.get_second_bool() {
+        DisposeKind::Async
+    } else {
+        DisposeKind::Sync
+    };
+    let value = vm.result.unwrap();
+    with_vm_gc(
+        agent,
+        vm,
+        |agent, gc| add_disposable_resource(agent, scope, value, kind, gc),
+        gc,
+    )
+}
+
+pub(super) fn execute_begin_disposal(agent: &mut Agent, vm: &mut Vm, instr: Instr) {
+    truncate_to_disposal_scope(vm, instr);
+    let completion = vm.result.take();
+    current_disposal_scope(vm).begin_disposal(agent, completion);
+}
+
+pub(super) fn execute_reject_disposal(agent: &mut Agent, vm: &mut Vm, instr: Instr, gc: NoGcScope) {
+    truncate_to_disposal_scope(vm, instr);
+    let error = JsError::new(vm.result.take().unwrap());
+    current_disposal_scope(vm).add_error(agent, error, gc);
+}
+
+pub(super) fn execute_dispose_resources(agent: &mut Agent, vm: &mut Vm, instr: Instr, gc: GcScope) {
+    let scope = current_disposal_scope(vm).scope(agent, gc.nogc());
+    match with_vm_gc(
+        agent,
+        vm,
+        |agent, gc| dispose_resources(agent, &scope, gc),
+        gc,
+    ) {
+        Some(value) => vm.result = Some(value.unbind()),
+        None => vm.ip = instr.get_jump_slot(),
+    }
+}
+
+pub(super) fn execute_end_disposal<'gc>(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    mut gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
+    let scope = current_disposal_scope(vm).scope(agent, gc.nogc());
+    let value = with_vm_gc(
+        agent,
+        vm,
+        |agent, gc| dispose_resources(agent, &scope, gc),
+        gc.reborrow(),
+    );
+    debug_assert!(value.is_none(), "a scope without `await using` awaits");
+    vm.stack.pop();
+    let scope = scope.get(agent);
+    vm.result = scope.end_disposal(agent, gc.into_nogc())?.unbind();
+    Ok(())
 }
 
 pub(super) fn execute_instanceof_operator<'gc>(

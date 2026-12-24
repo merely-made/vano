@@ -121,6 +121,7 @@ impl<'a> InternalSlots<'a> for Error<'a> {
                 ExceptionType::SyntaxError => ProtoIntrinsics::SyntaxError,
                 ExceptionType::TypeError => ProtoIntrinsics::TypeError,
                 ExceptionType::UriError => ProtoIntrinsics::URIError,
+                ExceptionType::SuppressedError => ProtoIntrinsics::SuppressedError,
             };
             Some(
                 agent

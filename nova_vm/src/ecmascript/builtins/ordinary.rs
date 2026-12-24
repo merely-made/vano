@@ -44,9 +44,10 @@ use crate::ecmascript::SharedArrayBufferRecord;
 #[cfg(feature = "array-buffer")]
 use crate::ecmascript::{ArrayBufferHeapData, DataViewRecord, TypedArrayRecord};
 use crate::ecmascript::{
-    ArrayHeapData, ArrayIteratorHeapData, AsyncGeneratorHeapData, ErrorHeapData, ErrorStack,
-    FinalizationRegistryRecord, GeneratorHeapData, MapHeapData, MapIteratorHeapData, Module,
-    PrimitiveObjectRecord, PromiseHeapData, StringIteratorHeapData,
+    ArrayHeapData, ArrayIteratorHeapData, AsyncGeneratorHeapData, DisposableStackKind,
+    DisposableStackRecord, ErrorHeapData, ErrorStack, FinalizationRegistryRecord,
+    GeneratorHeapData, MapHeapData, MapIteratorHeapData, Module, PrimitiveObjectRecord,
+    PromiseHeapData, StringIteratorHeapData,
 };
 #[cfg(feature = "set")]
 use crate::ecmascript::{SetHeapData, SetIteratorHeapData};
@@ -1696,6 +1697,23 @@ pub(crate) fn ordinary_object_create_with_intrinsics<'a>(
                 ErrorStack::capture(agent),
             ))
             .into(),
+        ProtoIntrinsics::SuppressedError => agent
+            .heap
+            .create(ErrorHeapData::new(
+                ExceptionType::SuppressedError,
+                None,
+                None,
+                ErrorStack::capture(agent),
+            ))
+            .into(),
+        ProtoIntrinsics::DisposableStack => agent
+            .heap
+            .create(DisposableStackRecord::new(DisposableStackKind::Sync))
+            .into(),
+        ProtoIntrinsics::AsyncDisposableStack => agent
+            .heap
+            .create(DisposableStackRecord::new(DisposableStackKind::Async))
+            .into(),
         ProtoIntrinsics::AggregateError => agent
             .heap
             .create(ErrorHeapData::new(
@@ -2068,6 +2086,9 @@ fn get_intrinsic_constructor<'a>(
         ProtoIntrinsics::ArrayBuffer => Some(intrinsics.array_buffer().into()),
         ProtoIntrinsics::AsyncFunction => Some(intrinsics.async_function().into()),
         ProtoIntrinsics::AsyncGenerator => None,
+        ProtoIntrinsics::AsyncDisposableStack => Some(intrinsics.async_disposable_stack().into()),
+        ProtoIntrinsics::DisposableStack => Some(intrinsics.disposable_stack().into()),
+        ProtoIntrinsics::SuppressedError => Some(intrinsics.suppressed_error().into()),
         ProtoIntrinsics::AsyncGeneratorFunction => {
             Some(intrinsics.async_generator_function().into())
         }

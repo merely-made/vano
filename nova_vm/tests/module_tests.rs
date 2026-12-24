@@ -913,3 +913,60 @@ fn the_value_of_the_last_statement_of_a_module_is_not_used() {
         "ran loaded"
     );
 }
+
+#[test]
+fn a_module_disposes_of_its_values_before_its_importer_runs() {
+    let log = run(
+        &[
+            (
+                "resources",
+                "export function resource(name, error) {
+                     const dispose = () => { log('-' + name); if (error) throw error; };
+                     return {
+                         name,
+                         [Symbol.dispose]: dispose,
+                         async [Symbol.asyncDispose]() { await 0; dispose(); },
+                     };
+                 }",
+            ),
+            (
+                "asynchronous",
+                "import { resource } from 'resources';
+                 await using a = resource('a');
+                 using b = resource('b');
+                 export { a, b };
+                 log('asynchronous');",
+            ),
+            (
+                "synchronous",
+                "import { resource } from 'resources';
+                 using c = resource('c');
+                 export { c };
+                 log('synchronous');",
+            ),
+            (
+                "importer",
+                "import { a, b } from 'asynchronous';
+                 import { c } from 'synchronous';
+                 log(a.name + b.name + c.name);",
+            ),
+            (
+                "failing",
+                "import { resource } from 'resources';
+                 using d = resource('d', 'first');
+                 await using e = resource('e', 'second');
+                 throw 'third';",
+            ),
+            ("exported", "export using f = null;"),
+        ],
+        "import('importer')
+             .then(() => import('failing'))
+             .catch(({ error, suppressed }) => log([error, suppressed.error, suppressed.suppressed]))
+             .then(() => import('exported'))
+             .catch(error => log(error.name));",
+    );
+    assert_eq!(
+        log,
+        "asynchronous -b synchronous -c -a abc -e -d first,second,third SyntaxError"
+    );
+}

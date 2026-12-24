@@ -699,6 +699,10 @@ impl Contains for ast::WithStatement<'_> {
 
 impl Contains for ast::VariableDeclaration<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
+        // await using ...
+        if self.kind.is_await() && symbol == ContainsSymbol::Await {
+            return true;
+        }
         self.declarations.iter().any(|e| e.contains(symbol))
     }
 }

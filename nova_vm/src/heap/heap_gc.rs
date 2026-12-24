@@ -25,12 +25,12 @@ use crate::{
         Agent, Array, ArrayIterator, AsyncGenerator, AwaitReaction, BUILTIN_STRINGS_LIST,
         BoundFunction, BuiltinConstructorFunction, BuiltinFunction, BuiltinPromiseFinallyFunction,
         BuiltinPromiseResolvingFunction, BuiltinProxyRevokerFunction, DeclarativeEnvironment,
-        ECMAScriptFunction, EmbedderObject, Environments, Error, FinalizationRegistry,
-        FunctionEnvironment, Generator, GlobalEnvironment, HeapBigInt, HeapNumber, IteratorHelper,
-        Map, MapIterator, MappedArguments, Module, ModuleEnvironment, ModuleRequest,
-        ObjectEnvironment, ObjectShape, OrdinaryObject, PrimitiveObject, PrivateEnvironment,
-        Promise, PromiseGroup, PromiseReaction, PropertyLookupCache, Proxy, Realm, Script,
-        SourceCode, SourceTextModule, StringIterator, Symbol,
+        DisposableStack, ECMAScriptFunction, EmbedderObject, Environments, Error,
+        FinalizationRegistry, FunctionEnvironment, Generator, GlobalEnvironment, HeapBigInt,
+        HeapNumber, IteratorHelper, Map, MapIterator, MappedArguments, Module, ModuleEnvironment,
+        ModuleRequest, ObjectEnvironment, ObjectShape, OrdinaryObject, PrimitiveObject,
+        PrivateEnvironment, Promise, PromiseGroup, PromiseReaction, PropertyLookupCache, Proxy,
+        Realm, Script, SourceCode, SourceTextModule, StringIterator, Symbol,
     },
     engine::{Bindable, Executable, GcScope},
     heap::{
@@ -134,6 +134,7 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
             shared_array_buffers,
             source_text_module_records,
             string_iterators,
+            disposable_stacks,
             iterator_helpers,
             strings: _,
             string_lookup_table: _,
@@ -892,6 +893,18 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
                 }
             });
         }
+        if !queues.disposable_stacks.is_empty() {
+            let mut disposable_stack_marks: Box<[DisposableStack]> =
+                queues.disposable_stacks.drain(..).collect();
+            disposable_stack_marks.sort();
+            disposable_stack_marks.iter().for_each(|&idx| {
+                let index = idx.get_index();
+                if bits.disposable_stacks.set_bit(index, &bits.bits) {
+                    // Did mark.
+                    disposable_stacks.get(index).mark_values(&mut queues);
+                }
+            });
+        }
         if !queues.iterator_helpers.is_empty() {
             let mut iterator_helper_marks: Box<[IteratorHelper]> =
                 queues.iterator_helpers.drain(..).collect();
@@ -1347,6 +1360,7 @@ fn sweep(
         shared_array_buffers,
         source_text_module_records,
         string_iterators,
+        disposable_stacks,
         iterator_helpers,
         strings,
         string_lookup_table,
@@ -2114,6 +2128,16 @@ fn sweep(
                     string_iterators,
                     &compactions,
                     &bits.string_iterators,
+                    &bits.bits,
+                );
+            });
+        }
+        if !disposable_stacks.is_empty() {
+            s.spawn(|| {
+                sweep_heap_vector_values(
+                    disposable_stacks,
+                    &compactions,
+                    &bits.disposable_stacks,
                     &bits.bits,
                 );
             });

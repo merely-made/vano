@@ -12,6 +12,7 @@
 //! - Entering and exiting try-catch blocks.
 //! - Closing iterators on for-of loop exit.
 //! - Visiting finally blocks on try-finally block exit.
+//! - Disposing of the resources of `using` declarations on scope exit.
 
 use oxc_ast::ast::LabelIdentifier;
 
@@ -58,6 +59,14 @@ pub(super) enum ControlFlowStackEntry<'a> {
     IfStatement,
     /// A finally-block was entered. A pending result exists on the stack.
     FinallyBlock,
+    /// A scope with `using` declarations was entered. Requires disposing of its
+    /// resources on exit.
+    DisposalScope {
+        /// Stack index of the object that keeps the resources.
+        stack_slot: u32,
+        /// The scope has `await using` declarations.
+        is_async: bool,
+    },
     /// A try-finally-block was entered.
     TryFinallyBlock {
         jump_to_catch: JumpIndex,
@@ -232,6 +241,7 @@ impl<'a> ControlFlowStackEntry<'a> {
             | ControlFlowStackEntry::CatchBlock
             | ControlFlowStackEntry::IfStatement
             | ControlFlowStackEntry::FinallyBlock
+            | ControlFlowStackEntry::DisposalScope { .. }
             | ControlFlowStackEntry::IteratorStackEntry { .. }
             | ControlFlowStackEntry::ArrayDestructuring => false,
             // Finally-block needs to intercept every break and continue.
@@ -265,6 +275,7 @@ impl<'a> ControlFlowStackEntry<'a> {
             | ControlFlowStackEntry::StackValue
             | ControlFlowStackEntry::StackResultValue
             | ControlFlowStackEntry::FinallyBlock
+            | ControlFlowStackEntry::DisposalScope { .. }
             | ControlFlowStackEntry::IfStatement
             | ControlFlowStackEntry::CatchBlock { .. }
             | ControlFlowStackEntry::Switch { .. }
@@ -302,25 +313,26 @@ impl<'a> ControlFlowStackEntry<'a> {
         match self {
             // Exiting these cannot be observed by users.
             ControlFlowStackEntry::LabelledStatement { .. }
-            | ControlFlowStackEntry::LexicalScope
-            | ControlFlowStackEntry::Loop { .. }
-            | ControlFlowStackEntry::Switch { .. } => false,
+            | ControlFlowStackEntry::LexicalScope => false,
             // If-statements, finally-blocks results, user-controlled
-            // try-finally-blocks, and iterator closes must be called on
-            // return.
+            // try-finally-blocks, iterator closes and disposals must be called
+            // on return.
             ControlFlowStackEntry::StackValue
             | ControlFlowStackEntry::StackResultValue
             | ControlFlowStackEntry::IfStatement
             | ControlFlowStackEntry::FinallyBlock
+            | ControlFlowStackEntry::DisposalScope { .. }
             | ControlFlowStackEntry::ArrayDestructuring
             | ControlFlowStackEntry::Iterator { .. }
             | ControlFlowStackEntry::AsyncIterator { .. }
             | ControlFlowStackEntry::TryFinallyBlock { .. } => true,
-            // Catch blocks, classes and the iterator stack don't require
-            // finalisation on their own, but they do affect iterator closing
-            // and finally block work.
+            // Catch blocks, classes, loops, switches and the iterator stack
+            // don't require finalisation on their own, but they do affect
+            // iterator closing, disposal and finally block work.
             ControlFlowStackEntry::CatchBlock
             | ControlFlowStackEntry::ClassScope
+            | ControlFlowStackEntry::Loop { .. }
+            | ControlFlowStackEntry::Switch { .. }
             | ControlFlowStackEntry::IteratorStackEntry => will_perform_other_finalisers,
         }
     }
@@ -376,6 +388,13 @@ impl<'a> ControlFlowStackEntry<'a> {
                     // result.
                     executable.add_instruction(Instruction::UpdateEmpty);
                 }
+            }
+            ControlFlowStackEntry::DisposalScope {
+                stack_slot,
+                is_async,
+            } => {
+                compile_begin_disposal(executable, *stack_slot);
+                compile_disposal(executable, *stack_slot, *is_async);
             }
             ControlFlowStackEntry::CatchBlock { .. } => {
                 executable.add_instruction(Instruction::PopExceptionJumpTarget);
@@ -489,6 +508,43 @@ pub(super) fn compile_async_iterator_close(executable: &mut ExecutableContext) {
     );
     executable.add_instruction(Instruction::Store);
     executable.set_jump_target_here(jump_to_closed);
+}
+
+/// Helper method to compile the start of a disposal scope's exit.
+///
+/// The scope has an exception handler for errors, which must not see the errors
+/// of the disposal. The current result becomes the completion of the scope.
+pub(super) fn compile_begin_disposal(executable: &mut ExecutableContext, stack_slot: u32) {
+    executable.add_instruction(Instruction::PopExceptionJumpTarget);
+    executable.add_instruction_with_immediate(Instruction::BeginDisposal, stack_slot as usize);
+}
+
+/// Helper method to compile DisposeResources.
+///
+/// An error of a dispose method doesn't stop the disposal: the object of the
+/// scope collects it. The same has to happen with an error of an Await, so these
+/// have an exception handler.
+pub(super) fn compile_disposal(
+    executable: &mut ExecutableContext,
+    stack_slot: u32,
+    is_async: bool,
+) {
+    if is_async {
+        let start = executable.get_jump_index_to_here();
+        let jump_to_rejected =
+            executable.add_instruction_with_jump_slot(Instruction::PushExceptionJumpTarget);
+        let next = executable.get_jump_index_to_here();
+        let jump_to_disposed =
+            executable.add_instruction_with_jump_slot(Instruction::DisposeResources);
+        executable.add_instruction(Instruction::Await);
+        executable.add_jump_instruction_to_index(Instruction::Jump, next);
+        executable.set_jump_target_here(jump_to_rejected);
+        executable.add_instruction_with_immediate(Instruction::RejectDisposal, stack_slot as usize);
+        executable.add_jump_instruction_to_index(Instruction::Jump, start);
+        executable.set_jump_target_here(jump_to_disposed);
+        executable.add_instruction(Instruction::PopExceptionJumpTarget);
+    }
+    executable.add_instruction(Instruction::EndDisposal);
 }
 
 impl ControlFlowSwitchEntry {

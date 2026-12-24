@@ -8,7 +8,7 @@ use crate::{
     ecmascript::{
         BUILTIN_STRING_MEMORY, CompileFunctionBodyData, Contains, ContainsSymbol, ExceptionType,
         FunctionAstRef, LexicallyScopedDeclaration, LexicallyScopedDeclarations, String, Value,
-        VarDeclaredNames, VarScopedDeclaration, VarScopedDeclarations,
+        VarDeclaredNames, VarScopedDeclaration, VarScopedDeclarations, is_constant_declaration,
     },
     engine::{
         BlockEnvPrep, CompileContext, ExpressionError, FunctionExpression, Instruction,
@@ -1149,13 +1149,13 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Static
             // 1. Perform ! lexEnv.CreateImmutableBinding(dn, true).
             // ii. Else,
             // 1. Perform ! lexEnv.CreateMutableBinding(dn, false).
-            let is_constant_declaration = Cell::new(false);
+            let is_constant = Cell::new(false);
             let cb = &mut |identifier: &ast::BindingIdentifier<'s>| {
                 if variable_escapes_scope(ctx, identifier) {
                     let dn = ctx.create_string(&identifier.name);
                     ctx.add_instruction_with_identifier(
                         // i. If IsConstantDeclaration of d is true, then
-                        if is_constant_declaration.get() {
+                        if is_constant.get() {
                             // 1. Perform ! lexEnv.CreateImmutableBinding(dn, true).
                             Instruction::CreateImmutableBinding
                         } else {
@@ -1174,9 +1174,9 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Static
             let mut create_default_export = false;
             self.lexically_scoped_declarations(&mut |d| match d {
                 LexicallyScopedDeclaration::Variable(decl) => {
-                    is_constant_declaration.set(decl.kind.is_const());
+                    is_constant.set(is_constant_declaration(decl.kind));
                     decl.id.bound_names(cb);
-                    is_constant_declaration.set(false);
+                    is_constant.set(false);
                 }
                 LexicallyScopedDeclaration::Function(decl) => {
                     // Skip function declarations with declare modifier - they are TypeScript ambient declarations
@@ -1218,12 +1218,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Static
             f.put_value(ctx, ValueOutput::Value).unwrap();
         }
 
-        for statement in self.body.iter() {
-            let result = statement.compile(ctx);
-            if result.is_break() {
-                break;
-            }
-        }
+        ctx.compile_statements(&self.body);
         for block_prep in block_prep.into_iter().rev() {
             block_prep.exit(ctx);
         }

@@ -535,6 +535,9 @@ pub(crate) fn set_default_global_bindings<'a>(
         #[cfg(feature = "array-buffer")]
         define_property!(intrinsic ArrayBuffer, array_buffer);
 
+        // 19.3.4 AsyncDisposableStack ( . . . )
+        define_property!(intrinsic AsyncDisposableStack, async_disposable_stack);
+
         // 19.3.4 BigInt ( . . . )
         define_property!(intrinsic BigInt, big_int);
 
@@ -556,6 +559,9 @@ pub(crate) fn set_default_global_bindings<'a>(
         // 19.3.9 Date ( . . . )
         #[cfg(feature = "date")]
         define_property!(intrinsic Date, date);
+
+        // 19.3.11 DisposableStack ( . . . )
+        define_property!(intrinsic DisposableStack, disposable_stack);
 
         // 19.3.10 Error ( . . . )
         define_property!(intrinsic Error, error);
@@ -631,6 +637,9 @@ pub(crate) fn set_default_global_bindings<'a>(
 
         // 19.3.31 String ( . . . )
         define_property!(intrinsic String, string);
+
+        // 19.3.34 SuppressedError ( . . . )
+        define_property!(intrinsic SuppressedError, suppressed_error);
 
         // 19.3.32 Symbol ( . . . )
         define_property!(intrinsic Symbol, symbol);

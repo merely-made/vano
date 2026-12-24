@@ -5,7 +5,7 @@
 use ahash::AHashSet;
 #[cfg(feature = "regexp")]
 use oxc_ast::ast::RegExpFlags;
-use oxc_ast::ast::{self, LabelIdentifier, Statement};
+use oxc_ast::ast::{self, LabelIdentifier, Statement, VariableDeclarationKind};
 use oxc_semantic::ScopeId;
 use oxc_span::Ident;
 use wtf8::Wtf8Buf;
@@ -21,8 +21,9 @@ use crate::{
         Executable, FunctionExpression, Instruction, NoGcScope,
         bytecode::{
             bytecode_compiler::finaliser_stack::{
-                compile_array_destructuring_exit, compile_if_statement_exit, compile_loop_exit,
-                compile_stack_variable_exit, compile_sync_iterator_exit,
+                compile_array_destructuring_exit, compile_begin_disposal, compile_disposal,
+                compile_if_statement_exit, compile_loop_exit, compile_stack_variable_exit,
+                compile_sync_iterator_exit,
             },
             executable::{ArrowFunctionExpression, ClassInitializer},
         },
@@ -455,6 +456,95 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
             return;
         }
         self.add_instruction(Instruction::ExitClass);
+    }
+
+    /// Enter a scope for the `using` declarations that stand directly in a list
+    /// of statements, if there are any.
+    #[must_use]
+    pub(super) fn enter_disposal_scope_of(
+        &mut self,
+        statements: &[Statement],
+    ) -> Option<DisposalScope> {
+        let mut using_declarations = statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::VariableDeclaration(d) if d.kind.is_using() => Some(d.kind),
+                _ => None,
+            })
+            .peekable();
+        using_declarations.peek()?;
+        let is_async = using_declarations.any(VariableDeclarationKind::is_await);
+        Some(self.enter_disposal_scope(is_async))
+    }
+
+    /// Enter a scope with `using` declarations. This doesn't change the current
+    /// result.
+    #[must_use]
+    pub(super) fn enter_disposal_scope(&mut self, is_async: bool) -> DisposalScope {
+        self.add_instruction(Instruction::EnterDisposalScope);
+        let stack_slot = self.executable.push_stack();
+        let jump_to_rejected =
+            self.add_instruction_with_jump_slot(Instruction::PushExceptionJumpTarget);
+        self.control_flow_stack
+            .push(ControlFlowStackEntry::DisposalScope {
+                stack_slot,
+                is_async,
+            });
+        DisposalScope(jump_to_rejected)
+    }
+
+    /// Perform AddDisposableResource with the current result, which stays the
+    /// current result.
+    pub(super) fn add_disposable_resource(&mut self, kind: VariableDeclarationKind) {
+        // NOTE: Only a statement list or a loop can contain the declaration,
+        // and it has entered its scope last.
+        let stack_slot = self
+            .control_flow_stack
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                ControlFlowStackEntry::DisposalScope { stack_slot, .. } => Some(*stack_slot),
+                _ => None,
+            })
+            .expect("a `using` declaration has no scope");
+        self.executable
+            .add_instruction_with_immediate_and_immediate(
+                Instruction::AddDisposableResource,
+                stack_slot as usize,
+                usize::from(kind.is_await()),
+            );
+    }
+
+    /// Exit a scope with `using` declarations.
+    fn exit_disposal_scope(&mut self, scope: DisposalScope) {
+        let jump_to_rejected = scope.0.clone();
+        core::mem::forget(scope);
+        let Some(ControlFlowStackEntry::DisposalScope {
+            stack_slot,
+            is_async,
+        }) = self.control_flow_stack.pop()
+        else {
+            unreachable!()
+        };
+        self.executable.pop_stack();
+        let jump_to_disposal = if self.is_unreachable() {
+            None
+        } else {
+            compile_begin_disposal(&mut self.executable, stack_slot);
+            Some(self.add_instruction_with_jump_slot(Instruction::Jump))
+        };
+        self.set_jump_target_here(jump_to_rejected);
+        self.add_instruction_with_immediate(Instruction::RejectDisposal, stack_slot as usize);
+        let scope_ends_normally = jump_to_disposal.is_some();
+        if let Some(jump_to_disposal) = jump_to_disposal {
+            self.set_jump_target_here(jump_to_disposal);
+        }
+        compile_disposal(&mut self.executable, stack_slot, is_async);
+        if !scope_ends_normally {
+            // NOTE: The disposal has thrown the error. This only marks the code
+            // after the scope as unreachable.
+            self.add_instruction(Instruction::Throw);
+        }
     }
 
     /// Enter a try-catch block.
@@ -1076,14 +1166,19 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
         }
     }
 
+    /// Compile the statements of a script, module, function or static block.
     pub(crate) fn compile_statements(&mut self, body: &'script [Statement<'script>]) {
-        let iter = body.iter();
+        let disposal_scope = self.enter_disposal_scope_of(body);
 
-        for stmt in iter {
+        for stmt in body {
             let result = stmt.compile(self);
             if result.is_break() {
                 break;
             }
+        }
+
+        if let Some(disposal_scope) = disposal_scope {
+            disposal_scope.exit(self);
         }
     }
 
@@ -1522,6 +1617,23 @@ impl TryCatchBlock {
 
 #[cfg(debug_assertions)]
 impl Drop for TryCatchBlock {
+    fn drop(&mut self) {
+        Self::on_drop();
+    }
+}
+pub(crate) struct DisposalScope(JumpIndex);
+#[cfg(debug_assertions)]
+impl Undroppable for DisposalScope {}
+
+impl DisposalScope {
+    #[inline(always)]
+    pub(crate) fn exit(self, ctx: &mut CompileContext) {
+        ctx.exit_disposal_scope(self);
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for DisposalScope {
     fn drop(&mut self) {
         Self::on_drop();
     }
