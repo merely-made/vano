@@ -10,6 +10,8 @@ use std::ops::ControlFlow;
 use ecmascript_atomics::{Ordering, RacySlice};
 
 #[cfg(feature = "proposal-float16array")]
+use crate::ecmascript::Float16;
+#[cfg(feature = "proposal-float16array")]
 use crate::ecmascript::SHARED_FLOAT_16_ARRAY_DISCRIMINANT;
 use crate::{
     ecmascript::{
@@ -304,8 +306,8 @@ pub type SharedBigInt64Array<'a> = GenericSharedTypedArray<'a, i64>;
 #[cfg(feature = "proposal-float16array")]
 /// ### [19.3.13 Float16Array ( . . . )](https://tc39.es/ecma262/#sec-float16array)
 ///
-/// An `f16` view into a SharedArrayBuffer.
-pub type SharedFloat16Array<'a> = GenericSharedTypedArray<'a, f16>;
+/// A [`Float16`] view into a SharedArrayBuffer.
+pub type SharedFloat16Array<'a> = GenericSharedTypedArray<'a, Float16>;
 /// ### [19.3.13 Float32Array ( . . . )](https://tc39.es/ecma262/#sec-float32array)
 ///
 /// An `f32` view into a SharedArrayBuffer.
@@ -675,7 +677,7 @@ pub enum SharedTypedArray<'a> {
     #[cfg(feature = "proposal-float16array")]
     /// ### [19.3.13 Float16Array ( . . . )](https://tc39.es/ecma262/#sec-float16array)
     ///
-    /// An `f16` view into a SharedArrayBuffer.
+    /// A [`Float16`] view into a SharedArrayBuffer.
     SharedFloat16Array(SharedFloat16Array<'a>) = SHARED_FLOAT_16_ARRAY_DISCRIMINANT,
     /// ### [19.3.13 Float32Array ( . . . )](https://tc39.es/ecma262/#sec-float32array)
     ///
@@ -759,7 +761,7 @@ macro_rules! for_shared_typed_array {
             }
             #[cfg(feature = "proposal-float16array")]
             SharedTypedArray::SharedFloat16Array($ta) => {
-                type $TA = f16;
+                type $TA = $crate::ecmascript::Float16;
                 $expr
             }
             SharedTypedArray::SharedFloat32Array($ta) => {
@@ -810,6 +812,8 @@ impl<'a, T: Viewable> InternalSlots<'a> for GenericSharedTypedArray<'a, T> {
             let default_proto = match T::PROTO {
                 ProtoIntrinsics::BigInt64Array => intrinsics.big_int64_array_prototype(),
                 ProtoIntrinsics::BigUint64Array => intrinsics.big_uint64_array_prototype(),
+                #[cfg(feature = "proposal-float16array")]
+                ProtoIntrinsics::Float16Array => intrinsics.float16_array_prototype(),
                 ProtoIntrinsics::Float32Array => intrinsics.float32_array_prototype(),
                 ProtoIntrinsics::Float64Array => intrinsics.float64_array_prototype(),
                 ProtoIntrinsics::Int16Array => intrinsics.int16_array_prototype(),
@@ -2276,7 +2280,7 @@ impl<'a, T: Viewable> From<GenericSharedTypedArray<'a, T>> for SharedTypedArray<
             })
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return Self::SharedFloat16Array(unsafe {
                     core::mem::transmute::<GenericSharedTypedArray<T>, SharedFloat16Array>(value)
                 });
@@ -2334,7 +2338,7 @@ impl<'a, T: Viewable> From<GenericSharedTypedArray<'a, T>> for AnyTypedArray<'a>
             })
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return Self::SharedFloat16Array(unsafe {
                     core::mem::transmute::<GenericSharedTypedArray<T>, SharedFloat16Array>(value)
                 });
@@ -2392,7 +2396,7 @@ impl<'a, T: Viewable> From<GenericSharedTypedArray<'a, T>> for Object<'a> {
             })
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return Self::SharedFloat16Array(unsafe {
                     core::mem::transmute::<GenericSharedTypedArray<T>, SharedFloat16Array>(value)
                 });
@@ -2450,7 +2454,7 @@ impl<'a, T: Viewable> From<GenericSharedTypedArray<'a, T>> for Value<'a> {
             })
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return Self::SharedFloat16Array(unsafe {
                     core::mem::transmute::<GenericSharedTypedArray<T>, SharedFloat16Array>(value)
                 });
@@ -2508,7 +2512,7 @@ impl<'a, T: Viewable> From<GenericSharedTypedArray<'a, T>> for HeapRootData {
             })
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return Self::SharedFloat16Array(unsafe {
                     core::mem::transmute::<GenericSharedTypedArray<T>, SharedFloat16Array>(value)
                 });
@@ -2689,7 +2693,7 @@ impl<'a, T: Viewable> TryFrom<Value<'a>> for GenericSharedTypedArray<'a, T> {
             }
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return match value {
                     Value::SharedFloat16Array(sta) =>
                     // SAFETY: type was checked
@@ -2855,7 +2859,7 @@ impl<T: Viewable> TryFrom<HeapRootData> for GenericSharedTypedArray<'_, T> {
             }
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return match value {
                     HeapRootData::SharedFloat16Array(sta) =>
                     // SAFETY: type was checked

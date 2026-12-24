@@ -89,7 +89,7 @@ pub enum AnyTypedArray<'a> {
     #[cfg(feature = "proposal-float16array")]
     /// ### [19.3.13 Float16Array ( . . . )](https://tc39.es/ecma262/#sec-float16array)
     ///
-    /// An `f16` view into an ArrayBuffer.
+    /// A [`Float16`] view into an ArrayBuffer.
     Float16Array(Float16Array<'a>) = FLOAT_16_ARRAY_DISCRIMINANT,
     /// ### [19.3.13 Float32Array ( . . . )](https://tc39.es/ecma262/#sec-float32array)
     ///
@@ -147,7 +147,7 @@ pub enum AnyTypedArray<'a> {
     #[cfg(all(feature = "proposal-float16array", feature = "shared-array-buffer"))]
     /// ### [19.3.13 Float16Array ( . . . )](https://tc39.es/ecma262/#sec-float16array)
     ///
-    /// An `f16` view into a SharedArrayBuffer.
+    /// A [`Float16`] view into a SharedArrayBuffer.
     SharedFloat16Array(SharedFloat16Array<'a>) = SHARED_FLOAT_16_ARRAY_DISCRIMINANT,
     #[cfg(feature = "shared-array-buffer")]
     /// ### [19.3.13 Float32Array ( . . . )](https://tc39.es/ecma262/#sec-float32array)
@@ -376,7 +376,7 @@ macro_rules! for_any_typed_array {
             }
             #[cfg(feature = "proposal-float16array")]
             AnyTypedArray::Float16Array($ta) => {
-                type $TA = f16;
+                type $TA = $crate::ecmascript::Float16;
                 $expr
             }
             AnyTypedArray::Float32Array($ta) => {
@@ -434,7 +434,7 @@ macro_rules! for_any_typed_array {
             }
             #[cfg(all(feature = "proposal-float16array", feature = "shared-array-buffer"))]
             AnyTypedArray::SharedFloat16Array($ta) => {
-                type $TA = f16;
+                type $TA = $crate::ecmascript::Float16;
                 $expr
             }
             #[cfg(feature = "shared-array-buffer")]

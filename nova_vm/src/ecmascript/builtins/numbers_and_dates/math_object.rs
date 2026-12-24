@@ -1655,7 +1655,7 @@ impl MathObject {
         let n16 = n.into_f16_(agent);
 
         // 5. Let n64 be the result of converting n16 to IEEE 754-2019 binary64 format.
-        let n64 = n16 as f64;
+        let n64 = n16.into_f64();
 
         // 6. Return the ECMAScript Number value corresponding to n64.
         Ok(Value::from_f64(agent, n64, gc.into_nogc()))

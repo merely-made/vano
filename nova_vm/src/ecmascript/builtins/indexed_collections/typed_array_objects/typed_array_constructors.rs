@@ -8,6 +8,8 @@ use super::uint8_array_objects::{
     Uint8ArrayFromBase64, Uint8ArrayFromHex, Uint8ArrayPrototypeSetFromBase64,
     Uint8ArrayPrototypeSetFromHex, Uint8ArrayPrototypeToBase64, Uint8ArrayPrototypeToHex,
 };
+#[cfg(feature = "proposal-float16array")]
+use crate::ecmascript::Float16;
 use crate::{
     ecmascript::{
         Agent, AnyArrayBuffer, AnyTypedArray, ArgumentsList, ArrayBuffer, BUILTIN_STRING_MEMORY,
@@ -273,7 +275,7 @@ impl TypedArrayConstructors {
         new_target: Option<Object>,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        typed_array_constructor::<f16>(agent, arguments, new_target, gc)
+        typed_array_constructor::<Float16>(agent, arguments, new_target, gc)
     }
 
     fn float32_array_constructor<'gc>(
@@ -453,7 +455,7 @@ impl TypedArrayConstructors {
             .with_property(|builder| {
                 builder
                     .with_key(BUILTIN_STRING_MEMORY.BYTES_PER_ELEMENT.into())
-                    .with_value_readonly(4.into())
+                    .with_value_readonly(2.into())
                     .with_enumerable(false)
                     .with_configurable(false)
                     .build()
@@ -661,7 +663,7 @@ impl TypedArrayPrototypes {
             .with_property(|builder| {
                 builder
                     .with_key(BUILTIN_STRING_MEMORY.BYTES_PER_ELEMENT.into())
-                    .with_value_readonly(4.into())
+                    .with_value_readonly(2.into())
                     .with_enumerable(false)
                     .with_configurable(false)
                     .build()

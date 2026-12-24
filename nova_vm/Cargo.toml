@@ -65,6 +65,10 @@ default = [
     "set",
     "annex-b",
     "temporal",
+    # Proposals that are finished: they are a part of the standard now.
+    "proposal-atomics-microwait",
+    "proposal-float16array",
+    "proposal-is-error",
 ]
 array-buffer = ["dep:ecmascript_atomics"]
 atomics = [

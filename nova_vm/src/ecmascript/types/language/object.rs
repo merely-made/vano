@@ -268,7 +268,7 @@ pub enum Object<'a> {
     #[cfg(feature = "proposal-float16array")]
     /// ### [19.3.13 Float16Array ( . . . )](https://tc39.es/ecma262/#sec-float16array)
     ///
-    /// An `f16` view into an ArrayBuffer.
+    /// A [`Float16`] view into an ArrayBuffer.
     Float16Array(Float16Array<'a>) = FLOAT_16_ARRAY_DISCRIMINANT,
     #[cfg(feature = "array-buffer")]
     /// ### [19.3.13 Float32Array ( . . . )](https://tc39.es/ecma262/#sec-float32array)
@@ -332,7 +332,7 @@ pub enum Object<'a> {
     #[cfg(all(feature = "proposal-float16array", feature = "shared-array-buffer"))]
     /// ### [19.3.13 Float16Array ( . . . )](https://tc39.es/ecma262/#sec-float16array)
     ///
-    /// An `f16` view into a SharedArrayBuffer.
+    /// A [`Float16`] view into a SharedArrayBuffer.
     SharedFloat16Array(SharedFloat16Array<'a>) = SHARED_FLOAT_16_ARRAY_DISCRIMINANT,
     #[cfg(feature = "shared-array-buffer")]
     /// ### [19.3.13 Float32Array ( . . . )](https://tc39.es/ecma262/#sec-float32array)

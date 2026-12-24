@@ -4,6 +4,8 @@
 
 use ecmascript_atomics::Ordering;
 
+#[cfg(feature = "proposal-float16array")]
+use crate::ecmascript::Float16;
 use crate::{
     ecmascript::{
         Agent, AnyDataView, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin,
@@ -308,7 +310,7 @@ impl DataViewPrototype {
         let little_endian = to_boolean(agent, arguments.get(1));
         // 1. Let v be the this value.
         // 3. Return ? GetViewValue(v, byteOffset, littleEndian, float16).
-        get_view_value::<f16>(agent, this_value, byte_offset, little_endian, gc.reborrow())
+        get_view_value::<Float16>(agent, this_value, byte_offset, little_endian, gc.reborrow())
             .unbind()
             .map(|v| v.into_ne_value(agent, gc.into_nogc()).into())
     }
@@ -489,7 +491,7 @@ impl DataViewPrototype {
         let little_endian = to_boolean(agent, arguments.get(2));
         // 1. Let v be the this value.
         // 2. Return ? SetViewValue(v, byteOffset, littleEndian, float16, value).
-        set_view_value::<f16>(agent, this_value, byte_offset, little_endian, value, gc)
+        set_view_value::<Float16>(agent, this_value, byte_offset, little_endian, value, gc)
     }
 
     /// ### [25.3.4.17 DataView.prototype.setFloat32 ( byteOffset, value \[ , littleEndian \] )](https://tc39.es/ecma262/#sec-dataview.prototype.setfloat32)

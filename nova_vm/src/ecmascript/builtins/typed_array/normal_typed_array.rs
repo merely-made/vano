@@ -12,6 +12,8 @@ use ecmascript_atomics::Ordering;
 
 #[cfg(feature = "proposal-float16array")]
 use crate::ecmascript::FLOAT_16_ARRAY_DISCRIMINANT;
+#[cfg(feature = "proposal-float16array")]
+use crate::ecmascript::Float16;
 #[cfg(feature = "shared-array-buffer")]
 use crate::ecmascript::SharedDataBlock;
 use crate::{
@@ -337,8 +339,8 @@ pub type BigInt64Array<'a> = GenericTypedArray<'a, i64>;
 #[cfg(feature = "proposal-float16array")]
 /// ### [19.3.13 Float16Array ( . . . )](https://tc39.es/ecma262/#sec-float16array)
 ///
-/// An `f16` view into an ArrayBuffer.
-pub type Float16Array<'a> = GenericTypedArray<'a, f16>;
+/// A [`Float16`] view into an ArrayBuffer.
+pub type Float16Array<'a> = GenericTypedArray<'a, Float16>;
 /// ### [19.3.13 Float32Array ( . . . )](https://tc39.es/ecma262/#sec-float32array)
 ///
 /// An `f32` view into an ArrayBuffer.
@@ -398,7 +400,7 @@ pub enum TypedArray<'a> {
     #[cfg(feature = "proposal-float16array")]
     /// ### [19.3.13 Float16Array ( . . . )](https://tc39.es/ecma262/#sec-float16array)
     ///
-    /// An `f16` view into an ArrayBuffer.
+    /// A [`Float16`] view into an ArrayBuffer.
     Float16Array(Float16Array<'a>) = FLOAT_16_ARRAY_DISCRIMINANT,
     /// ### [19.3.13 Float32Array ( . . . )](https://tc39.es/ecma262/#sec-float32array)
     ///
@@ -455,7 +457,7 @@ macro_rules! for_normal_typed_array {
             }
             #[cfg(feature = "proposal-float16array")]
             TypedArray::Float16Array($ta) => {
-                type $TA = f16;
+                type $TA = $crate::ecmascript::Float16;
                 $expr
             }
             TypedArray::Float32Array($ta) => {
@@ -566,6 +568,8 @@ impl<'a, T: Viewable> InternalSlots<'a> for GenericTypedArray<'a, T> {
             let default_proto = match T::PROTO {
                 ProtoIntrinsics::BigInt64Array => intrinsics.big_int64_array_prototype(),
                 ProtoIntrinsics::BigUint64Array => intrinsics.big_uint64_array_prototype(),
+                #[cfg(feature = "proposal-float16array")]
+                ProtoIntrinsics::Float16Array => intrinsics.float16_array_prototype(),
                 ProtoIntrinsics::Float32Array => intrinsics.float32_array_prototype(),
                 ProtoIntrinsics::Float64Array => intrinsics.float64_array_prototype(),
                 ProtoIntrinsics::Int16Array => intrinsics.int16_array_prototype(),
@@ -2371,7 +2375,7 @@ impl<'a, T: Viewable> From<GenericTypedArray<'a, T>> for TypedArray<'a> {
             })
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return Self::Float16Array(unsafe {
                     core::mem::transmute::<GenericTypedArray<T>, Float16Array>(value)
                 });
@@ -2429,7 +2433,7 @@ impl<'a, T: Viewable> From<GenericTypedArray<'a, T>> for AnyTypedArray<'a> {
             })
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return Self::Float16Array(unsafe {
                     core::mem::transmute::<GenericTypedArray<T>, Float16Array>(value)
                 });
@@ -2487,7 +2491,7 @@ impl<'a, T: Viewable> From<GenericTypedArray<'a, T>> for Object<'a> {
             })
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return Self::Float16Array(unsafe {
                     core::mem::transmute::<GenericTypedArray<T>, Float16Array>(value)
                 });
@@ -2545,7 +2549,7 @@ impl<'a, T: Viewable> From<GenericTypedArray<'a, T>> for Value<'a> {
             })
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return Self::Float16Array(unsafe {
                     core::mem::transmute::<GenericTypedArray<T>, Float16Array>(value)
                 });
@@ -2603,7 +2607,7 @@ impl<'a, T: Viewable> From<GenericTypedArray<'a, T>> for HeapRootData {
             })
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return Self::Float16Array(unsafe {
                     core::mem::transmute::<GenericTypedArray<T>, Float16Array>(value)
                 });
@@ -2719,7 +2723,7 @@ impl<'a, T: Viewable> TryFrom<Value<'a>> for GenericTypedArray<'a, T> {
             }
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return if let Value::Float16Array(ta) = value {
                     // SAFETY: type checked.
                     Ok(unsafe { core::mem::transmute::<Float16Array, Self>(ta) })
@@ -2814,7 +2818,7 @@ impl<T: Viewable> TryFrom<HeapRootData> for GenericTypedArray<'_, T> {
             }
         } else {
             #[cfg(feature = "proposal-float16array")]
-            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f16>() {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Float16>() {
                 return if let HeapRootData::Float16Array(ta) = value {
                     // SAFETY: type checked.
                     Ok(unsafe { core::mem::transmute::<Float16Array, Self>(ta) })

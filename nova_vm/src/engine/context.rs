@@ -440,7 +440,7 @@ trivially_bindable!(u128);
 trivially_bindable!(isize);
 trivially_bindable!(usize);
 #[cfg(feature = "proposal-float16array")]
-trivially_bindable!(f16);
+trivially_bindable!(crate::ecmascript::Float16);
 trivially_bindable!(f32);
 trivially_bindable!(f64);
 trivially_bindable!(CodePoint);

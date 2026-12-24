@@ -3,11 +3,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 mod data;
+#[cfg(feature = "proposal-float16array")]
+mod float16;
 mod radix;
 mod small_f64;
 mod small_integer;
 
 pub(crate) use data::*;
+#[cfg(feature = "proposal-float16array")]
+pub use float16::*;
 pub(crate) use radix::*;
 pub use small_f64::*;
 pub use small_integer::*;
@@ -414,22 +418,23 @@ impl<'a> Number<'a> {
         }
     }
 
-    /// Get the number value as f16.
+    /// Get the number value as a 16-bit floating point number.
     #[cfg(feature = "proposal-float16array")]
     #[inline(always)]
-    pub fn into_f16(self, agent: &Agent) -> f16 {
+    pub fn into_f16(self, agent: &Agent) -> Float16 {
         self.into_f16_(agent)
     }
 
     #[cfg(feature = "proposal-float16array")]
-    pub(crate) fn into_f16_<T>(self, agent: &'a T) -> f16
+    pub(crate) fn into_f16_<T>(self, agent: &'a T) -> Float16
     where
         T: NumberHeapAccess,
     {
         match self {
-            Number::Number(n) => *n.get(agent) as f16,
-            Number::Integer(n) => Into::<i64>::into(n) as f16,
-            Number::SmallF64(n) => n.into_f64() as f16,
+            Number::Number(n) => Float16::from_f64(*n.get(agent)),
+            // Note: an f64 holds all of these integers.
+            Number::Integer(n) => Float16::from_f64(Into::<i64>::into(n) as f64),
+            Number::SmallF64(n) => Float16::from_f64(n.into_f64()),
         }
     }
 
@@ -1370,21 +1375,17 @@ impl core::fmt::Debug for Number<'_> {
 }
 
 #[cfg(feature = "proposal-float16array")]
-impl From<f16> for Number<'_> {
-    fn from(value: f16) -> Self {
-        if value.is_finite()
-            && value.trunc() == value
-            && !(value.is_sign_negative() && value == 0.0)
+impl From<Float16> for Number<'_> {
+    fn from(value: Float16) -> Self {
+        // Note: all integers among the 16-bit numbers are small integers.
+        let float = value.into_f64();
+        if float.trunc() == float
+            && !(float.is_sign_negative() && float == 0.0)
+            && let Ok(int) = SmallInteger::try_from(float as i64)
         {
-            let int = value as i64;
-            if let Ok(int) = SmallInteger::try_from(int) {
-                Number::Integer(int)
-            } else {
-                Number::SmallF64(value.into())
-            }
-        } else {
-            Number::SmallF64(SmallF64::from(value))
+            return Number::Integer(int);
         }
+        Number::SmallF64(SmallF64::from(value))
     }
 }
 

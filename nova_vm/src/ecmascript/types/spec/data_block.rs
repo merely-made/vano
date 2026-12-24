@@ -30,6 +30,8 @@ use ecmascript_atomics::RacyStorage;
 use ecmascript_atomics::{Ordering as ECMAScriptOrdering, RacyPtr, RacySlice};
 use num_bigint::Sign;
 
+#[cfg(feature = "proposal-float16array")]
+use crate::ecmascript::Float16;
 use crate::{
     ecmascript::{
         Agent, BigInt, ExceptionType, JsResult, Number, Numeric, Value, f64_to_u64_modular,
@@ -1510,7 +1512,7 @@ mod private {
     impl Sealed for u64 {}
     impl Sealed for i64 {}
     #[cfg(feature = "proposal-float16array")]
-    impl Sealed for f16 {}
+    impl Sealed for super::Float16 {}
     impl Sealed for f32 {}
     impl Sealed for f64 {}
 }
@@ -2706,7 +2708,7 @@ impl Viewable for i64 {
     }
 }
 #[cfg(feature = "proposal-float16array")]
-impl Viewable for f16 {
+impl Viewable for Float16 {
     type Storage = u16;
 
     const IS_FLOAT: bool = true;
@@ -2716,25 +2718,25 @@ impl Viewable for f16 {
     const PROTO: ProtoIntrinsics = ProtoIntrinsics::Float16Array;
 
     fn into_be_value<'a>(self, _: &mut Agent, _: NoGcScope<'a, '_>) -> Numeric<'a> {
-        Number::from(Self::from_ne_bytes(self.to_be_bytes())).into()
+        Number::from(Self::from_bits(self.to_bits().to_be())).into()
     }
 
     fn into_le_value<'a>(self, _: &mut Agent, _: NoGcScope<'a, '_>) -> Numeric<'a> {
-        Number::from(Self::from_ne_bytes(self.to_le_bytes())).into()
+        Number::from(Self::from_bits(self.to_bits().to_le())).into()
     }
 
     fn from_be_value(agent: &Agent, value: Numeric) -> Self {
         let Ok(value) = Number::try_from(value) else {
             unreachable!()
         };
-        Self::from_ne_bytes((value.to_real(agent) as Self).to_be_bytes())
+        Self::from_bits(value.into_f16(agent).to_bits().to_be())
     }
 
     fn from_le_value(agent: &Agent, value: Numeric) -> Self {
         let Ok(value) = Number::try_from(value) else {
             unreachable!()
         };
-        Self::from_ne_bytes((value.to_real(agent) as Self).to_le_bytes())
+        Self::from_bits(value.into_f16(agent).to_bits().to_le())
     }
 
     fn try_from_value(agent: &mut Agent, value: Value) -> Option<Self> {
@@ -2742,43 +2744,41 @@ impl Viewable for f16 {
             return None;
         };
         let value = value.into_f64(agent);
-        if value.is_nan() {
-            return Some(f16::NAN);
-        }
-        if value as f16 as f64 == value {
-            Some(value as f16)
+        let result = Self::from_f64(value);
+        if value.is_nan() || result.into_f64() == value {
+            Some(result)
         } else {
             None
         }
     }
     fn default() -> Self {
-        f16::NAN
+        Self::NAN
     }
 
     fn into_bits(self) -> u64 {
-        self as u64
+        self.into_f64() as u64
     }
 
     fn from_bits(bits: u64) -> Self {
-        bits as Self
+        Self::from_f64(bits as f64)
     }
 
     #[inline(always)]
     fn from_storage(value: Self::Storage) -> Self {
-        f16::from_bits(value)
+        Self::from_bits(value)
     }
 
     #[inline(always)]
     fn into_storage(value: Self) -> Self::Storage {
-        f16::to_bits(value)
+        value.to_bits()
     }
 
     fn into_f64(self) -> f64 {
-        self as f64
+        Self::into_f64(self)
     }
 
     fn from_f64(value: f64) -> Self {
-        value as Self
+        Self::from_f64(value)
     }
 
     #[inline(always)]
@@ -2788,11 +2788,11 @@ impl Viewable for f16 {
 
     #[inline(always)]
     fn neg(self) -> Self {
-        core::ops::Neg::neg(self)
+        Self::from_f64(-self.into_f64())
     }
     #[inline(always)]
     fn add(self, other: Self) -> Self {
-        self + other
+        Self::from_f64(self.into_f64() + other.into_f64())
     }
     #[inline(always)]
     fn and(self, _other: Self) -> Self {
@@ -2808,7 +2808,7 @@ impl Viewable for f16 {
     }
     #[inline(always)]
     fn sub(self, other: Self) -> Self {
-        self - other
+        Self::from_f64(self.into_f64() - other.into_f64())
     }
     #[inline(always)]
     fn xor(self, _other: Self) -> Self {
@@ -2817,25 +2817,7 @@ impl Viewable for f16 {
 
     #[inline(always)]
     fn ecmascript_cmp(&self, other: &Self) -> core::cmp::Ordering {
-        if self.is_nan() {
-            if other.is_nan() {
-                return core::cmp::Ordering::Equal;
-            }
-            return core::cmp::Ordering::Greater;
-        }
-        if other.is_nan() {
-            return core::cmp::Ordering::Less;
-        }
-        if *self == 0.0 && *other == 0.0 {
-            if self.is_sign_negative() && other.is_sign_positive() {
-                return core::cmp::Ordering::Less;
-            }
-            if self.is_sign_positive() && other.is_sign_negative() {
-                return core::cmp::Ordering::Greater;
-            }
-            return core::cmp::Ordering::Equal;
-        }
-        self.partial_cmp(other).unwrap()
+        self.into_f64().ecmascript_cmp(&other.into_f64())
     }
 }
 impl Viewable for f32 {

@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#[cfg(feature = "proposal-float16array")]
+use crate::ecmascript::Float16;
 use crate::ecmascript::{SmallInteger, number_value};
 
 /// ### [6.1.6.1 The Number Type](https://tc39.es/ecma262/#sec-ecmascript-language-types-number-type)
@@ -90,10 +92,10 @@ impl TryFrom<f64> for SmallF64 {
 }
 
 #[cfg(feature = "proposal-float16array")]
-impl From<f16> for SmallF64 {
-    fn from(value: f16) -> Self {
+impl From<Float16> for SmallF64 {
+    fn from(value: Float16) -> Self {
         // SAFETY: All floats have 8 trailing zeros when converted to double.
-        unsafe { Self::from_f64_unchecked(value as f64) }
+        unsafe { Self::from_f64_unchecked(value.into_f64()) }
     }
 }
 

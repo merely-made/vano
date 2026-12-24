@@ -401,3 +401,9 @@ fn template_object_tests() {
 fn property_name_tests() {
     run_test_file("propertyNames.test.js");
 }
+
+#[test]
+#[cfg(feature = "proposal-float16array")]
+fn half_float_tests() {
+    run_test_file("halfFloats.test.js");
+}

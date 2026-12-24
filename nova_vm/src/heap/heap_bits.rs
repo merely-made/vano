@@ -2188,7 +2188,7 @@ trivially_sweepable!(u64);
 trivially_sweepable!(isize);
 trivially_sweepable!(usize);
 #[cfg(feature = "proposal-float16array")]
-trivially_sweepable!(f16);
+trivially_sweepable!(crate::ecmascript::Float16);
 trivially_sweepable!(f32);
 trivially_sweepable!(f64);
 

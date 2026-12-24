@@ -744,22 +744,23 @@ impl AtomicsObject {
         let n = arguments.get(0);
 
         // 1. If N is neither undefined nor an integral Number, throw a TypeError exception.
-        if !n.is_undefined() && !n.is_integer() {
+        let n = if n.is_undefined() {
+            1.0
+        } else if let Ok(n) = Number::try_from(n)
+            && n.is_integer(agent)
+        {
+            n.into_f64(agent)
+        } else {
             return Err(agent.throw_exception_with_static_message(
                 ExceptionType::TypeError,
                 "Atomics.pause called with non-integral Number",
                 nogc,
             ));
-        }
+        };
 
         // Consider this the "internal upper bound" on the maximum amount of
         // time paused.
-        let n = if let Value::Integer(n) = n {
-            let n = n.into_i64();
-            u16::try_from(n).unwrap_or(if n > 0 { u16::MAX } else { 1 })
-        } else {
-            1
-        };
+        let n = n.clamp(1.0, u16::MAX as f64) as u16;
 
         // TODO: This should be implemented in a similar manner to `eval`
         // where we compile calls to `Atomics.pause` as a `pause` instruction
