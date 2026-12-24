@@ -228,3 +228,29 @@ fn set_methods_survive_changes_and_collections() {
         "#,
     );
 }
+
+#[test]
+fn get_or_insert_adds_a_value_once() {
+    assert_script(
+        r#"
+        const map = new Map([["a", 1]]);
+        const weak = new WeakMap();
+        const key = {};
+        let calls = 0;
+        const make = (k) => { calls++; return k + "!"; };
+        const results = [
+            map.getOrInsert("a", 2), map.getOrInsert("b", 2), map.getOrInsertComputed("b", make),
+            map.getOrInsertComputed("c", make), map.getOrInsertComputed("c", make),
+            weak.getOrInsert(key, 5), weak.getOrInsert(key, 6),
+            weak.getOrInsertComputed(key, make),
+        ];
+        // The callback may add the key itself. Its result wins.
+        map.getOrInsertComputed("d", () => { map.set("d", "inner"); return "outer"; });
+        let refused = 0;
+        try { map.getOrInsertComputed("e", 1); } catch (error) { refused += error instanceof TypeError; }
+        try { weak.getOrInsert(1, 1); } catch (error) { refused += error instanceof TypeError; }
+        results.join() === "1,2,2,c!,c!,5,5,5" && calls === 1 && map.get("d") === "outer"
+            && refused === 2 && !map.has("e");
+        "#,
+    );
+}

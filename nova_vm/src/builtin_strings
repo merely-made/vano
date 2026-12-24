@@ -218,6 +218,8 @@ get stack
 #[cfg(feature = "date")]getMilliseconds
 #[cfg(feature = "date")]getMinutes
 #[cfg(feature = "date")]getMonth
+getOrInsert
+getOrInsertComputed
 getOwnPropertyDescriptor
 getOwnPropertyDescriptors
 getOwnPropertyNames

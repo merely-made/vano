@@ -48,6 +48,18 @@ impl Builtin for MapPrototypeGet {
     const LENGTH: u8 = 1;
     const BEHAVIOUR: Behaviour = Behaviour::Regular(MapPrototype::get);
 }
+struct MapPrototypeGetOrInsert;
+impl Builtin for MapPrototypeGetOrInsert {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.getOrInsert;
+    const LENGTH: u8 = 2;
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(MapPrototype::get_or_insert);
+}
+struct MapPrototypeGetOrInsertComputed;
+impl Builtin for MapPrototypeGetOrInsertComputed {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.getOrInsertComputed;
+    const LENGTH: u8 = 2;
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(MapPrototype::get_or_insert_computed);
+}
 struct MapPrototypeHas;
 impl Builtin for MapPrototypeHas {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.has;
@@ -233,6 +245,91 @@ impl MapPrototype {
         Ok(m.value(agent, key, gc).unwrap_or(Value::Undefined))
     }
 
+    /// ### [24.1.3.7 Map.prototype.getOrInsert ( key, value )](https://tc39.es/ecma262/#sec-map.prototype.getorinsert)
+    fn get_or_insert<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        arguments: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let gc = gc.into_nogc();
+        let key = arguments.get(0).bind(gc);
+        let value = arguments.get(1).bind(gc);
+        // 1. Let map be the this value.
+        // 2. Perform ? RequireInternalSlot(map, [[MapData]]).
+        let map = require_map_data_internal_slot(agent, this_value, gc)?;
+        // 3. Set key to CanonicalizeKeyedCollectionKey(key).
+        // 4. For each Record { [[Key]], [[Value]] } entry of map.[[MapData]], do
+        // a. If entry.[[Key]] is not EMPTY and SameValue(entry.[[Key]], key)
+        //    is true, return entry.[[Value]].
+        if let Some(value) = map.value(agent, key, gc) {
+            return Ok(value);
+        }
+        // 5. Let entry be the Record { [[Key]]: key, [[Value]]: value }.
+        // 6. Append entry to map.[[MapData]].
+        map.insert(agent, key, value, gc)?;
+        // 7. Return value.
+        Ok(value)
+    }
+
+    /// ### [24.1.3.8 Map.prototype.getOrInsertComputed ( key, callback )](https://tc39.es/ecma262/#sec-map.prototype.getorinsertcomputed)
+    fn get_or_insert_computed<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        arguments: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let nogc = gc.nogc();
+        let key = arguments.get(0).bind(nogc);
+        let callback = arguments.get(1).bind(nogc);
+        // 1. Let map be the this value.
+        // 2. Perform ? RequireInternalSlot(map, [[MapData]]).
+        let map = require_map_data_internal_slot(agent, this_value, nogc)
+            .unbind()?
+            .bind(nogc);
+        // 3. If IsCallable(callback) is false, throw a TypeError exception.
+        let Some(callback) = is_callable(agent, callback, nogc) else {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Callback function parameter is not callable",
+                gc.into_nogc(),
+            ));
+        };
+        // 4. Set key to CanonicalizeKeyedCollectionKey(key).
+        let key = canonicalize_keyed_collection_key(agent, key);
+        // 5. For each Record { [[Key]], [[Value]] } entry of map.[[MapData]], do
+        // a. If entry.[[Key]] is not EMPTY and SameValue(entry.[[Key]], key)
+        //    is true, return entry.[[Value]].
+        if let Some(value) = map.value(agent, key, nogc) {
+            return Ok(value.unbind());
+        }
+        let map = map.scope(agent, nogc);
+        let scoped_key = key.scope(agent, nogc);
+        // 6. Let value be ? Call(callback, undefined, « key »).
+        let value = call_function(
+            agent,
+            callback.unbind(),
+            Value::Undefined,
+            Some(ArgumentsList::from_mut_value(&mut key.unbind())),
+            gc.reborrow(),
+        )
+        .unbind()?;
+        let gc = gc.into_nogc();
+        let value = value.bind(gc);
+        // 7. NOTE: The Map may have been modified during execution of callback.
+        // 8. For each Record { [[Key]], [[Value]] } entry of map.[[MapData]], do
+        // a. If entry.[[Key]] is not EMPTY and SameValue(entry.[[Key]], key)
+        //    is true, then
+        // i. Set entry.[[Value]] to value.
+        // ii. Return value.
+        // 9. Let entry be the Record { [[Key]]: key, [[Value]]: value }.
+        // 10. Append entry to map.[[MapData]].
+        map.get(agent)
+            .insert(agent, scoped_key.get(agent), value, gc)?;
+        // 11. Return value.
+        Ok(value)
+    }
+
     /// ### [24.1.3.9 Map.prototype.has ( key )](https://tc39.es/ecma262/#sec-map.prototype.has)
     fn has<'gc>(
         agent: &mut Agent,
@@ -334,7 +431,7 @@ impl MapPrototype {
         let map_prototype_entries = intrinsics.map_prototype_entries();
 
         OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
-            .with_property_capacity(13)
+            .with_property_capacity(15)
             .with_prototype(object_prototype)
             .with_builtin_function_property::<MapPrototypeClear>()
             .with_constructor_property(map_constructor)
@@ -342,6 +439,8 @@ impl MapPrototype {
             .with_builtin_intrinsic_function_property::<MapPrototypeEntries>()
             .with_builtin_function_property::<MapPrototypeForEach>()
             .with_builtin_function_property::<MapPrototypeGet>()
+            .with_builtin_function_property::<MapPrototypeGetOrInsert>()
+            .with_builtin_function_property::<MapPrototypeGetOrInsertComputed>()
             .with_builtin_function_property::<MapPrototypeHas>()
             .with_builtin_function_property::<MapPrototypeKeys>()
             .with_builtin_function_property::<MapPrototypeSet>()

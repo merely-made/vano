@@ -5,10 +5,10 @@
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, ExceptionType, JsResult,
-        Realm, String, Value, WeakMap, builders::OrdinaryObjectBuilder, can_be_held_weakly,
-        throw_not_weak_key_error,
+        Realm, String, Value, WeakMap, builders::OrdinaryObjectBuilder, call_function,
+        can_be_held_weakly, is_callable, throw_not_weak_key_error,
     },
-    engine::{Bindable, GcScope, NoGcScope},
+    engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::WellKnownSymbols,
 };
 
@@ -25,6 +25,18 @@ impl Builtin for WeakMapPrototypeGet {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.get;
     const LENGTH: u8 = 1;
     const BEHAVIOUR: Behaviour = Behaviour::Regular(WeakMapPrototype::get);
+}
+struct WeakMapPrototypeGetOrInsert;
+impl Builtin for WeakMapPrototypeGetOrInsert {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.getOrInsert;
+    const LENGTH: u8 = 2;
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(WeakMapPrototype::get_or_insert);
+}
+struct WeakMapPrototypeGetOrInsertComputed;
+impl Builtin for WeakMapPrototypeGetOrInsertComputed {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.getOrInsertComputed;
+    const LENGTH: u8 = 2;
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(WeakMapPrototype::get_or_insert_computed);
 }
 struct WeakMapPrototypeHas;
 impl Builtin for WeakMapPrototypeHas {
@@ -96,7 +108,103 @@ impl WeakMapPrototype {
         Ok(m.get_v(agent, key).unwrap_or(Value::Undefined))
     }
 
-    /// ### [24.3.3.4 WeakMap.prototype.has ( key )](https://tc39.es/ecma262/#sec-weakmap.prototype.has)
+    /// ### [24.3.3.4 WeakMap.prototype.getOrInsert ( key, value )](https://tc39.es/ecma262/#sec-weakmap.prototype.getorinsert)
+    fn get_or_insert<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        arguments: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let gc = gc.into_nogc();
+        let key = arguments.get(0).bind(gc);
+        let value = arguments.get(1).bind(gc);
+        // 1. Let weakMap be the this value.
+        let map = this_value.bind(gc);
+        // 2. Perform ? RequireInternalSlot(weakMap, [[WeakMapData]]).
+        let map = require_internal_slot_weak_map_data(agent, map, gc)?;
+        // 3. If CanBeHeldWeakly(key) is false, throw a TypeError exception.
+        let Some(key) = can_be_held_weakly(agent, key) else {
+            return Err(throw_not_weak_key_error(agent, key, gc));
+        };
+        // 4. For each Record { [[Key]], [[Value]] } entry of weakMap.[[WeakMapData]], do
+        // a. If entry.[[Key]] is not EMPTY and SameValue(entry.[[Key]], key)
+        //    is true, return entry.[[Value]].
+        if let Some(value) = map.get_v(agent, key) {
+            return Ok(value);
+        }
+        // 5. Let entry be the Record { [[Key]]: key, [[Value]]: value }.
+        // 6. Append entry to weakMap.[[WeakMapData]].
+        map.set(agent, key, value);
+        // 7. Return value.
+        Ok(value)
+    }
+
+    /// ### [24.3.3.5 WeakMap.prototype.getOrInsertComputed ( key, callback )](https://tc39.es/ecma262/#sec-weakmap.prototype.getorinsertcomputed)
+    fn get_or_insert_computed<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        arguments: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let nogc = gc.nogc();
+        let key_value = arguments.get(0).bind(nogc);
+        let callback = arguments.get(1).bind(nogc);
+        // 1. Let weakMap be the this value.
+        let map = this_value.bind(nogc);
+        // 2. Perform ? RequireInternalSlot(weakMap, [[WeakMapData]]).
+        let map = require_internal_slot_weak_map_data(agent, map, nogc)
+            .unbind()?
+            .bind(nogc);
+        // 3. If CanBeHeldWeakly(key) is false, throw a TypeError exception.
+        let Some(key) = can_be_held_weakly(agent, key_value) else {
+            return Err(throw_not_weak_key_error(
+                agent,
+                key_value.unbind(),
+                gc.into_nogc(),
+            ));
+        };
+        // 4. If IsCallable(callback) is false, throw a TypeError exception.
+        let Some(callback) = is_callable(agent, callback, nogc) else {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Callback function parameter is not callable",
+                gc.into_nogc(),
+            ));
+        };
+        // 5. For each Record { [[Key]], [[Value]] } entry of weakMap.[[WeakMapData]], do
+        // a. If entry.[[Key]] is not EMPTY and SameValue(entry.[[Key]], key)
+        //    is true, return entry.[[Value]].
+        if let Some(value) = map.get_v(agent, key) {
+            return Ok(value.unbind());
+        }
+        let map = map.scope(agent, nogc);
+        let scoped_key = key_value.scope(agent, nogc);
+        // 6. Let value be ? Call(callback, undefined, « key »).
+        let value = call_function(
+            agent,
+            callback.unbind(),
+            Value::Undefined,
+            Some(ArgumentsList::from_mut_value(&mut key_value.unbind())),
+            gc.reborrow(),
+        )
+        .unbind()?;
+        let gc = gc.into_nogc();
+        let value = value.bind(gc);
+        let key = can_be_held_weakly(agent, scoped_key.get(agent).bind(gc)).unwrap();
+        // 7. NOTE: The WeakMap may have been modified during execution of callback.
+        // 8. For each Record { [[Key]], [[Value]] } entry of weakMap.[[WeakMapData]], do
+        // a. If entry.[[Key]] is not EMPTY and SameValue(entry.[[Key]], key)
+        //    is true, then
+        // i. Set entry.[[Value]] to value.
+        // ii. Return value.
+        // 9. Let entry be the Record { [[Key]]: key, [[Value]]: value }.
+        // 10. Append entry to weakMap.[[WeakMapData]].
+        map.get(agent).bind(gc).set(agent, key, value);
+        // 11. Return value.
+        Ok(value)
+    }
+
+    /// ### [24.3.3.6 WeakMap.prototype.has ( key )](https://tc39.es/ecma262/#sec-weakmap.prototype.has)
     fn has<'gc>(
         agent: &mut Agent,
         this_value: Value,
@@ -120,7 +228,7 @@ impl WeakMapPrototype {
         Ok(m.has(agent, key).into())
     }
 
-    /// ### [24.3.3.5 WeakMap.prototype.set ( key, value )](https://tc39.es/ecma262/#sec-weakmap.prototype.set)
+    /// ### [24.3.3.7 WeakMap.prototype.set ( key, value )](https://tc39.es/ecma262/#sec-weakmap.prototype.set)
     fn set<'gc>(
         agent: &mut Agent,
         this_value: Value,
@@ -156,11 +264,13 @@ impl WeakMapPrototype {
         let weak_map_constructor = intrinsics.weak_map();
 
         OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
-            .with_property_capacity(6)
+            .with_property_capacity(8)
             .with_prototype(object_prototype)
             .with_constructor_property(weak_map_constructor)
             .with_builtin_function_property::<WeakMapPrototypeDelete>()
             .with_builtin_function_property::<WeakMapPrototypeGet>()
+            .with_builtin_function_property::<WeakMapPrototypeGetOrInsert>()
+            .with_builtin_function_property::<WeakMapPrototypeGetOrInsertComputed>()
             .with_builtin_function_property::<WeakMapPrototypeHas>()
             .with_builtin_function_property::<WeakMapPrototypeSet>()
             .with_property(|builder| {
