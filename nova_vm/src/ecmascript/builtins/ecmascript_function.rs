@@ -20,6 +20,7 @@ use crate::{
         evaluate_generator_body, function_handle, get_active_script_or_module,
         initialize_ecmascript_class_instance_elements, new_function_environment,
         ordinary_create_from_constructor, ordinary_object_create_with_intrinsics, to_object,
+        try_define_property_or_throw, unwrap_try,
     },
     engine::{Bindable, Executable, GcScope, NoGcScope, Scopable, bindable_handle},
     heap::{
@@ -1096,6 +1097,54 @@ pub(crate) fn make_constructor<'a>(
         .expect("Failed to allocate memory for constructor");
     // }).
     // 7. Return UNUSED.
+}
+
+/// Give a generator function or an async generator function its "prototype"
+/// property, the object that generators made by the function inherit from.
+///
+/// These are the last steps of the different ways to make such a function:
+/// declarations, expressions, methods and CreateDynamicFunction.
+pub(crate) fn make_generator_prototype(
+    agent: &mut Agent,
+    f: ECMAScriptFunction,
+    gc: NoGcScope<'_, '_>,
+) {
+    let is_async = f.get_ast(agent, gc).is_async();
+    let intrinsics = agent.current_realm_record().intrinsics();
+    let generator_prototype = if is_async {
+        intrinsics.async_generator_prototype().into()
+    } else {
+        intrinsics.generator_prototype().into()
+    };
+    // Let prototype be OrdinaryObjectCreate(%GeneratorPrototype%).
+    // NOTE: Although `prototype` has the generator prototype, it doesn't have
+    // the generator internal slots, so it's created as an ordinary object.
+    let prototype = ordinary_object_create_with_intrinsics(
+        agent,
+        ProtoIntrinsics::Object,
+        Some(generator_prototype),
+        gc,
+    );
+    // Perform ! DefinePropertyOrThrow(F, "prototype", PropertyDescriptor {
+    unwrap_try(try_define_property_or_throw(
+        agent,
+        f,
+        BUILTIN_STRING_MEMORY.prototype.to_property_key(),
+        PropertyDescriptor {
+            // [[Value]]: prototype,
+            value: Some(prototype.unbind().into()),
+            // [[Writable]]: true,
+            writable: Some(true),
+            // [[Enumerable]]: false,
+            enumerable: Some(false),
+            // [[Configurable]]: false
+            configurable: Some(false),
+            ..Default::default()
+        },
+        None,
+        gc,
+    ));
+    // }).
 }
 
 /// ### [10.2.7 MakeMethod ( F, homeObject )](https://tc39.es/ecma262/#sec-makemethod)

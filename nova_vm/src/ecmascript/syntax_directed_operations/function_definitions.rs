@@ -9,11 +9,10 @@ use crate::{
         Agent, ArgumentsList, AsyncGeneratorHeapData, AsyncGeneratorState, AwaitReactionRecord,
         BUILTIN_STRING_MEMORY, ECMAScriptFunction, Environment, FunctionAstRef, GeneratorHeapData,
         GeneratorState, JsResult, OrdinaryFunctionCreateParams, PrivateEnvironment, Promise,
-        PromiseCapability, PromiseReactionHandler, PropertyDescriptor, PropertyKey,
-        ProtoIntrinsics, SourceCode, SuspendedGeneratorState, ThisMode, Value, inner_promise_then,
-        make_constructor, ordinary_function_create, ordinary_object_create_with_intrinsics,
-        ordinary_populate_from_constructor, set_function_name, try_define_property_or_throw,
-        unwrap_try,
+        PromiseCapability, PromiseReactionHandler, PropertyKey, ProtoIntrinsics, SourceCode,
+        SuspendedGeneratorState, ThisMode, Value, inner_promise_then, make_constructor,
+        make_generator_prototype, ordinary_function_create, ordinary_populate_from_constructor,
+        set_function_name,
     },
     engine::{Bindable, Executable, ExecutionResult, GcScope, NoGcScope, Scopable, Vm},
     heap::{ArenaAccess, ArenaAccessMut, CreateHeapData},
@@ -140,51 +139,10 @@ pub(crate) fn instantiate_ordinary_function_object<'a>(
 
     if function.generator {
         // InstantiateGeneratorFunctionObject
-        // 5. Let prototype be OrdinaryObjectCreate(%GeneratorFunction.prototype.prototype%).
-
         // InstantiateAsyncGeneratorFunctionObject
-        // 5. Let prototype be OrdinaryObjectCreate(%AsyncGeneratorPrototype%).
-
-        // NOTE: Although `prototype` has the generator prototype, it doesn't have the generator
-        // internals slots, so it's created as an ordinary object.
-        let prototype = ordinary_object_create_with_intrinsics(
-            agent,
-            ProtoIntrinsics::Object,
-            Some(if function.r#async {
-                agent
-                    .current_realm_record()
-                    .intrinsics()
-                    .async_generator_prototype()
-                    .into()
-            } else {
-                agent
-                    .current_realm_record()
-                    .intrinsics()
-                    .generator_prototype()
-                    .into()
-            }),
-            gc,
-        );
-        // 6. Perform ! DefinePropertyOrThrow(F, "prototype", PropertyDescriptor {
-        unwrap_try(try_define_property_or_throw(
-            agent,
-            f,
-            BUILTIN_STRING_MEMORY.prototype.to_property_key(),
-            PropertyDescriptor {
-                // [[Value]]: prototype,
-                value: Some(prototype.unbind().into()),
-                // [[Writable]]: true,
-                writable: Some(true),
-                // [[Enumerable]]: false,
-                enumerable: Some(false),
-                // [[Configurable]]: false
-                configurable: Some(false),
-                ..Default::default()
-            },
-            None,
-            gc,
-        ));
-        // }).
+        // 5. Let prototype be OrdinaryObjectCreate(%GeneratorPrototype%).
+        // 6. Perform ! DefinePropertyOrThrow(F, "prototype", ...).
+        make_generator_prototype(agent, f, gc);
     }
 
     // 6. Return F.

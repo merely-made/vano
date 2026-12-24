@@ -24,7 +24,7 @@ use crate::{
         initialize_ecmascript_class_instance_elements, is_callable, is_constructor, is_less_than,
         is_loosely_equal, is_private_reference, is_property_reference, is_strictly_equal,
         is_super_reference, is_unresolvable_reference, iterator_complete, iterator_value,
-        make_constructor, make_method, new_catch_clause_environment,
+        make_constructor, make_generator_prototype, make_method, new_catch_clause_environment,
         new_class_static_element_environment, new_declarative_environment, new_object_environment,
         new_private_environment, ordinary_function_create, ordinary_object_create_with_intrinsics,
         perform_eval, private_element_find, put_value, resolve_binding, resolve_private_identifier,
@@ -33,9 +33,8 @@ use crate::{
         to_number_primitive, to_numeric, to_numeric_primitive, to_object, to_property_key,
         to_property_key_complex, to_property_key_primitive, to_property_key_simple, to_string,
         to_string_primitive, try_copy_data_properties_into_object, try_create_data_property,
-        try_define_property_or_throw, try_get_value, try_has_property,
-        try_initialize_referenced_binding, try_put_value, try_resolve_binding, try_result_into_js,
-        try_result_into_option_js, unwrap_try,
+        try_get_value, try_has_property, try_initialize_referenced_binding, try_put_value,
+        try_resolve_binding, try_result_into_js, try_result_into_option_js, unwrap_try,
     },
     engine::{
         ActiveIterator, Bindable, GcScope, NoGcScope, Scopable, ScopableCollection, Scoped,
@@ -503,6 +502,10 @@ pub(super) fn execute_object_define_method<'gc>(
     make_method(agent, closure, object);
     // 2. Perform SetFunctionName(closure, propKey).
     set_function_name(agent, closure, prop_key, None, gc.nogc());
+    if function_expression.generator {
+        // GeneratorMethod and AsyncGeneratorMethod have a "prototype".
+        make_generator_prototype(agent, closure, gc.nogc());
+    }
     // 3. Return ? DefineMethodProperty(
     //      object,
     //      methodDef.[[Key]],
@@ -1192,43 +1195,9 @@ pub(super) fn execute_instantiate_ordinary_function_expression<'gc>(
 
     if function_expression.generator {
         // InstantiateGeneratorFunctionExpression
-        // 7. Let prototype be OrdinaryObjectCreate(%GeneratorFunction.prototype.prototype%).
-        // NOTE: Although `prototype` has the generator prototype, it doesn't have the generator
-        // internals slots, so it's created as an ordinary object.
-        let prototype = ordinary_object_create_with_intrinsics(
-            agent,
-            ProtoIntrinsics::Object,
-            Some(if function_expression.r#async {
-                agent
-                    .current_realm_record()
-                    .intrinsics()
-                    .async_generator_prototype()
-                    .into()
-            } else {
-                agent
-                    .current_realm_record()
-                    .intrinsics()
-                    .generator_prototype()
-                    .into()
-            }),
-            gc.nogc(),
-        );
-        // 8. Perform ! DefinePropertyOrThrow(F, "prototype", PropertyDescriptor { [[Value]]: prototype, [[Writable]]: true, [[Enumerable]]: false, [[Configurable]]: false }).
-        unwrap_try(try_define_property_or_throw(
-            agent,
-            function,
-            BUILTIN_STRING_MEMORY.prototype.to_property_key(),
-            PropertyDescriptor {
-                value: Some(prototype.unbind().into()),
-                writable: Some(true),
-                get: None,
-                set: None,
-                enumerable: Some(false),
-                configurable: Some(false),
-            },
-            None,
-            gc.nogc(),
-        ));
+        // 7. Let prototype be OrdinaryObjectCreate(%GeneratorPrototype%).
+        // 8. Perform ! DefinePropertyOrThrow(F, "prototype", ...).
+        make_generator_prototype(agent, function, gc.nogc());
     }
 
     if initialize_binding {
@@ -1461,6 +1430,10 @@ pub(super) fn execute_class_define_private_method<'gc>(
         },
         gc.nogc(),
     );
+    if function_expression.generator {
+        // GeneratorMethod and AsyncGeneratorMethod have a "prototype".
+        make_generator_prototype(agent, closure, gc.nogc());
+    }
     if is_static {
         let desc = PropertyDescriptor {
             value: if !is_getter && !is_setter {

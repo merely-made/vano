@@ -5,10 +5,9 @@
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin,
-        BuiltinIntrinsicConstructor, DynamicFunctionKind, Function, JsResult, Object,
-        PropertyDescriptor, ProtoIntrinsics, Realm, String, Value,
-        builders::BuiltinFunctionBuilder, create_dynamic_function,
-        ordinary_object_create_with_intrinsics, try_define_property_or_throw, unwrap_try,
+        BuiltinIntrinsicConstructor, DynamicFunctionKind, Function, JsResult, Object, Realm,
+        String, Value, builders::BuiltinFunctionBuilder, create_dynamic_function,
+        make_generator_prototype,
     },
     engine::{Bindable, GcScope},
     heap::IntrinsicConstructorIndexes,
@@ -66,42 +65,9 @@ impl GeneratorFunctionConstructor {
         let f = f.bind(gc);
         // 20.2.1.1.1 CreateDynamicFunction ( constructor, newTarget, kind, parameterArgs, bodyArg )
         // 30. If kind is generator, then
-        //   a. Let prototype be OrdinaryObjectCreate(%GeneratorFunction.prototype.prototype%).
-        let prototype = ordinary_object_create_with_intrinsics(
-            agent,
-            ProtoIntrinsics::Object,
-            Some(
-                agent
-                    .current_realm_record()
-                    .intrinsics()
-                    .generator_prototype()
-                    .into(),
-            ),
-            gc,
-        );
-        //   b. Perform ! DefinePropertyOrThrow(
-        unwrap_try(try_define_property_or_throw(
-            agent,
-            // F,
-            f,
-            // "prototype",
-            BUILTIN_STRING_MEMORY.prototype.to_property_key(),
-            // PropertyDescriptor {
-            PropertyDescriptor {
-                // [[Value]]: prototype,
-                value: Some(prototype.unbind().into()),
-                // [[Writable]]: true,
-                writable: Some(true),
-                // [[Enumerable]]: false,
-                enumerable: Some(false),
-                // [[Configurable]]: false
-                configurable: Some(false),
-                ..Default::default()
-            },
-            None,
-            gc,
-        ));
-        // }).
+        //   a. Let prototype be OrdinaryObjectCreate(%GeneratorPrototype%).
+        //   b. Perform ! DefinePropertyOrThrow(F, "prototype", ...).
+        make_generator_prototype(agent, f, gc);
 
         Ok(f.into())
     }

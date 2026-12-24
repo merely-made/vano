@@ -386,3 +386,8 @@ fn for_in_initializer_tests() {
 fn legacy_accessor_tests() {
     run_test_file("legacyAccessors.test.js");
 }
+
+#[test]
+fn generator_prototype_tests() {
+    run_test_file("generatorPrototypes.test.js");
+}
