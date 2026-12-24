@@ -432,3 +432,8 @@ fn weak_map_chain_tests() {
 fn half_float_tests() {
     run_test_file("halfFloats.test.js");
 }
+
+#[test]
+fn large_array_tests() {
+    run_test_file("largeArrays.test.js");
+}

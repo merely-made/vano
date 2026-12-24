@@ -637,7 +637,7 @@ impl<'a> OrdinaryObject<'a> {
         } = agent
             .heap
             .elements
-            .allocate_elements_with_capacity(shape.values_capacity(agent))?;
+            .allocate_elements_with_length(shape.len(agent) as usize)?;
         assert_eq!(cap, shape.values_capacity(agent));
         Ok(agent.heap.create(ObjectRecord::new(shape, values)))
     }
@@ -712,10 +712,13 @@ impl<'a> OrdinaryObject<'a> {
         // Note: our source object can be frozen but we should not become
         // frozen just by copying the source properties.
         source_shape.set_extensible(true);
-        let elements_vector = agent
+        let Ok(elements_vector) = agent
             .heap
             .elements
-            .shallow_clone(&source.get_elements_vector(agent));
+            .shallow_clone(&source.get_elements_vector(agent))
+        else {
+            return false;
+        };
         let data = self.get_mut(agent);
         data.set_shape(source_shape);
         data.set_values(elements_vector.elements_index.unbind());

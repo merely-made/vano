@@ -273,18 +273,18 @@ impl<'a> Array<'a> {
 
     // This method creates a "shallow clone" of the elements of a simple array (no descriptors).
     // If array is not simple, this cloned array will do some odd things (e.g. getter/setter indexes become holes)
-    pub(crate) fn to_cloned(self, agent: &mut Agent) -> Self {
+    pub(crate) fn to_cloned(self, agent: &mut Agent) -> Result<Self, TryReserveError> {
         let Heap {
             arrays, elements, ..
         } = &mut agent.heap;
-        let cloned_elements = elements.shallow_clone(self.get_elements(arrays));
+        let cloned_elements = elements.shallow_clone(self.get_elements(arrays))?;
         let data = ArrayHeapData {
             object_index: None,
             elements: cloned_elements,
         };
         let array: Self = agent.heap.create(data);
         array.create_backing_object(agent);
-        array
+        Ok(array)
     }
 
     #[inline]

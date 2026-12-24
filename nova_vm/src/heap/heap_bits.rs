@@ -2514,6 +2514,10 @@ where
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         self.as_mut_slice().sweep_values(compactions);
     }
+
+    fn external_bytes(&self) -> usize {
+        self.capacity() * core::mem::size_of::<T>()
+    }
 }
 
 impl<K: HeapMarkAndSweep + core::fmt::Debug + Copy + Hash + Eq + Ord, V: HeapMarkAndSweep>

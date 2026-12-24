@@ -2346,7 +2346,7 @@ fn a_collection_keeps_no_more_than_allocations_counted() {
         "kept = Array.from({ length: 50000 }, () => [/a/, /b/]);",
         "kept = Array.from({ length: 50000 }, () => ({ get a() { return 1; } }));",
         "kept = Array.from({ length: 50000 }, (_, i) => class { #a = i; });",
-        "kept = Array.from({ length: 20000 }, (_, i) => {
+        "kept = Array.from({ length: 40000 }, (_, i) => {
             const object = {};
             for (let k = 0; k < 8; k++) object['key ' + (i * 7 + k) % 1000] = k;
             delete object['key ' + (i * 7) % 1000];

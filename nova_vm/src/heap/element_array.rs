@@ -13,11 +13,14 @@ use crate::{
     engine::{Bindable, NoGcScope, bindable_handle},
     heap::HeapIndexHandle,
 };
-use core::mem::MaybeUninit;
+use slots::{Slots, grow_vector};
 use std::collections::{TryReserveError, hash_map::Entry};
 
 #[cfg(test)]
 mod key_copy_tests;
+#[cfg(test)]
+mod large_block_tests;
+mod slots;
 
 /// Shared access to an element storage.
 pub(crate) struct ElementStorageRef<'a, 'gc> {
@@ -139,6 +142,41 @@ impl ElementArrayKey {
             ElementArrayKey::E24 => 2u32.pow(24),
             ElementArrayKey::E32 => u32::MAX,
         }
+    }
+
+    /// Blocks of the larger classes are vectors, which have only the slots that
+    /// they were asked for. All others have as many as their class allows.
+    const fn has_vectors(self) -> bool {
+        matches!(
+            self,
+            ElementArrayKey::E16 | ElementArrayKey::E24 | ElementArrayKey::E32
+        )
+    }
+
+    /// Get the size in bytes of a block of this class for `count` items.
+    fn block_size(self, count: usize) -> usize {
+        const {
+            assert!(
+                core::mem::size_of::<Option<PropertyKey>>()
+                    == core::mem::size_of::<Option<Value>>()
+            )
+        };
+        let slots = if self.has_vectors() {
+            count
+        } else {
+            self.capacity() as usize
+        };
+        slots.saturating_mul(core::mem::size_of::<Option<Value>>())
+    }
+
+    /// Get the number of slots for a block that has to grow from the given
+    /// number of slots until it has room for `needed` items of this class.
+    ///
+    /// Growing by half at least keeps it cheap to add one item after the
+    /// other.
+    fn slots_after_growth(self, slots: usize, needed: usize) -> usize {
+        let enlarged = slots.saturating_add(slots / 2);
+        needed.max(enlarged.min(self.capacity() as usize))
     }
 
     /// Turn the ElementArrayKey into an intrinsic one.
@@ -315,12 +353,23 @@ impl<'gc> ElementsVector<'gc> {
         elements: &mut ElementArrays,
         new_len: u32,
     ) -> Result<(), TryReserveError> {
+        let needed = new_len as usize;
         if new_len <= self.cap() {
-            // Enough capacity present already
-            return Ok(());
+            // The capacity class stays the same.
+            return elements.grow_values(self.cap, self.elements_index, needed);
         }
-
-        elements.reserve_elements(self, new_len)
+        let new_cap = ElementArrayKey::from(new_len);
+        let count = new_cap.slots_after_growth(self.len as usize, needed);
+        self.elements_index = elements.copy_values_between_classes(
+            self.cap,
+            self.elements_index,
+            new_cap,
+            count,
+            self.len,
+            None,
+        )?;
+        self.cap = new_cap;
+        Ok(())
     }
 
     pub(crate) fn push(
@@ -329,43 +378,43 @@ impl<'gc> ElementsVector<'gc> {
         value: Option<Value>,
         descriptor: Option<ElementDescriptor>,
     ) -> Result<(), TryReserveError> {
-        if self.is_full() {
+        if self.is_full() || self.cap.has_vectors() {
             self.reserve(elements, self.len() + 1)?;
         }
         let next_over_end = match self.cap {
             ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
             ElementArrayKey::E1 => {
-                &mut elements.e2pow1.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow1.slots_mut(self.elements_index)[self.len as usize]
             }
             ElementArrayKey::E2 => {
-                &mut elements.e2pow2.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow2.slots_mut(self.elements_index)[self.len as usize]
             }
             ElementArrayKey::E3 => {
-                &mut elements.e2pow3.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow3.slots_mut(self.elements_index)[self.len as usize]
             }
             ElementArrayKey::E4 => {
-                &mut elements.e2pow4.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow4.slots_mut(self.elements_index)[self.len as usize]
             }
             ElementArrayKey::E6 => {
-                &mut elements.e2pow6.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow6.slots_mut(self.elements_index)[self.len as usize]
             }
             ElementArrayKey::E8 => {
-                &mut elements.e2pow8.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow8.slots_mut(self.elements_index)[self.len as usize]
             }
             ElementArrayKey::E10 => {
-                &mut elements.e2pow10.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow10.slots_mut(self.elements_index)[self.len as usize]
             }
             ElementArrayKey::E12 => {
-                &mut elements.e2pow12.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow12.slots_mut(self.elements_index)[self.len as usize]
             }
             ElementArrayKey::E16 => {
-                &mut elements.e2pow16.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow16.slots_mut(self.elements_index)[self.len as usize]
             }
             ElementArrayKey::E24 => {
-                &mut elements.e2pow24.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow24.slots_mut(self.elements_index)[self.len as usize]
             }
             ElementArrayKey::E32 => {
-                &mut elements.e2pow32.values[self.elements_index][self.len as usize]
+                &mut elements.e2pow32.slots_mut(self.elements_index)[self.len as usize]
             }
         };
         *next_over_end = value.map(Value::unbind);
@@ -1216,19 +1265,39 @@ impl<'a> ElementDescriptor<'a> {
 
 bindable_handle!(ElementDescriptor);
 
-#[derive(Debug, Default, Clone)]
-pub(crate) struct ElementArray<const N: usize> {
-    pub values: Vec<[Option<Value<'static>>; N]>,
+/// The values of all objects and arrays of one capacity class, and the
+/// descriptors of those that need some.
+#[derive(Debug, Clone)]
+pub(crate) struct ElementArray<B> {
+    pub values: Vec<B>,
     pub descriptors: AHashMap<ElementIndex<'static>, AHashMap<u32, ElementDescriptor<'static>>>,
 }
 
-impl<const N: usize> ElementArray<N> {
+impl<B> Default for ElementArray<B> {
+    fn default() -> Self {
+        Self {
+            values: Default::default(),
+            descriptors: Default::default(),
+        }
+    }
+}
+
+impl<B: Slots<Value<'static>>> ElementArray<B> {
     pub(crate) fn with_capacity(cap: usize) -> Self {
-        const { assert!(N.is_power_of_two()) }
         Self {
             values: Vec::with_capacity(cap),
             descriptors: Default::default(),
         }
+    }
+
+    #[inline(always)]
+    fn slots(&self, index: ElementIndex) -> &[Option<Value<'static>>] {
+        self.values[index.get_index()].as_slots()
+    }
+
+    #[inline(always)]
+    fn slots_mut(&mut self, index: ElementIndex) -> &mut [Option<Value<'static>>] {
+        self.values[index.get_index()].as_mut_slots()
     }
 
     fn get_values(&self, vector: &ElementsVector) -> &[Option<Value<'static>>] {
@@ -1237,11 +1306,11 @@ impl<const N: usize> ElementArray<N> {
 
     #[inline]
     fn get_values_raw(&self, index: ElementIndex, len: u32) -> &[Option<Value<'static>>] {
-        &self.values[index].as_slice()[0..len as usize]
+        &self.slots(index)[0..len as usize]
     }
 
     fn get_values_mut(&mut self, vector: &ElementsVector) -> &mut [Option<Value<'static>>] {
-        &mut self.values[vector.elements_index].as_mut_slice()[0..vector.len() as usize]
+        &mut self.slots_mut(vector.elements_index)[0..vector.len() as usize]
     }
 
     fn get_descriptors_and_values_raw<'gc>(
@@ -1250,21 +1319,14 @@ impl<const N: usize> ElementArray<N> {
         len: u32,
     ) -> ElementStorageRef<'_, 'gc> {
         ElementStorageRef {
-            values: &self.values[index][0..len as usize],
+            values: self.get_values_raw(index, len),
             descriptors: self.descriptors.get(&index),
         }
     }
 
     #[inline]
     fn get_descriptors_and_values_mut(&mut self, vector: &ElementsVector) -> ElementStorageMut<'_> {
-        ElementStorageMut {
-            values: &mut self
-                .values
-                .get_mut(vector.elements_index.get_index())
-                .unwrap()
-                .as_mut_slice()[0..vector.len() as usize],
-            descriptors: self.descriptors.entry(vector.elements_index.unbind()),
-        }
+        self.get_descriptors_and_values_mut_raw(vector.elements_index.unbind(), vector.len())
     }
 
     fn get_descriptors_and_values_mut_raw(
@@ -1273,7 +1335,7 @@ impl<const N: usize> ElementArray<N> {
         len: u32,
     ) -> ElementStorageMut<'_> {
         ElementStorageMut {
-            values: &mut self.values[index].as_mut_slice()[0..len as usize],
+            values: &mut self.values[index.get_index()].as_mut_slots()[0..len as usize],
             descriptors: self.descriptors.entry(index),
         }
     }
@@ -1285,51 +1347,23 @@ impl<const N: usize> ElementArray<N> {
         index: ElementIndex<'static>,
     ) -> ElementStorageUninit<'_> {
         ElementStorageUninit {
-            values: self.values[index].as_mut_slice(),
+            values: self.values[index.get_index()].as_mut_slots(),
             descriptors: self.descriptors.entry(index),
         }
     }
 
+    /// Add a block for `count` values which starts with the given ones.
     fn push(
         &mut self,
+        count: usize,
         source: &[Option<Value>],
         descriptors: Option<AHashMap<u32, ElementDescriptor>>,
     ) -> Result<ElementIndex<'static>, TryReserveError> {
-        let length = source.len();
-        self.values.try_reserve(1)?;
         if descriptors.is_some() {
             self.descriptors.try_reserve(1)?;
         }
-        let remaining = self.values.spare_capacity_mut();
-        assert!(length <= N);
-        let last = remaining.get_mut(0).unwrap();
-        debug_assert_eq!(
-            core::mem::size_of::<Option<[Option<Value>; N]>>(),
-            core::mem::size_of::<[Option<Value>; N]>()
-        );
-        // SAFETY: We can move MaybeUninit from outside of the array into individual items in it.
-        // Moving inside the Option<[_]> is less well defined; the size is asserted to be the same
-        // but it could theoretically be that we end up copying a bit that says "the array is None".
-        // Experimentally however, this works and we do not copy None but Some([_]).
-        let last = unsafe {
-            core::mem::transmute::<
-                &mut MaybeUninit<[Option<Value>; N]>,
-                &mut [MaybeUninit<Option<Value>>; N],
-            >(last)
-        };
-        // SAFETY: Interpreting any T as MaybeUninit<T> is always safe.
-        let len_slice = unsafe {
-            core::mem::transmute::<&[Option<Value>], &[MaybeUninit<Option<Value>>]>(source)
-        };
-        last[..length].copy_from_slice(len_slice);
-        last[length..].fill(MaybeUninit::new(None));
-        // SAFETY: We have fully initialized the next item.
-        unsafe {
-            self.values.set_len(self.values.len() + 1);
-        }
-        // Check that above our moving inside of the `Option<[_]>` to copy data into the inner
-        // array is indeed Some(_) afterwards.
-        let index = ElementIndex::last_element_index(&self.values);
+        B::push_parts(&mut self.values, count, [unbind_values(source), &[]])?;
+        let index = ElementIndex::from_index(self.values.len() - 1);
         if let Some(descriptors) = descriptors {
             // SAFETY: We can transmute the lifetime out of ElementDescriptors;
             // it doesn't affect the layout and we're inside the heap so GC is
@@ -1345,44 +1379,19 @@ impl<const N: usize> ElementArray<N> {
         Ok(index)
     }
 
+    /// Add a block with all values of the source except for the removed one.
     fn push_with_removal(
         &mut self,
         source: ElementStorageRef,
         removal_index: u32,
     ) -> Result<ElementIndex<'static>, TryReserveError> {
-        let source_length = source.values.len();
-        let target_length = source_length - 1;
-        self.values.try_reserve(1)?;
         if source.descriptors.is_some() {
             self.descriptors.try_reserve(1)?;
         }
-        let remaining = self.values.spare_capacity_mut();
-        assert!((removal_index as usize) < source_length);
-        assert!(target_length <= N);
-        let target_values = remaining.get_mut(0).unwrap();
-        // SAFETY: We can move MaybeUninit from outside of the array into individual items in it.
-        let target_values = unsafe {
-            core::mem::transmute::<
-                &mut MaybeUninit<[Option<Value>; N]>,
-                &mut [MaybeUninit<Option<Value>>; N],
-            >(target_values)
-        };
-        // SAFETY: Interpreting any T as MaybeUninit<T> is always safe
-        // and we checked above in const that PropertyKey can be
-        // reinterpreted as Option<PropertyKey>.
-        let source_values = unsafe {
-            core::mem::transmute::<&[Option<Value>], &[MaybeUninit<Option<Value>>]>(source.values)
-        };
-        target_values[..removal_index as usize]
-            .copy_from_slice(&source_values[..removal_index as usize]);
-        target_values[removal_index as usize..target_length]
-            .copy_from_slice(&source_values[(removal_index as usize + 1)..]);
-        target_values[target_length..].fill(MaybeUninit::new(None));
-        // SAFETY: We have fully initialized the next item.
-        unsafe {
-            self.values.set_len(self.values.len() + 1);
-        }
-        let key = ElementIndex::last_element_index(&self.values);
+        let count = source.values.len() - 1;
+        let (start, rest) = unbind_values(source.values).split_at(removal_index as usize);
+        B::push_parts(&mut self.values, count, [start, &rest[1..]])?;
+        let key = ElementIndex::from_index(self.values.len() - 1);
         if let Some(descriptors) = source.descriptors {
             let descriptors = descriptors
                 .iter()
@@ -1397,48 +1406,75 @@ impl<const N: usize> ElementArray<N> {
         }
         Ok(key)
     }
+
+    /// Add a copy of the given values, without their descriptors.
+    fn push_copy(
+        &mut self,
+        index: ElementIndex,
+        len: u32,
+    ) -> Result<ElementIndex<'static>, TryReserveError> {
+        let len = len as usize;
+        B::push_copy(&mut self.values, len, index.get_index(), len)?;
+        Ok(ElementIndex::from_index(self.values.len() - 1))
+    }
 }
+
+fn unbind_values<'a>(values: &'a [Option<Value>]) -> &'a [Option<Value<'static>>] {
+    // SAFETY: The values go into the heap, where they are in the view of the
+    // garbage collector.
+    unsafe { core::mem::transmute::<&[Option<Value>], &[Option<Value<'static>>]>(values) }
+}
+
+type ValueBlock<const N: usize> = [Option<Value<'static>>; N];
+type ValueVector = Vec<Option<Value<'static>>>;
 
 /// Element arrays of up to 2 elements
-pub(crate) type ElementArray2Pow1 = ElementArray<2>;
+pub(crate) type ElementArray2Pow1 = ElementArray<ValueBlock<2>>;
 /// Element arrays of up to 4 elements
-pub(crate) type ElementArray2Pow2 = ElementArray<4>;
+pub(crate) type ElementArray2Pow2 = ElementArray<ValueBlock<4>>;
 /// Element arrays of up to 8 elements
-pub(crate) type ElementArray2Pow3 = ElementArray<8>;
+pub(crate) type ElementArray2Pow3 = ElementArray<ValueBlock<8>>;
 /// Element arrays of up to 16 elements
-pub(crate) type ElementArray2Pow4 = ElementArray<16>;
+pub(crate) type ElementArray2Pow4 = ElementArray<ValueBlock<16>>;
 /// Element arrays of up to 64 elements
-pub(crate) type ElementArray2Pow6 = ElementArray<64>;
+pub(crate) type ElementArray2Pow6 = ElementArray<ValueBlock<64>>;
 /// Element arrays of up to 256 elements
-pub(crate) type ElementArray2Pow8 = ElementArray<256>;
+pub(crate) type ElementArray2Pow8 = ElementArray<ValueBlock<256>>;
 /// Element arrays of up to 1024 elements
-pub(crate) type ElementArray2Pow10 = ElementArray<1024>;
+pub(crate) type ElementArray2Pow10 = ElementArray<ValueBlock<1024>>;
 /// Element arrays of up to 4096 elements
-pub(crate) type ElementArray2Pow12 = ElementArray<4096>;
+pub(crate) type ElementArray2Pow12 = ElementArray<ValueBlock<4096>>;
 /// Element arrays of up to 65536 elements
-pub(crate) type ElementArray2Pow16 = ElementArray<65536>;
+pub(crate) type ElementArray2Pow16 = ElementArray<ValueVector>;
 /// Element arrays of up to 16777216 elements
-pub(crate) type ElementArray2Pow24 = ElementArray<16777216>;
+pub(crate) type ElementArray2Pow24 = ElementArray<ValueVector>;
 /// Element arrays of up to 4294967296 elements
-pub(crate) type ElementArray2Pow32 = ElementArray<4294967296>;
+pub(crate) type ElementArray2Pow32 = ElementArray<ValueVector>;
 
-/// Element arrays of up to 16 elements
-#[derive(Debug, Default, Clone)]
+/// The property keys of all object shapes of one capacity class.
+#[derive(Debug, Clone)]
 #[repr(transparent)]
-pub(crate) struct PropertyKeyArray<const N: usize> {
-    pub keys: Vec<[Option<PropertyKey<'static>>; N]>,
+pub(crate) struct PropertyKeyArray<B> {
+    pub keys: Vec<B>,
 }
 
-impl<const N: usize> PropertyKeyArray<N> {
+impl<B> Default for PropertyKeyArray<B> {
+    fn default() -> Self {
+        Self {
+            keys: Default::default(),
+        }
+    }
+}
+
+impl<B: Slots<PropertyKey<'static>>> PropertyKeyArray<B> {
     pub(crate) fn with_capacity(cap: usize) -> Self {
-        const { assert!(N.is_power_of_two()) }
         Self {
             keys: Vec::with_capacity(cap),
         }
     }
 
     fn get_raw<'a>(&self, keys_index: PropertyKeyIndex<'a>, len: u32) -> &[PropertyKey<'a>] {
-        let keys = &self.keys[keys_index.get_index()].as_slice()[0..len as usize];
+        let keys = &self.keys[keys_index.get_index()].as_slots()[0..len as usize];
         debug_assert!(keys.iter().all(|k| k.is_some()));
         // SAFETY: We're indexing into an initialized part of the slice where
         // only Some keys are present, and PropertyKey uses enum niches so Some
@@ -1447,85 +1483,37 @@ impl<const N: usize> PropertyKeyArray<N> {
     }
 
     fn get_uninit(&mut self, index: PropertyKeyIndex) -> &mut [Option<PropertyKey<'static>>] {
-        self.keys[index.get_index()].as_mut_slice()
+        self.keys[index.get_index()].as_mut_slots()
     }
 
+    fn last_index(&self) -> PropertyKeyIndex<'static> {
+        PropertyKeyIndex::from_index(self.keys.len() - 1)
+    }
+
+    /// Add a block for `count` keys which starts with the given ones.
     fn push(
         &mut self,
+        count: usize,
         source: &[PropertyKey],
     ) -> Result<PropertyKeyIndex<'static>, TryReserveError> {
-        let length = source.len();
-        self.keys.try_reserve(1)?;
-        let remaining = self.keys.spare_capacity_mut();
-        assert!(length <= N);
-        let last = remaining.get_mut(0).unwrap();
-        // SAFETY: We can move MaybeUninit from outside of the array into individual items in it.
-        let last = unsafe {
-            core::mem::transmute::<
-                &mut MaybeUninit<[Option<PropertyKey>; N]>,
-                &mut [MaybeUninit<Option<PropertyKey>>; N],
-            >(last)
-        };
-        // SAFETY: Interpreting any T as MaybeUninit<T> is always safe
-        // and we checked above in const that PropertyKey can be
-        // reinterpreted as Option<PropertyKey>.
-        let len_slice = unsafe {
-            core::mem::transmute::<&[PropertyKey], &[MaybeUninit<Option<PropertyKey>>]>(source)
-        };
-        last[..length].copy_from_slice(len_slice);
-        last[length..].fill(MaybeUninit::new(None));
-        // SAFETY: We have fully initialized the next item.
-        unsafe {
-            self.keys.set_len(self.keys.len() + 1);
-        }
-        Ok(PropertyKeyIndex::last_property_key_index(&self.keys))
+        B::push_parts(&mut self.keys, count, [keys_to_slots(source), &[]])?;
+        Ok(self.last_index())
     }
 
+    /// Add a block with all keys of the source except for the removed one.
     fn push_with_removal(
         &mut self,
         source: &[PropertyKey],
         removal_index: usize,
     ) -> Result<PropertyKeyIndex<'static>, TryReserveError> {
-        let source_length = source.len();
-        let target_length = source_length - 1;
-        self.keys.try_reserve(1)?;
-        let remaining = self.keys.spare_capacity_mut();
-        assert!(removal_index < source_length);
-        assert!(target_length <= N);
-        let target = remaining.get_mut(0).unwrap();
-        // SAFETY: We can move MaybeUninit from outside of the array into individual items in it.
-        let target = unsafe {
-            core::mem::transmute::<
-                &mut MaybeUninit<[Option<PropertyKey>; N]>,
-                &mut [MaybeUninit<Option<PropertyKey>>; N],
-            >(target)
-        };
-        // SAFETY: Interpreting any T as MaybeUninit<T> is always safe
-        // and we checked above in const that PropertyKey can be
-        // reinterpreted as Option<PropertyKey>.
-        let source = unsafe {
-            core::mem::transmute::<&[PropertyKey], &[MaybeUninit<Option<PropertyKey>>]>(source)
-        };
-        target[..removal_index].copy_from_slice(&source[..removal_index]);
-        target[removal_index..target_length]
-            .copy_from_slice(&source[removal_index.wrapping_add(1)..]);
-        target[target_length..].fill(MaybeUninit::new(None));
-        // SAFETY: We have fully initialized the next item.
-        unsafe {
-            self.keys.set_len(self.keys.len() + 1);
-        }
-        Ok(PropertyKeyIndex::last_property_key_index(&self.keys))
-    }
-
-    unsafe fn push_key(&mut self, index: PropertyKeyIndex, len: u32, key: PropertyKey) {
-        let keys = self.keys[index.get_index()].as_mut_slice();
-        let previous = keys[len as usize].replace(key.unbind());
-        debug_assert!(previous.is_none());
+        let (start, rest) = keys_to_slots(source).split_at(removal_index);
+        B::push_parts(&mut self.keys, source.len() - 1, [start, &rest[1..]])?;
+        Ok(self.last_index())
     }
 
     unsafe fn remove(&mut self, index: PropertyKeyIndex, len: u32, removal_index: u32) {
         let len = usize::try_from(len).unwrap_or(usize::MAX);
-        let keys = &mut self.keys[index.get_index()].as_mut_slice()[..len];
+        let keys = &mut self.get_uninit(index)[..len];
         let Some(next_index) = usize::try_from(removal_index)
             .ok()
             .and_then(|i| i.checked_add(1))
@@ -1539,71 +1527,66 @@ impl<const N: usize> PropertyKeyArray<N> {
         }
     }
 
-    /// Push a copy of a PropertyKey storage into the PropertyKeyArray, copying
-    /// the first len keys.
+    /// Add a block for `count` keys which starts with the first len keys of a
+    /// block in this same storage.
     fn push_within<'a>(
         &mut self,
+        count: usize,
         key_index: PropertyKeyIndex<'a>,
         len: u32,
     ) -> Result<PropertyKeyIndex<'a>, TryReserveError> {
-        self.keys.try_reserve(1)?;
-        let start = key_index.get_index();
-        let end = start.saturating_add(1);
-        // TODO: We'd want to use split_at_spare_mut here to only copy len keys
-        // instead of copying N keys and writing None into N - len.
-        self.keys.extend_from_within(start..end);
-        let last = &mut self.keys.last_mut().unwrap()[len as usize..];
-        last.fill(None);
-        Ok(PropertyKeyIndex::last_property_key_index(&self.keys))
+        B::push_copy(&mut self.keys, count, key_index.get_index(), len as usize)?;
+        Ok(self.last_index())
     }
 
-    /// Push a copy of a PropertyKey storage into the PropertyKeyArray, copying
-    /// the first len keys.
+    /// Add a block with the first len keys of a block in this same storage,
+    /// except for the removed one.
     fn push_within_with_removal<'a>(
         &mut self,
         key_index: PropertyKeyIndex<'a>,
         len: u32,
         removal_index: usize,
     ) -> Result<PropertyKeyIndex<'a>, TryReserveError> {
-        self.keys.try_reserve(1)?;
-        let len = len as usize;
-        let start = key_index.get_index();
-        let end = start.saturating_add(1);
-        // TODO: We'd want to use split_at_spare_mut here to only copy len keys
-        // instead of copying N keys and writing None into N - len.
-        self.keys.extend_from_within(start..end);
-        let last = self.keys.last_mut().unwrap();
-        debug_assert!(removal_index < last.len());
-        debug_assert!(last[removal_index].is_some());
-        debug_assert!(removal_index < len);
-        last.copy_within(removal_index.saturating_add(1)..len, removal_index);
-        last[len.wrapping_sub(1)] = None;
-        Ok(PropertyKeyIndex::last_property_key_index(&self.keys))
+        let index = self.push_within(len as usize, key_index, len)?;
+        // SAFETY: nobody else uses the new block.
+        unsafe { self.remove(index, len, removal_index as u32) };
+        Ok(index)
     }
 }
 
+/// Get property keys as slots that are all in use.
+fn keys_to_slots<'a>(keys: &'a [PropertyKey]) -> &'a [Option<PropertyKey<'static>>] {
+    // SAFETY: PropertyKey uses enum niches, so Some PropertyKey is equal to
+    // just a PropertyKey. The keys go into the heap, where they are in the
+    // view of the garbage collector.
+    unsafe { core::mem::transmute::<&[PropertyKey], &[Option<PropertyKey<'static>>]>(keys) }
+}
+
+type KeyBlock<const N: usize> = [Option<PropertyKey<'static>>; N];
+type KeyVector = Vec<Option<PropertyKey<'static>>>;
+
 /// Property key arrays of up to 2 elements
-pub(crate) type PropertyKeyArray2Pow1 = PropertyKeyArray<2>;
+pub(crate) type PropertyKeyArray2Pow1 = PropertyKeyArray<KeyBlock<2>>;
 /// Property key arrays of up to 4 elements
-pub(crate) type PropertyKeyArray2Pow2 = PropertyKeyArray<4>;
+pub(crate) type PropertyKeyArray2Pow2 = PropertyKeyArray<KeyBlock<4>>;
 /// Property key arrays of up to 8 elements
-pub(crate) type PropertyKeyArray2Pow3 = PropertyKeyArray<8>;
+pub(crate) type PropertyKeyArray2Pow3 = PropertyKeyArray<KeyBlock<8>>;
 /// Property key arrays of up to 16 elements
-pub(crate) type PropertyKeyArray2Pow4 = PropertyKeyArray<16>;
+pub(crate) type PropertyKeyArray2Pow4 = PropertyKeyArray<KeyBlock<16>>;
 /// Property key arrays of up to 64 elements
-pub(crate) type PropertyKeyArray2Pow6 = PropertyKeyArray<64>;
+pub(crate) type PropertyKeyArray2Pow6 = PropertyKeyArray<KeyBlock<64>>;
 /// Property key arrays of up to 256 elements
-pub(crate) type PropertyKeyArray2Pow8 = PropertyKeyArray<256>;
+pub(crate) type PropertyKeyArray2Pow8 = PropertyKeyArray<KeyBlock<256>>;
 /// Property key arrays of up to 1024 elements
-pub(crate) type PropertyKeyArray2Pow10 = PropertyKeyArray<1024>;
+pub(crate) type PropertyKeyArray2Pow10 = PropertyKeyArray<KeyBlock<1024>>;
 /// Property key arrays of up to 4096 elements
-pub(crate) type PropertyKeyArray2Pow12 = PropertyKeyArray<4096>;
+pub(crate) type PropertyKeyArray2Pow12 = PropertyKeyArray<KeyBlock<4096>>;
 /// Property key arrays of up to 65536 elements
-pub(crate) type PropertyKeyArray2Pow16 = PropertyKeyArray<65536>;
+pub(crate) type PropertyKeyArray2Pow16 = PropertyKeyArray<KeyVector>;
 /// Property key arrays of up to 16777216 elements
-pub(crate) type PropertyKeyArray2Pow24 = PropertyKeyArray<16777216>;
+pub(crate) type PropertyKeyArray2Pow24 = PropertyKeyArray<KeyVector>;
 /// Property key arrays of up to 4294967296 elements
-pub(crate) type PropertyKeyArray2Pow32 = PropertyKeyArray<4294967296>;
+pub(crate) type PropertyKeyArray2Pow32 = PropertyKeyArray<KeyVector>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ElementArrays {
@@ -1644,28 +1627,19 @@ pub(crate) struct ElementArrays {
 }
 
 impl ElementArrays {
-    fn count_allocation(&mut self, key: ElementArrayKey) {
-        const {
-            assert!(
-                core::mem::size_of::<Option<PropertyKey>>()
-                    == core::mem::size_of::<Option<Value>>()
-            )
-        };
-        let bytes = (key.capacity() as usize).saturating_mul(core::mem::size_of::<Option<Value>>());
-        self.allocated_bytes = self.allocated_bytes.saturating_add(bytes);
+    fn count_allocation(&mut self, key: ElementArrayKey, count: usize) {
+        self.allocated_bytes = self.allocated_bytes.saturating_add(key.block_size(count));
     }
 
+    /// Add a block for `count` values which starts with the given ones.
     fn push_values(
         &mut self,
         key: ElementArrayKey,
+        count: usize,
         source: &[Option<Value>],
         descriptors: Option<AHashMap<u32, ElementDescriptor<'static>>>,
     ) -> Result<ElementIndex<'static>, TryReserveError> {
-        debug_assert_eq!(
-            core::mem::size_of::<Option<[Option<Value>; 1]>>(),
-            core::mem::size_of::<[Option<Value>; 1]>()
-        );
-        self.count_allocation(key);
+        self.count_allocation(key, count);
         let ElementArrays {
             e2pow1,
             e2pow2,
@@ -1685,317 +1659,65 @@ impl ElementArrays {
                 assert!(source.is_empty() && descriptors.is_none());
                 Ok(ElementIndex::ZERO)
             }
-            ElementArrayKey::E1 => e2pow1.push(source, descriptors),
-            ElementArrayKey::E2 => e2pow2.push(source, descriptors),
-            ElementArrayKey::E3 => e2pow3.push(source, descriptors),
-            ElementArrayKey::E4 => e2pow4.push(source, descriptors),
-            ElementArrayKey::E6 => e2pow6.push(source, descriptors),
-            ElementArrayKey::E8 => e2pow8.push(source, descriptors),
-            ElementArrayKey::E10 => e2pow10.push(source, descriptors),
-            ElementArrayKey::E12 => e2pow12.push(source, descriptors),
-            ElementArrayKey::E16 => e2pow16.push(source, descriptors),
-            ElementArrayKey::E24 => e2pow24.push(source, descriptors),
-            ElementArrayKey::E32 => e2pow32.push(source, descriptors),
+            ElementArrayKey::E1 => e2pow1.push(count, source, descriptors),
+            ElementArrayKey::E2 => e2pow2.push(count, source, descriptors),
+            ElementArrayKey::E3 => e2pow3.push(count, source, descriptors),
+            ElementArrayKey::E4 => e2pow4.push(count, source, descriptors),
+            ElementArrayKey::E6 => e2pow6.push(count, source, descriptors),
+            ElementArrayKey::E8 => e2pow8.push(count, source, descriptors),
+            ElementArrayKey::E10 => e2pow10.push(count, source, descriptors),
+            ElementArrayKey::E12 => e2pow12.push(count, source, descriptors),
+            ElementArrayKey::E16 => e2pow16.push(count, source, descriptors),
+            ElementArrayKey::E24 => e2pow24.push(count, source, descriptors),
+            ElementArrayKey::E32 => e2pow32.push(count, source, descriptors),
         }
     }
 
-    fn reserve_elements(
+    /// Give a block room for `needed` values, while its capacity class stays
+    /// the same.
+    fn grow_values(
         &mut self,
-        elements_vector: &mut ElementsVector,
-        new_len: u32,
+        cap: ElementArrayKey,
+        index: ElementIndex,
+        needed: usize,
     ) -> Result<(), TryReserveError> {
-        if new_len <= elements_vector.cap.capacity() {
-            // Already big enough, no need to grow
-            return Ok(());
-        }
-        self.reserve_elements_raw(
-            &mut elements_vector.elements_index,
-            &mut elements_vector.cap,
-            elements_vector.len,
-            new_len,
-        )
-    }
-
-    pub(crate) fn reserve_elements_raw(
-        &mut self,
-        index: &mut ElementIndex,
-        cap: &mut ElementArrayKey,
-        old_len: u32,
-        new_len: u32,
-    ) -> Result<(), TryReserveError> {
-        let new_key = ElementArrayKey::from(new_len);
-        assert_ne!(new_key, *cap);
-        self.count_allocation(new_key);
-        let ElementArrays {
-            e2pow1,
-            e2pow2,
-            e2pow3,
-            e2pow4,
-            e2pow6,
-            e2pow8,
-            e2pow10,
-            e2pow12,
-            e2pow16,
-            e2pow24,
-            e2pow32,
-            ..
-        } = self;
-        let new_index = match new_key {
-            ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                // 0 <= elements_vector.cap for all possible values.
-                unreachable!();
-            }
-            ElementArrayKey::E1 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => {
-                        unreachable!()
-                    }
-                    ElementArrayKey::E2 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E3 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E4 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E6 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E8 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E10 => e2pow10.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E12 => e2pow12.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E16 => e2pow16.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E24 => e2pow24.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E32 => e2pow32.get_descriptors_and_values_raw(*index, old_len),
-                };
-                e2pow1.push(source, descriptors.cloned())
-            }
-            ElementArrayKey::E2 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => e2pow1.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E2 => {
-                        unreachable!()
-                    }
-                    ElementArrayKey::E3 => e2pow3.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E4 => e2pow4.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E6 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E8 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E10 => e2pow10.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E12 => e2pow12.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E16 => e2pow16.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E24 => e2pow24.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E32 => e2pow32.get_descriptors_and_values_raw(*index, old_len),
-                };
-                e2pow2.push(source, descriptors.cloned())
-            }
-            ElementArrayKey::E3 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => e2pow1.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E2 => e2pow2.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E3 => {
-                        unreachable!()
-                    }
-                    ElementArrayKey::E4 => e2pow4.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E6 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E8 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E10 => e2pow10.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E12 => e2pow12.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E16 => e2pow16.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E24 => e2pow24.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E32 => e2pow32.get_descriptors_and_values_raw(*index, old_len),
-                };
-                e2pow3.push(source, descriptors.cloned())
-            }
-            ElementArrayKey::E4 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => e2pow1.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E2 => e2pow2.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E3 => e2pow3.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E4 => unreachable!(),
-                    ElementArrayKey::E6 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E8 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E10 => e2pow10.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E12 => e2pow12.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E16 => e2pow16.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E24 => e2pow24.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E32 => e2pow32.get_descriptors_and_values_raw(*index, old_len),
-                };
-                e2pow4.push(source, descriptors.cloned())
-            }
-            ElementArrayKey::E6 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => e2pow1.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E2 => e2pow2.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E3 => e2pow3.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E4 => e2pow4.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E6 => unreachable!(),
-                    ElementArrayKey::E8 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E10 => e2pow10.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E12 => e2pow12.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E16 => e2pow16.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E24 => e2pow24.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E32 => e2pow32.get_descriptors_and_values_raw(*index, old_len),
-                };
-                e2pow6.push(source, descriptors.cloned())
-            }
-            ElementArrayKey::E8 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => e2pow1.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E2 => e2pow2.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E3 => e2pow3.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E4 => e2pow4.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E6 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E8 => unreachable!(),
-                    ElementArrayKey::E10 => e2pow10.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E12 => e2pow12.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E16 => e2pow16.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E24 => e2pow24.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E32 => e2pow32.get_descriptors_and_values_raw(*index, old_len),
-                };
-                e2pow8.push(source, descriptors.cloned())
-            }
-            ElementArrayKey::E10 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => e2pow1.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E2 => e2pow2.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E3 => e2pow3.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E4 => e2pow4.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E6 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E8 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E10 => unreachable!(),
-                    ElementArrayKey::E12 => e2pow12.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E16 => e2pow16.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E24 => e2pow24.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E32 => e2pow32.get_descriptors_and_values_raw(*index, old_len),
-                };
-                e2pow10.push(source, descriptors.cloned())
-            }
-            ElementArrayKey::E12 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => e2pow1.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E2 => e2pow2.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E3 => e2pow3.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E4 => e2pow4.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E6 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E8 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E10 => e2pow10.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E12 => unreachable!(),
-                    ElementArrayKey::E16 => e2pow16.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E24 => e2pow24.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E32 => e2pow32.get_descriptors_and_values_raw(*index, old_len),
-                };
-                e2pow12.push(source, descriptors.cloned())
-            }
-            ElementArrayKey::E16 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => e2pow1.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E2 => e2pow2.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E3 => e2pow3.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E4 => e2pow4.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E6 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E8 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E10 => e2pow10.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E12 => e2pow12.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E16 => unreachable!(),
-                    ElementArrayKey::E24 => e2pow24.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E32 => e2pow32.get_descriptors_and_values_raw(*index, old_len),
-                };
-                e2pow16.push(source, descriptors.cloned())
-            }
-            ElementArrayKey::E24 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => e2pow1.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E2 => e2pow2.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E3 => e2pow3.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E4 => e2pow4.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E6 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E8 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E10 => e2pow10.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E12 => e2pow12.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E16 => e2pow16.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E24 => unreachable!(),
-                    ElementArrayKey::E32 => e2pow32.get_descriptors_and_values_raw(*index, old_len),
-                };
-                e2pow24.push(source, descriptors.cloned())
-            }
-            ElementArrayKey::E32 => {
-                let ElementStorageRef {
-                    values: source,
-                    descriptors,
-                } = match cap {
-                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
-                        ElementStorageRef::EMPTY
-                    }
-                    ElementArrayKey::E1 => e2pow1.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E2 => e2pow2.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E3 => e2pow3.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E4 => e2pow4.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E6 => e2pow6.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E8 => e2pow8.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E10 => e2pow10.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E12 => e2pow12.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E16 => e2pow16.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E24 => e2pow24.get_descriptors_and_values_raw(*index, old_len),
-                    ElementArrayKey::E32 => unreachable!(),
-                };
-                e2pow32.push(source, descriptors.cloned())
-            }
+        let index = index.get_index();
+        let block = match cap {
+            ElementArrayKey::E16 => &mut self.e2pow16.values[index],
+            ElementArrayKey::E24 => &mut self.e2pow24.values[index],
+            ElementArrayKey::E32 => &mut self.e2pow32.values[index],
+            _ => return Ok(()),
         };
-        *index = new_index?;
-        *cap = new_key;
+        let slots = block.len();
+        if needed > slots {
+            let count = cap.slots_after_growth(slots, needed);
+            grow_vector(block, count)?;
+            self.count_allocation(cap, count - slots);
+        }
+        Ok(())
+    }
+
+    /// Give a block room for `needed` keys, while its capacity class stays the
+    /// same.
+    fn grow_keys(
+        &mut self,
+        cap: ElementArrayKey,
+        index: PropertyKeyIndex,
+        needed: usize,
+    ) -> Result<(), TryReserveError> {
+        let index = index.get_index();
+        let block = match cap {
+            ElementArrayKey::E16 => &mut self.k2pow16.keys[index],
+            ElementArrayKey::E24 => &mut self.k2pow24.keys[index],
+            ElementArrayKey::E32 => &mut self.k2pow32.keys[index],
+            _ => return Ok(()),
+        };
+        let slots = block.len();
+        if needed > slots {
+            let count = cap.slots_after_growth(slots, needed);
+            grow_vector(block, count)?;
+            self.count_allocation(cap, count - slots);
+        }
         Ok(())
     }
 
@@ -2011,28 +1733,23 @@ impl ElementArrays {
             .expect("Ridiculous amount of keys");
         let new_cap = ElementArrayKey::from(new_len);
         if new_cap == *cap {
-            return Ok(());
+            return self.grow_keys(new_cap, *index, new_len as usize);
         }
-        let new_index = self.copy_keys_between_classes(*cap, *index, new_cap, old_len);
-        *index = new_index?;
+        let count = new_cap.slots_after_growth(old_len as usize, new_len as usize);
+        *index = self.copy_keys_between_classes(*cap, *index, new_cap, count, old_len, None)?;
         *cap = new_cap;
         Ok(())
     }
 
+    /// Allocate storage with room for the given number of values. None of them
+    /// are set yet.
     pub(crate) fn allocate_elements_with_length(
         &mut self,
         length: usize,
     ) -> Result<ElementsVector<'static>, TryReserveError> {
         let cap = ElementArrayKey::from(length);
-        Self::allocate_elements_with_capacity(self, cap)
-    }
-
-    pub(crate) fn allocate_elements_with_capacity(
-        &mut self,
-        cap: ElementArrayKey,
-    ) -> Result<ElementsVector<'static>, TryReserveError> {
         Ok(ElementsVector {
-            elements_index: self.push_values(cap, &[], None)?,
+            elements_index: self.push_values(cap, length, &[], None)?,
             cap,
             len: 0,
             len_writable: true,
@@ -2047,7 +1764,7 @@ impl ElementArrays {
     ) -> Result<ElementsVector<'static>, TryReserveError> {
         let cap = ElementArrayKey::from(length);
         let len = length as u32;
-        let elements_index = self.push_values(cap, values, descriptors)?;
+        let elements_index = self.push_values(cap, length, values, descriptors)?;
         Ok(ElementsVector {
             elements_index,
             cap,
@@ -2062,7 +1779,7 @@ impl ElementArrays {
         capacity: usize,
     ) -> Result<(ElementArrayKey, PropertyKeyIndex<'static>), TryReserveError> {
         let key = ElementArrayKey::from(capacity);
-        self.count_allocation(key);
+        self.count_allocation(key, capacity);
         let Self {
             k2pow1,
             k2pow2,
@@ -2079,17 +1796,17 @@ impl ElementArrays {
         } = self;
         let index = match key {
             ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => PropertyKeyIndex::ZERO,
-            ElementArrayKey::E1 => k2pow1.push(&[])?,
-            ElementArrayKey::E2 => k2pow2.push(&[])?,
-            ElementArrayKey::E3 => k2pow3.push(&[])?,
-            ElementArrayKey::E4 => k2pow4.push(&[])?,
-            ElementArrayKey::E6 => k2pow6.push(&[])?,
-            ElementArrayKey::E8 => k2pow8.push(&[])?,
-            ElementArrayKey::E10 => k2pow10.push(&[])?,
-            ElementArrayKey::E12 => k2pow12.push(&[])?,
-            ElementArrayKey::E16 => k2pow16.push(&[])?,
-            ElementArrayKey::E24 => k2pow24.push(&[])?,
-            ElementArrayKey::E32 => k2pow32.push(&[])?,
+            ElementArrayKey::E1 => k2pow1.push(capacity, &[])?,
+            ElementArrayKey::E2 => k2pow2.push(capacity, &[])?,
+            ElementArrayKey::E3 => k2pow3.push(capacity, &[])?,
+            ElementArrayKey::E4 => k2pow4.push(capacity, &[])?,
+            ElementArrayKey::E6 => k2pow6.push(capacity, &[])?,
+            ElementArrayKey::E8 => k2pow8.push(capacity, &[])?,
+            ElementArrayKey::E10 => k2pow10.push(capacity, &[])?,
+            ElementArrayKey::E12 => k2pow12.push(capacity, &[])?,
+            ElementArrayKey::E16 => k2pow16.push(capacity, &[])?,
+            ElementArrayKey::E24 => k2pow24.push(capacity, &[])?,
+            ElementArrayKey::E32 => k2pow32.push(capacity, &[])?,
         };
         Ok((key, index))
     }
@@ -2103,58 +1820,11 @@ impl ElementArrays {
         key: PropertyKey<'a>,
     ) -> Result<(ElementArrayKey, PropertyKeyIndex<'a>), TryReserveError> {
         let new_len = len.checked_add(1).expect("Ridiculous amount of keys");
-        let (new_cap, new_key) = self.copy_keys_with_capacity(new_len as usize, cap, index, len)?;
-        let Self {
-            k2pow1,
-            k2pow2,
-            k2pow3,
-            k2pow4,
-            k2pow6,
-            k2pow8,
-            k2pow10,
-            k2pow12,
-            k2pow16,
-            k2pow24,
-            k2pow32,
-            ..
-        } = self;
-        match new_cap {
-            ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
-            ElementArrayKey::E1 => {
-                k2pow1.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-            ElementArrayKey::E2 => {
-                k2pow2.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-            ElementArrayKey::E3 => {
-                k2pow3.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-            ElementArrayKey::E4 => {
-                k2pow4.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-            ElementArrayKey::E6 => {
-                k2pow6.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-            ElementArrayKey::E8 => {
-                k2pow8.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-            ElementArrayKey::E10 => {
-                k2pow10.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-            ElementArrayKey::E12 => {
-                k2pow12.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-            ElementArrayKey::E16 => {
-                k2pow16.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-            ElementArrayKey::E24 => {
-                k2pow24.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-            ElementArrayKey::E32 => {
-                k2pow32.get_uninit(new_key)[len as usize] = Some(key.unbind());
-            }
-        }
-        Ok((new_cap, new_key))
+        let capacity =
+            ElementArrayKey::from(new_len).slots_after_growth(len as usize, new_len as usize);
+        let (new_cap, new_index) = self.copy_keys_with_capacity(capacity, cap, index, len)?;
+        self.get_keys_uninit_raw(new_cap, new_index)[len as usize] = Some(key.unbind());
+        Ok((new_cap, new_index))
     }
 
     /// Mutate a property key storage by removing a key at index.
@@ -2227,44 +1897,20 @@ impl ElementArrays {
         len: &mut u32,
         key: PropertyKey,
     ) -> Result<(), TryReserveError> {
-        let Self {
-            k2pow1,
-            k2pow2,
-            k2pow3,
-            k2pow4,
-            k2pow6,
-            k2pow8,
-            k2pow10,
-            k2pow12,
-            k2pow16,
-            k2pow24,
-            k2pow32,
-            ..
-        } = self;
-        let new_cap = ElementArrayKey::from(len.checked_add(1).expect("Ridiculous amount of keys"));
-        if new_cap.capacity() <= cap.capacity() {
+        let new_len = len.checked_add(1).expect("Ridiculous amount of keys");
+        if new_len <= cap.capacity() {
             // We're within our capacity, mutate directly.
-            match cap {
-                ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
-                ElementArrayKey::E1 => unsafe { k2pow1.push_key(*index, *len, key) },
-                ElementArrayKey::E2 => unsafe { k2pow2.push_key(*index, *len, key) },
-                ElementArrayKey::E3 => unsafe { k2pow3.push_key(*index, *len, key) },
-                ElementArrayKey::E4 => unsafe { k2pow4.push_key(*index, *len, key) },
-                ElementArrayKey::E6 => unsafe { k2pow6.push_key(*index, *len, key) },
-                ElementArrayKey::E8 => unsafe { k2pow8.push_key(*index, *len, key) },
-                ElementArrayKey::E10 => unsafe { k2pow10.push_key(*index, *len, key) },
-                ElementArrayKey::E12 => unsafe { k2pow12.push_key(*index, *len, key) },
-                ElementArrayKey::E16 => unsafe { k2pow16.push_key(*index, *len, key) },
-                ElementArrayKey::E24 => unsafe { k2pow24.push_key(*index, *len, key) },
-                ElementArrayKey::E32 => unsafe { k2pow32.push_key(*index, *len, key) },
-            }
+            self.grow_keys(*cap, *index, new_len as usize)?;
+            let slot = &mut self.get_keys_uninit_raw(*cap, *index)[*len as usize];
+            debug_assert!(slot.is_none());
+            *slot = Some(key.unbind());
         } else {
             // We need to grow our backing store.
             let (new_cap, new_index) = self.copy_keys_with_addition(*cap, *index, *len, key)?;
             *cap = new_cap;
             *index = new_index.unbind();
         }
-        *len += 1;
+        *len = new_len;
         Ok(())
     }
 
@@ -2280,8 +1926,21 @@ impl ElementArrays {
             debug_assert_eq!(removal_index, 0);
             return Ok((ElementArrayKey::Empty, PropertyKeyIndex::ZERO));
         }
-        let new_cap = ElementArrayKey::from(len.wrapping_sub(1));
-        self.count_allocation(new_cap);
+        let new_len = len as usize - 1;
+        let new_cap = ElementArrayKey::from(new_len);
+        if new_cap != cap {
+            let new_index = self.copy_keys_between_classes(
+                cap,
+                index,
+                new_cap,
+                new_len,
+                len,
+                Some(removal_index),
+            )?;
+            return Ok((new_cap, new_index));
+        }
+        // No change in capacity.
+        self.count_allocation(new_cap, len as usize);
         let Self {
             k2pow1,
             k2pow2,
@@ -2296,143 +1955,19 @@ impl ElementArrays {
             k2pow32,
             ..
         } = self;
-        let new_index = if new_cap == cap {
-            // No change in capacity.
-            match new_cap {
-                ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
-                ElementArrayKey::E1 => k2pow1.push_within_with_removal(index, len, removal_index),
-                ElementArrayKey::E2 => k2pow2.push_within_with_removal(index, len, removal_index),
-                ElementArrayKey::E3 => k2pow3.push_within_with_removal(index, len, removal_index),
-                ElementArrayKey::E4 => k2pow4.push_within_with_removal(index, len, removal_index),
-                ElementArrayKey::E6 => k2pow6.push_within_with_removal(index, len, removal_index),
-                ElementArrayKey::E8 => k2pow8.push_within_with_removal(index, len, removal_index),
-                ElementArrayKey::E10 => k2pow10.push_within_with_removal(index, len, removal_index),
-                ElementArrayKey::E12 => k2pow12.push_within_with_removal(index, len, removal_index),
-                ElementArrayKey::E16 => k2pow16.push_within_with_removal(index, len, removal_index),
-                ElementArrayKey::E24 => k2pow24.push_within_with_removal(index, len, removal_index),
-                ElementArrayKey::E32 => k2pow32.push_within_with_removal(index, len, removal_index),
-            }
-        } else {
-            // Change in capacity.
-            match new_cap {
-                ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
-                ElementArrayKey::E1 => {
-                    let source = match cap {
-                        ElementArrayKey::E2 => k2pow2.get_raw(index, len),
-                        ElementArrayKey::E3 => k2pow3.get_raw(index, len),
-                        ElementArrayKey::E4 => k2pow4.get_raw(index, len),
-                        ElementArrayKey::E6 => k2pow6.get_raw(index, len),
-                        ElementArrayKey::E8 => k2pow8.get_raw(index, len),
-                        ElementArrayKey::E10 => k2pow10.get_raw(index, len),
-                        ElementArrayKey::E12 => k2pow12.get_raw(index, len),
-                        ElementArrayKey::E16 => k2pow16.get_raw(index, len),
-                        ElementArrayKey::E24 => k2pow24.get_raw(index, len),
-                        ElementArrayKey::E32 => k2pow32.get_raw(index, len),
-                        _ => unreachable!(),
-                    };
-                    k2pow1.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E2 => {
-                    let source = match cap {
-                        ElementArrayKey::E3 => k2pow3.get_raw(index, len),
-                        ElementArrayKey::E4 => k2pow4.get_raw(index, len),
-                        ElementArrayKey::E6 => k2pow6.get_raw(index, len),
-                        ElementArrayKey::E8 => k2pow8.get_raw(index, len),
-                        ElementArrayKey::E10 => k2pow10.get_raw(index, len),
-                        ElementArrayKey::E12 => k2pow12.get_raw(index, len),
-                        ElementArrayKey::E16 => k2pow16.get_raw(index, len),
-                        ElementArrayKey::E24 => k2pow24.get_raw(index, len),
-                        ElementArrayKey::E32 => k2pow32.get_raw(index, len),
-                        _ => unreachable!(),
-                    };
-                    k2pow2.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E3 => {
-                    let source = match cap {
-                        ElementArrayKey::E4 => k2pow4.get_raw(index, len),
-                        ElementArrayKey::E6 => k2pow6.get_raw(index, len),
-                        ElementArrayKey::E8 => k2pow8.get_raw(index, len),
-                        ElementArrayKey::E10 => k2pow10.get_raw(index, len),
-                        ElementArrayKey::E12 => k2pow12.get_raw(index, len),
-                        ElementArrayKey::E16 => k2pow16.get_raw(index, len),
-                        ElementArrayKey::E24 => k2pow24.get_raw(index, len),
-                        ElementArrayKey::E32 => k2pow32.get_raw(index, len),
-                        _ => unreachable!(),
-                    };
-                    k2pow3.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E4 => {
-                    let source = match cap {
-                        ElementArrayKey::E6 => k2pow6.get_raw(index, len),
-                        ElementArrayKey::E8 => k2pow8.get_raw(index, len),
-                        ElementArrayKey::E10 => k2pow10.get_raw(index, len),
-                        ElementArrayKey::E12 => k2pow12.get_raw(index, len),
-                        ElementArrayKey::E16 => k2pow16.get_raw(index, len),
-                        ElementArrayKey::E24 => k2pow24.get_raw(index, len),
-                        ElementArrayKey::E32 => k2pow32.get_raw(index, len),
-                        _ => unreachable!(),
-                    };
-                    k2pow4.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E6 => {
-                    let source = match cap {
-                        ElementArrayKey::E8 => k2pow8.get_raw(index, len),
-                        ElementArrayKey::E10 => k2pow10.get_raw(index, len),
-                        ElementArrayKey::E12 => k2pow12.get_raw(index, len),
-                        ElementArrayKey::E16 => k2pow16.get_raw(index, len),
-                        ElementArrayKey::E24 => k2pow24.get_raw(index, len),
-                        ElementArrayKey::E32 => k2pow32.get_raw(index, len),
-                        _ => unreachable!(),
-                    };
-                    k2pow6.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E8 => {
-                    let source = match cap {
-                        ElementArrayKey::E10 => k2pow10.get_raw(index, len),
-                        ElementArrayKey::E12 => k2pow12.get_raw(index, len),
-                        ElementArrayKey::E16 => k2pow16.get_raw(index, len),
-                        ElementArrayKey::E24 => k2pow24.get_raw(index, len),
-                        ElementArrayKey::E32 => k2pow32.get_raw(index, len),
-                        _ => unreachable!(),
-                    };
-                    k2pow8.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E10 => {
-                    let source = match cap {
-                        ElementArrayKey::E12 => k2pow12.get_raw(index, len),
-                        ElementArrayKey::E16 => k2pow16.get_raw(index, len),
-                        ElementArrayKey::E24 => k2pow24.get_raw(index, len),
-                        ElementArrayKey::E32 => k2pow32.get_raw(index, len),
-                        _ => unreachable!(),
-                    };
-                    k2pow10.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E12 => {
-                    let source = match cap {
-                        ElementArrayKey::E16 => k2pow16.get_raw(index, len),
-                        ElementArrayKey::E24 => k2pow24.get_raw(index, len),
-                        ElementArrayKey::E32 => k2pow32.get_raw(index, len),
-                        _ => unreachable!(),
-                    };
-                    k2pow12.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E16 => {
-                    let source = match cap {
-                        ElementArrayKey::E24 => k2pow24.get_raw(index, len),
-                        ElementArrayKey::E32 => k2pow32.get_raw(index, len),
-                        _ => unreachable!(),
-                    };
-                    k2pow16.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E24 => {
-                    let source = match cap {
-                        ElementArrayKey::E32 => k2pow32.get_raw(index, len),
-                        _ => unreachable!(),
-                    };
-                    k2pow24.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E32 => unreachable!(),
-            }
+        let new_index = match new_cap {
+            ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
+            ElementArrayKey::E1 => k2pow1.push_within_with_removal(index, len, removal_index),
+            ElementArrayKey::E2 => k2pow2.push_within_with_removal(index, len, removal_index),
+            ElementArrayKey::E3 => k2pow3.push_within_with_removal(index, len, removal_index),
+            ElementArrayKey::E4 => k2pow4.push_within_with_removal(index, len, removal_index),
+            ElementArrayKey::E6 => k2pow6.push_within_with_removal(index, len, removal_index),
+            ElementArrayKey::E8 => k2pow8.push_within_with_removal(index, len, removal_index),
+            ElementArrayKey::E10 => k2pow10.push_within_with_removal(index, len, removal_index),
+            ElementArrayKey::E12 => k2pow12.push_within_with_removal(index, len, removal_index),
+            ElementArrayKey::E16 => k2pow16.push_within_with_removal(index, len, removal_index),
+            ElementArrayKey::E24 => k2pow24.push_within_with_removal(index, len, removal_index),
+            ElementArrayKey::E32 => k2pow32.push_within_with_removal(index, len, removal_index),
         };
         Ok((new_cap, new_index?))
     }
@@ -2453,7 +1988,7 @@ impl ElementArrays {
         let new_cap = ElementArrayKey::from(capacity);
         let new_index = if new_cap == cap {
             // No change in capacity.
-            self.count_allocation(new_cap);
+            self.count_allocation(new_cap, capacity);
             let Self {
                 k2pow1,
                 k2pow2,
@@ -2470,25 +2005,27 @@ impl ElementArrays {
             } = self;
             match new_cap {
                 ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
-                ElementArrayKey::E1 => k2pow1.push_within(index, len),
-                ElementArrayKey::E2 => k2pow2.push_within(index, len),
-                ElementArrayKey::E3 => k2pow3.push_within(index, len),
-                ElementArrayKey::E4 => k2pow4.push_within(index, len),
-                ElementArrayKey::E6 => k2pow6.push_within(index, len),
-                ElementArrayKey::E8 => k2pow8.push_within(index, len),
-                ElementArrayKey::E10 => k2pow10.push_within(index, len),
-                ElementArrayKey::E12 => k2pow12.push_within(index, len),
-                ElementArrayKey::E16 => k2pow16.push_within(index, len),
-                ElementArrayKey::E24 => k2pow24.push_within(index, len),
-                ElementArrayKey::E32 => k2pow32.push_within(index, len),
+                ElementArrayKey::E1 => k2pow1.push_within(capacity, index, len),
+                ElementArrayKey::E2 => k2pow2.push_within(capacity, index, len),
+                ElementArrayKey::E3 => k2pow3.push_within(capacity, index, len),
+                ElementArrayKey::E4 => k2pow4.push_within(capacity, index, len),
+                ElementArrayKey::E6 => k2pow6.push_within(capacity, index, len),
+                ElementArrayKey::E8 => k2pow8.push_within(capacity, index, len),
+                ElementArrayKey::E10 => k2pow10.push_within(capacity, index, len),
+                ElementArrayKey::E12 => k2pow12.push_within(capacity, index, len),
+                ElementArrayKey::E16 => k2pow16.push_within(capacity, index, len),
+                ElementArrayKey::E24 => k2pow24.push_within(capacity, index, len),
+                ElementArrayKey::E32 => k2pow32.push_within(capacity, index, len),
             }
         } else {
             // Change in capacity.
-            self.copy_keys_between_classes(cap, index, new_cap, len)
+            self.copy_keys_between_classes(cap, index, new_cap, capacity, len, None)
         };
         Ok((new_cap, new_index?))
     }
 
+    /// Copy the values into a block of a smaller capacity class, except for the
+    /// removed one.
     pub(crate) fn realloc_values_with_removal<'a>(
         &mut self,
         src_cap: ElementArrayKey,
@@ -2502,453 +2039,107 @@ impl ElementArrays {
             debug_assert_eq!(removal_index, 0);
             return Ok(ElementIndex::ZERO);
         }
+        self.copy_values_between_classes(
+            src_cap,
+            src_index,
+            dst_cap,
+            len as usize - 1,
+            len,
+            Some(removal_index),
+        )
+    }
 
-        if dst_cap == src_cap {
-            // No change in capacity.
-            panic!("Should not request realloc with same capacity");
-        } else {
-            // Change in capacity.
-            self.count_allocation(dst_cap);
-            let ElementArrays {
-                e2pow1,
-                e2pow2,
-                e2pow3,
-                e2pow4,
-                e2pow6,
-                e2pow8,
-                e2pow10,
-                e2pow12,
-                e2pow16,
-                e2pow24,
-                e2pow32,
-                ..
-            } = self;
-            match dst_cap {
-                ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
-                ElementArrayKey::E1 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E2 => {
-                            e2pow2.get_descriptors_and_values_raw(src_index, len)
+    /// Copy the first len values and their descriptors, except for the removed
+    /// one, into a block of another capacity class with room for `count`.
+    fn copy_values_between_classes(
+        &mut self,
+        cap: ElementArrayKey,
+        index: ElementIndex,
+        new_cap: ElementArrayKey,
+        count: usize,
+        len: u32,
+        removal_index: Option<u32>,
+    ) -> Result<ElementIndex<'static>, TryReserveError> {
+        assert_ne!(cap, new_cap);
+        self.count_allocation(new_cap, count);
+        // Each pool has a different type. Take the source borrow out of the
+        // destination set before borrowing the values.
+        macro_rules! copy_values {
+            ($($class:ident => $pool:ident),+ $(,)?) => {{
+                $(let mut $pool = Some(&mut self.$pool);)+
+                let source = match cap {
+                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => {
+                        ElementStorageRef::EMPTY
+                    }
+                    $(ElementArrayKey::$class => {
+                        $pool.take().unwrap().get_descriptors_and_values_raw(index, len)
+                    })+
+                };
+                match new_cap {
+                    ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
+                    $(ElementArrayKey::$class => {
+                        let pool = $pool.expect("distinct value classes");
+                        if let Some(removal_index) = removal_index {
+                            pool.push_with_removal(source, removal_index)
+                        } else {
+                            pool.push(count, source.values, source.descriptors.cloned())
                         }
-                        ElementArrayKey::E3 => {
-                            e2pow3.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E4 => {
-                            e2pow4.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E6 => {
-                            e2pow6.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E8 => {
-                            e2pow8.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E10 => {
-                            e2pow10.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E12 => {
-                            e2pow12.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E16 => {
-                            e2pow16.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E24 => {
-                            e2pow24.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E32 => {
-                            e2pow32.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow1.push_with_removal(source, removal_index)
+                    })+
                 }
-                ElementArrayKey::E2 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E1 => {
-                            e2pow1.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E3 => {
-                            e2pow3.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E4 => {
-                            e2pow4.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E6 => {
-                            e2pow6.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E8 => {
-                            e2pow8.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E10 => {
-                            e2pow10.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E12 => {
-                            e2pow12.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E16 => {
-                            e2pow16.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E24 => {
-                            e2pow24.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E32 => {
-                            e2pow32.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow2.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E3 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E1 => {
-                            e2pow1.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E2 => {
-                            e2pow2.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E4 => {
-                            e2pow4.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E6 => {
-                            e2pow6.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E8 => {
-                            e2pow8.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E10 => {
-                            e2pow10.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E12 => {
-                            e2pow12.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E16 => {
-                            e2pow16.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E24 => {
-                            e2pow24.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E32 => {
-                            e2pow32.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow3.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E4 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E1 => {
-                            e2pow1.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E2 => {
-                            e2pow2.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E3 => {
-                            e2pow3.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E6 => {
-                            e2pow6.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E8 => {
-                            e2pow8.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E10 => {
-                            e2pow10.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E12 => {
-                            e2pow12.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E16 => {
-                            e2pow16.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E24 => {
-                            e2pow24.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E32 => {
-                            e2pow32.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow4.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E6 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E1 => {
-                            e2pow1.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E2 => {
-                            e2pow2.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E3 => {
-                            e2pow3.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E4 => {
-                            e2pow4.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E8 => {
-                            e2pow8.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E10 => {
-                            e2pow10.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E12 => {
-                            e2pow12.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E16 => {
-                            e2pow16.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E24 => {
-                            e2pow24.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E32 => {
-                            e2pow32.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow6.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E8 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E1 => {
-                            e2pow1.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E2 => {
-                            e2pow2.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E3 => {
-                            e2pow3.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E4 => {
-                            e2pow4.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E6 => {
-                            e2pow6.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E10 => {
-                            e2pow10.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E12 => {
-                            e2pow12.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E16 => {
-                            e2pow16.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E24 => {
-                            e2pow24.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E32 => {
-                            e2pow32.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow8.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E10 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E1 => {
-                            e2pow1.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E2 => {
-                            e2pow2.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E3 => {
-                            e2pow3.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E4 => {
-                            e2pow4.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E6 => {
-                            e2pow6.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E8 => {
-                            e2pow8.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E12 => {
-                            e2pow12.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E16 => {
-                            e2pow16.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E24 => {
-                            e2pow24.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E32 => {
-                            e2pow32.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow10.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E12 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E1 => {
-                            e2pow1.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E2 => {
-                            e2pow2.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E3 => {
-                            e2pow3.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E4 => {
-                            e2pow4.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E6 => {
-                            e2pow6.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E8 => {
-                            e2pow8.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E10 => {
-                            e2pow10.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E16 => {
-                            e2pow16.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E24 => {
-                            e2pow24.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E32 => {
-                            e2pow32.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow12.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E16 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E1 => {
-                            e2pow1.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E2 => {
-                            e2pow2.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E3 => {
-                            e2pow3.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E4 => {
-                            e2pow4.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E6 => {
-                            e2pow6.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E8 => {
-                            e2pow8.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E10 => {
-                            e2pow10.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E12 => {
-                            e2pow12.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E24 => {
-                            e2pow24.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E32 => {
-                            e2pow32.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow16.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E24 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E1 => {
-                            e2pow1.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E2 => {
-                            e2pow2.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E3 => {
-                            e2pow3.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E4 => {
-                            e2pow4.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E6 => {
-                            e2pow6.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E8 => {
-                            e2pow8.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E10 => {
-                            e2pow10.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E12 => {
-                            e2pow12.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E16 => {
-                            e2pow16.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E32 => {
-                            e2pow32.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow24.push_with_removal(source, removal_index)
-                }
-                ElementArrayKey::E32 => {
-                    let source = match src_cap {
-                        ElementArrayKey::E1 => {
-                            e2pow1.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E2 => {
-                            e2pow2.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E3 => {
-                            e2pow3.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E4 => {
-                            e2pow4.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E6 => {
-                            e2pow6.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E8 => {
-                            e2pow8.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E10 => {
-                            e2pow10.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E12 => {
-                            e2pow12.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        ElementArrayKey::E16 => {
-                            e2pow16.get_descriptors_and_values_raw(src_index, len)
-                        }
-                        _ => unreachable!(),
-                    };
-                    e2pow32.push_with_removal(source, removal_index)
-                }
-            }
+            }};
+        }
+        copy_values! {
+            E1 => e2pow1,
+            E2 => e2pow2,
+            E3 => e2pow3,
+            E4 => e2pow4,
+            E6 => e2pow6,
+            E8 => e2pow8,
+            E10 => e2pow10,
+            E12 => e2pow12,
+            E16 => e2pow16,
+            E24 => e2pow24,
+            E32 => e2pow32,
         }
     }
 
-    /// Copy a key prefix between distinct storage classes. A branch of a
-    /// shared shape can need less space than its parent's backing allocation.
+    /// Copy the first len keys, except for the removed one, into a block of
+    /// another capacity class with room for `count`. A branch of a shared shape
+    /// can need less space than its parent's backing allocation.
     fn copy_keys_between_classes<'a>(
         &mut self,
         cap: ElementArrayKey,
         index: PropertyKeyIndex,
         new_cap: ElementArrayKey,
+        count: usize,
         len: u32,
+        removal_index: Option<usize>,
     ) -> Result<PropertyKeyIndex<'a>, TryReserveError> {
         debug_assert_ne!(cap, new_cap);
-        self.count_allocation(new_cap);
-        // Each pool has a different const-generic type. Take the source
-        // borrow out of the destination set before borrowing the prefix.
-        macro_rules! copy_prefix {
+        self.count_allocation(new_cap, count);
+        // Each pool has a different type. Take the source borrow out of the
+        // destination set before borrowing the keys.
+        macro_rules! copy_keys {
             ($($class:ident => $pool:ident),+ $(,)?) => {{
                 $(let mut $pool = Some(&mut self.$pool);)+
-                let prefix = match cap {
+                let source = match cap {
                     ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => &[],
                     $(ElementArrayKey::$class => $pool.take().unwrap().get_raw(index, len),)+
                 };
                 match new_cap {
                     ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => unreachable!(),
-                    $(ElementArrayKey::$class => $pool.expect("distinct key classes").push(prefix),)+
+                    $(ElementArrayKey::$class => {
+                        let pool = $pool.expect("distinct key classes");
+                        if let Some(removal_index) = removal_index {
+                            pool.push_with_removal(source, removal_index)
+                        } else {
+                            pool.push(count, source)
+                        }
+                    })+
                 }
             }};
         }
-        copy_prefix! {
+        copy_keys! {
             E1 => k2pow1,
             E2 => k2pow2,
             E3 => k2pow3,
@@ -3422,9 +2613,10 @@ impl ElementArrays {
     pub(crate) fn shallow_clone<'a>(
         &mut self,
         elements_vector: &ElementsVector<'a>,
-    ) -> ElementsVector<'a> {
-        let index = elements_vector.elements_index.get_index();
-        self.count_allocation(elements_vector.cap);
+    ) -> Result<ElementsVector<'a>, TryReserveError> {
+        let index = elements_vector.elements_index;
+        let len = elements_vector.len();
+        self.count_allocation(elements_vector.cap, len as usize);
         let ElementArrays {
             e2pow1,
             e2pow2,
@@ -3439,71 +2631,26 @@ impl ElementArrays {
             e2pow32,
             ..
         } = self;
-        let new_index = match elements_vector.cap {
+        let elements_index = match elements_vector.cap {
             ElementArrayKey::Empty | ElementArrayKey::EmptyIntrinsic => ElementIndex::ZERO,
-            ElementArrayKey::E1 => {
-                let elements = e2pow1;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
-            ElementArrayKey::E2 => {
-                let elements = e2pow2;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
-            ElementArrayKey::E3 => {
-                let elements = e2pow3;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
-            ElementArrayKey::E4 => {
-                let elements = e2pow4;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
-            ElementArrayKey::E6 => {
-                let elements = e2pow6;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
-            ElementArrayKey::E8 => {
-                let elements = e2pow8;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
-            ElementArrayKey::E10 => {
-                let elements = e2pow10;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
-            ElementArrayKey::E12 => {
-                let elements = e2pow12;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
-            ElementArrayKey::E16 => {
-                let elements = e2pow16;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
-            ElementArrayKey::E24 => {
-                let elements = e2pow24;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
-            ElementArrayKey::E32 => {
-                let elements = e2pow32;
-                elements.values.extend_from_within(index..index + 1);
-                ElementIndex::last_element_index(&elements.values)
-            }
+            ElementArrayKey::E1 => e2pow1.push_copy(index, len)?,
+            ElementArrayKey::E2 => e2pow2.push_copy(index, len)?,
+            ElementArrayKey::E3 => e2pow3.push_copy(index, len)?,
+            ElementArrayKey::E4 => e2pow4.push_copy(index, len)?,
+            ElementArrayKey::E6 => e2pow6.push_copy(index, len)?,
+            ElementArrayKey::E8 => e2pow8.push_copy(index, len)?,
+            ElementArrayKey::E10 => e2pow10.push_copy(index, len)?,
+            ElementArrayKey::E12 => e2pow12.push_copy(index, len)?,
+            ElementArrayKey::E16 => e2pow16.push_copy(index, len)?,
+            ElementArrayKey::E24 => e2pow24.push_copy(index, len)?,
+            ElementArrayKey::E32 => e2pow32.push_copy(index, len)?,
         };
-
-        ElementsVector {
+        Ok(ElementsVector {
             cap: elements_vector.cap,
-            elements_index: new_index,
-            len: elements_vector.len(),
+            elements_index,
+            len,
             len_writable: true,
-        }
+        })
     }
 }
 

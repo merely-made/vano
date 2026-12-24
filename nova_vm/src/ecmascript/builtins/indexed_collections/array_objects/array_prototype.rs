@@ -3572,8 +3572,12 @@ impl ArrayPrototype {
             // Fast path: Array is dense and contains no descriptors. No JS
             // functions can thus be called by to_reversed.
             if array.is_trivial(agent) && array.is_dense(agent) {
-                let array = array.unbind().bind(gc.into_nogc());
-                let cloned_array = array.to_cloned(agent);
+                let array = array.unbind();
+                let gc = gc.into_nogc();
+                let cloned_array = match array.bind(gc).to_cloned(agent) {
+                    Ok(array) => array,
+                    Err(err) => return Err(agent.throw_allocation_exception(err, gc)),
+                };
                 cloned_array.as_mut_slice(agent).reverse();
                 return Ok(cloned_array.into());
             }
@@ -4036,7 +4040,12 @@ impl ArrayPrototype {
                 ));
             }
             // Fast path: Set new value in cloned array.
-            let cloned_array = array.to_cloned(agent);
+            let cloned_array = match array.to_cloned(agent) {
+                Ok(array) => array,
+                Err(err) => {
+                    return Err(agent.throw_allocation_exception(err, gc.into_nogc()));
+                }
+            };
             cloned_array.as_mut_slice(agent)[actual_index as usize] = Some(value.unbind());
             return Ok(cloned_array.unbind().bind(gc.into_nogc()).into());
         }
