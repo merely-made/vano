@@ -205,6 +205,11 @@ fn closed_object_tests() {
 }
 
 #[test]
+fn array_from_async_tests() {
+    run_test_file("arrayFromAsync.test.js");
+}
+
+#[test]
 fn array_method_tests() {
     run_test_file("arrayMethods.test.js");
 }

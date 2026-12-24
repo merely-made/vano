@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use super::array_from_async;
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
@@ -33,6 +34,12 @@ impl Builtin for ArrayFrom {
     const BEHAVIOUR: Behaviour = Behaviour::Regular(ArrayConstructor::from);
     const LENGTH: u8 = 1;
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.from;
+}
+struct ArrayFromAsync;
+impl Builtin for ArrayFromAsync {
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(array_from_async);
+    const LENGTH: u8 = 1;
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.fromAsync;
 }
 struct ArrayIsArray;
 impl Builtin for ArrayIsArray {
@@ -559,9 +566,10 @@ impl ArrayConstructor {
         let array_prototype = intrinsics.array_prototype();
 
         BuiltinFunctionBuilder::new_intrinsic_constructor::<ArrayConstructor>(agent, realm)
-            .with_property_capacity(5)
+            .with_property_capacity(6)
             .with_prototype(function_prototype)
             .with_builtin_function_property::<ArrayFrom>()
+            .with_builtin_function_property::<ArrayFromAsync>()
             .with_builtin_function_property::<ArrayIsArray>()
             .with_builtin_function_property::<ArrayOf>()
             .with_prototype_property(array_prototype.into())

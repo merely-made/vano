@@ -4,8 +4,8 @@
 
 use crate::{
     ecmascript::{
-        AbstractModule, Agent, AsyncGenerator, AwaitReaction, DisposableStack, Function, Object,
-        Promise, Realm, ResultCapability, SourceTextModule,
+        AbstractModule, Agent, Array, ArrayFromAsyncStep, AsyncGenerator, AwaitReaction,
+        DisposableStack, Function, Object, Promise, Realm, ResultCapability, SourceTextModule,
     },
     engine::{Bindable, NoGcScope, bindable_handle},
     heap::{
@@ -48,6 +48,11 @@ pub(crate) enum PromiseReactionHandler<'a> {
     AsyncModule(SourceTextModule<'a>),
     /// Await in AsyncDisposableStack.prototype.disposeAsync.
     AsyncDisposal(DisposableStack<'a>),
+    /// Await in Array.fromAsync.
+    ArrayFromAsync {
+        variables: Array<'a>,
+        step: ArrayFromAsyncStep,
+    },
     DynamicImport {
         promise: Promise<'a>,
         module: AbstractModule<'a>,
@@ -73,6 +78,7 @@ impl PromiseReactionHandler<'_> {
             | Self::AsyncFromSyncIteratorClose(_)
             | Self::AsyncModule(_)
             | Self::AsyncDisposal(_)
+            | Self::ArrayFromAsync { .. }
             | Self::DynamicImport { .. }
             | Self::DynamicImportEvaluate { .. } => Some(agent.current_realm(gc)),
         }
@@ -89,6 +95,7 @@ impl HeapMarkAndSweep for PromiseReactionHandler<'static> {
             Self::AsyncFromSyncIteratorClose(object) => object.mark_values(queues),
             Self::AsyncModule(module) => module.mark_values(queues),
             Self::AsyncDisposal(stack) => stack.mark_values(queues),
+            Self::ArrayFromAsync { variables, step: _ } => variables.mark_values(queues),
             Self::DynamicImport { promise, module }
             | Self::DynamicImportEvaluate { promise, module } => {
                 promise.mark_values(queues);
@@ -109,6 +116,7 @@ impl HeapMarkAndSweep for PromiseReactionHandler<'static> {
             Self::AsyncFromSyncIteratorClose(object) => object.sweep_values(compactions),
             Self::AsyncModule(module) => module.sweep_values(compactions),
             Self::AsyncDisposal(stack) => stack.sweep_values(compactions),
+            Self::ArrayFromAsync { variables, step: _ } => variables.sweep_values(compactions),
             Self::DynamicImport { promise, module }
             | Self::DynamicImportEvaluate { promise, module } => {
                 promise.sweep_values(compactions);

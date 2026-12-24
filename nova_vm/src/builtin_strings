@@ -171,6 +171,7 @@ for
 forEach
 freeze
 from
+fromAsync
 #[cfg(feature = "array-buffer")]fromBase64
 #[cfg(feature = "temporal")]fromEpochNanoseconds
 #[cfg(feature = "temporal")]fromEpochMilliseconds

@@ -9,8 +9,9 @@ use crate::{
         Agent, ArgumentsList, Function, InnerJob, Job, JsError, JsResult, Object, Promise,
         PromiseCapability, PromiseReaction, PromiseReactionHandler, PromiseReactionType, Value,
         async_disposal_rejected, async_module_execution_fulfilled, async_module_execution_rejected,
-        call_function, continue_async_disposal, create_iter_result_object, get_function_realm,
-        import_get_module_namespace, iterator_close_with_error, link_and_evaluate,
+        call_function, continue_array_from_async, continue_async_disposal,
+        create_iter_result_object, get_function_realm, import_get_module_namespace,
+        iterator_close_with_error, link_and_evaluate,
     },
     engine::{Bindable, GcScope, Global, NoGcScope, Scopable},
     heap::ArenaAccess,
@@ -253,6 +254,15 @@ impl PromiseReactionJob {
                 }
                 return Ok(());
             }
+            PromiseReactionHandler::ArrayFromAsync { variables, step } => {
+                assert!(reaction_data.capability.is_none());
+                let result = match reaction_data.reaction_type {
+                    PromiseReactionType::Fulfill => Ok(argument.unbind()),
+                    PromiseReactionType::Reject => Err(JsError::new(argument.unbind())),
+                };
+                continue_array_from_async(agent, variables.unbind(), step, result, gc);
+                return Ok(());
+            }
             PromiseReactionHandler::DynamicImport { promise, module } => {
                 assert!(reaction_data.capability.is_none());
                 match reaction_data.reaction_type {
@@ -358,6 +368,7 @@ pub(crate) fn new_promise_reaction_job(
         | PromiseReactionHandler::AsyncFromSyncIteratorClose(_)
         | PromiseReactionHandler::AsyncModule(_)
         | PromiseReactionHandler::AsyncDisposal(_)
+        | PromiseReactionHandler::ArrayFromAsync { .. }
         | PromiseReactionHandler::DynamicImport { .. }
         | PromiseReactionHandler::DynamicImportEvaluate { .. } => reaction.get(agent).handler_realm,
         // 2. Let handlerRealm be null.
