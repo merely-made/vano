@@ -40,6 +40,21 @@ for (const [pattern, text, expected] of [
   [/\ud83d(?!\ude00)/, "😀😂", "2:\ud83d"],
   [/(?<\u{1d49c}>b)\k<\u{1d49c}>/, "abb", "1:bb,b"],
   [/(?<𝒜>b)\k<𝒜>/, "abb", "1:bb,b"],
+  [/(?<\u0061>b)\k<a>/, "abb", "1:bb,b"],
+  [/(?<a>b)\k<\u{61}>/u, "abb", "1:bb,b"],
+  [/(?<\ud835\udc9c>b)\k<𝒜>/, "abb", "1:bb,b"],
+  [/[\cA-+]+/, "x\x05*,", "1:\x05*"],
+  [/[\cA-\cC]/u, "\x04\x02", "1:\x02"],
+  [/[\c1]/, "1\x11", "1:\x11"],
+  [/[\c*]+/, "ab*\\c", "2:*\\c"],
+  [/[\b]/, "b\b", "1:\b"],
+  [/[\b]/v, "b\b", "1:\b"],
+  [/[[\b]\q{x\b}]+/v, "bx\b", "1:x\b"],
+  [/\ud83d\ud83d\udc38/u, "\ud83d🐸", "0:\ud83d🐸"],
+  [/\ud83d\u{dc38}/u, "🐸", "null"],
+  [/[\ud83d\u{dc38}]/u, "🐸\ud83d", "2:\ud83d"],
+  [/\ud83d\\/u, "\ud83d\\", "0:\ud83d\\"],
+  [/\ud83d+/u, "🐸\ud83d\ud83d", "2:\ud83d\ud83d"],
 ]) {
   for (const literal of [pattern, new RegExp(pattern.source, pattern.flags)]) {
     const found = show(literal.exec(text));

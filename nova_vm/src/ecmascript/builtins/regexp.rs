@@ -7,12 +7,14 @@ mod data;
 #[cfg(feature = "annex-b-regexp")]
 mod legacy_features;
 mod matcher;
+mod pattern_check;
 
 pub(crate) use abstract_operations::*;
 pub(crate) use data::*;
 #[cfg(feature = "annex-b-regexp")]
 pub(crate) use legacy_features::*;
 pub(crate) use matcher::*;
+pub(crate) use pattern_check::*;
 
 use crate::{
     ecmascript::{

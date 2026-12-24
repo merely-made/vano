@@ -4,10 +4,9 @@
 
 use std::ops::ControlFlow;
 
-use oxc_allocator::Allocator;
 use oxc_ast::ast::RegExpFlags;
-use oxc_regular_expression::{LiteralParser, Options};
 
+use super::check_pattern;
 #[cfg(feature = "annex-b-regexp")]
 use super::legacy_features::{RegExpOrigin, update_legacy_static_properties};
 use crate::{
@@ -221,42 +220,14 @@ pub(crate) fn reg_exp_initialize<'a>(
         Ok(f) => f.as_str().into(),
         Err(f) => f.to_string_lossy_(agent),
     };
-    let flags: Option<&str> = if f_str.is_empty() {
-        None
-    } else {
-        Some(f_str.as_ref())
-    };
-
-    let allocator = Allocator::new();
-    let pattern_text = p.to_string_lossy_(agent);
-    // Note: the parser accepts these when the pattern has the "u" or "v" flag.
-    let backslashes = pattern_text
-        .bytes()
-        .rev()
-        .take_while(|byte| *byte == b'\\')
-        .count();
-    if backslashes % 2 == 1 {
-        return Err(agent.throw_exception_with_static_message(
-            ExceptionType::SyntaxError,
-            "Invalid regular expression: \\ at end of pattern",
-            gc.into_nogc(),
-        ));
-    }
     // 13. Let parseResult be ParsePattern(patternText, u, v).
-    match LiteralParser::new(&allocator, &pattern_text, flags, Options::default()).parse() {
-        Ok(_) => {
-            // 15. Assert: parseResult is a Pattern Parse Node.
-        }
-        // 14. If parseResult is a non-empty List of SyntaxError objects,
-        Err(err) => {
-            // throw a SyntaxError exception.
-            return Err(agent.throw_exception(
-                ExceptionType::SyntaxError,
-                err.message.to_string(),
-                gc.into_nogc(),
-            ));
-        }
-    };
+    if let Err(message) = check_pattern(&p.to_string_lossy_(agent), &f_str) {
+        // 14. If parseResult is a non-empty List of SyntaxError objects, throw
+        //     a SyntaxError exception.
+        let message = message.into_owned();
+        return Err(agent.throw_exception(ExceptionType::SyntaxError, message, gc.into_nogc()));
+    }
+    // 15. Assert: parseResult is a Pattern Parse Node.
     let f = f.unwrap_or_else(|f| parse_flags(&f.to_string_lossy_(agent)).unwrap());
     // 18. Let capturingGroupsCount be CountLeftCapturingParensWithin(parseResult).
     // 19. Let rer be the RegExp Record { [[IgnoreCase]]: i, [[Multiline]]: m, [[DotAll]]: s, [[Unicode]]: u, [[UnicodeSets]]: v, [[CapturingGroupsCount]]: capturingGroupsCount }.

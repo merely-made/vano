@@ -13,10 +13,12 @@ use std::sync::Arc;
 use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast};
 use oxc_diagnostics::OxcDiagnostic;
-use oxc_parser::{ParseOptions, Parser, ParserReturn};
+use oxc_parser::{Parser, ParserReturn};
 use oxc_semantic::{AstNodes, NodeId, Scoping, SemanticBuilder, SemanticBuilderReturn};
 use oxc_span::{GetSpan, SourceType, Span};
 
+#[cfg(feature = "regexp")]
+use crate::ecmascript::check_pattern;
 use crate::{
     ecmascript::{HeapString, String, execution::Agent},
     engine::{Bindable, NoGcScope, bindable_handle},
@@ -54,10 +56,13 @@ impl SourceCodeType {
     }
 }
 
+/// Returns the early errors that the parser doesn't report.
+///
 /// The parser accepts decorators and the class member modifiers of TypeScript in
 /// every script. None of these can be evaluated, and ignoring them would change
-/// the meaning of the script.
-fn find_unsupported_syntax(
+/// the meaning of the script. The patterns of regular expression literals are
+/// checked here, in the same way as those given to the RegExp constructor.
+fn find_early_errors(
     nodes: &AstNodes,
     source_type: SourceCodeType,
     typescript: bool,
@@ -67,6 +72,13 @@ fn find_unsupported_syntax(
     nodes
         .iter()
         .filter_map(|node| match node.kind() {
+            #[cfg(feature = "regexp")]
+            AstKind::RegExpLiteral(literal) => {
+                let regex = &literal.regex;
+                check_pattern(&regex.pattern.text, &regex.flags.to_inline_string())
+                    .err()
+                    .map(|message| OxcDiagnostic::error(message).with_label(literal.span))
+            }
             AstKind::Decorator(decorator) => error("Decorators are not supported", decorator.span),
             AstKind::VariableDeclaration(declaration)
                 if declaration.kind.is_await() && !can_await(nodes, node.id(), source_type) =>
@@ -213,13 +225,6 @@ impl<'a> SourceCode<'a> {
         let mut allocator = Allocator::new();
         let is_direct_eval = matches!(source_type, SourceCodeType::Eval { direct: true, .. });
 
-        // A regular expression literal with an invalid pattern is an early
-        // error.
-        let parse_options = ParseOptions {
-            parse_regular_expression: true,
-            ..ParseOptions::default()
-        };
-
         let parser_result = match source_type {
             SourceCodeType::Script { strict } | SourceCodeType::Eval { strict, .. } => {
                 // Potentially strict script! We first parse and syntax check
@@ -228,9 +233,7 @@ impl<'a> SourceCode<'a> {
                 // strict, then we parse the script as a module which sets
                 // strict mode on.
                 let source_type = SourceType::script().with_typescript(typescript);
-                let sloppy_result = Parser::new(&allocator, &source_text, source_type)
-                    .with_options(parse_options)
-                    .parse();
+                let sloppy_result = Parser::new(&allocator, &source_text, source_type).parse();
                 if strict {
                     let ParserReturn {
                         errors: sloppy_errors,
@@ -270,9 +273,7 @@ impl<'a> SourceCode<'a> {
                     }
 
                     let source_type = SourceType::mjs().with_typescript(typescript);
-                    let strict_result = Parser::new(&allocator, &source_text, source_type)
-                        .with_options(parse_options)
-                        .parse();
+                    let strict_result = Parser::new(&allocator, &source_text, source_type).parse();
                     if strict_result.panicked {
                         let errors = strict_result.errors;
                         return Err(errors);
@@ -285,9 +286,7 @@ impl<'a> SourceCode<'a> {
             }
             SourceCodeType::Module => {
                 let source_type = SourceType::mjs().with_typescript(typescript);
-                Parser::new(&allocator, &source_text, source_type)
-                    .with_options(parse_options)
-                    .parse()
+                Parser::new(&allocator, &source_text, source_type).parse()
             }
         };
 
@@ -316,7 +315,7 @@ impl<'a> SourceCode<'a> {
             return Err(errors);
         }
         let (scoping, nodes) = semantic.into_scoping_and_nodes();
-        let errors = find_unsupported_syntax(&nodes, source_type, typescript);
+        let errors = find_early_errors(&nodes, source_type, typescript);
         if !errors.is_empty() {
             return Err(errors);
         }

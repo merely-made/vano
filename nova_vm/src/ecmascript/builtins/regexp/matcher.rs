@@ -121,10 +121,56 @@ fn is_full_unicode(flags: RegExpFlags) -> bool {
 fn characters(source: &Wtf8, flags: RegExpFlags) -> Vec<u32> {
     let characters = source.code_points().map(|c| c.to_u32()).collect();
     if is_full_unicode(flags) {
-        characters
+        code_points(characters, flags.contains(RegExpFlags::V))
     } else {
         code_units(characters)
     }
+}
+
+/// With the flags `u` and `v`, `regress` 0.12 looks for the second half of a
+/// surrogate pair behind every escaped first half, and loses its place when a
+/// different escape stands there: `/\ud83d\ud83d\udc38/u`. In the classes of
+/// the flag `v` it reads `\b` as a "b".
+fn code_points(characters: Vec<u32>, nested_classes: bool) -> Vec<u32> {
+    let [backslash, bracket, closing_bracket, brace, b, u] =
+        ['\\', '[', ']', '{', 'b', 'u'].map(u32::from);
+
+    let mut points = Vec::with_capacity(characters.len());
+    let mut class_depth = 0_usize;
+    let mut rest = characters.as_slice();
+    while let Some((&character, after)) = rest.split_first() {
+        rest = after;
+        points.push(character);
+        if character == bracket && nested_classes {
+            class_depth += 1;
+        } else if character == closing_bracket {
+            class_depth = class_depth.saturating_sub(1);
+        } else if character == backslash
+            && let Some((&escaped, after)) = rest.split_first()
+        {
+            rest = after;
+            if escaped == b && class_depth > 0 {
+                points.extend("x08".bytes().map(u32::from));
+            } else if escaped == u
+                && after.first() != Some(&brace)
+                && let mut code_point @ 0xd800..=0xdbff = escaped_code_point(after)
+            {
+                rest = &after[4..];
+                if let [first, second, third, second_half @ ..] = rest
+                    && (*first, *second) == (backslash, u)
+                    && *third != brace
+                    && let low @ 0xdc00..=0xdfff = escaped_code_point(&rest[2..])
+                {
+                    code_point = 0x10000 + ((code_point - 0xd800) << 10) + (low - 0xdc00);
+                    rest = &second_half[3..];
+                }
+                points.extend(format!("u{{{code_point:x}}}").bytes().map(u32::from));
+            } else {
+                points.push(escaped);
+            }
+        }
+    }
+    points
 }
 
 /// Without the flags `u` and `v` the characters of a pattern are code units:
