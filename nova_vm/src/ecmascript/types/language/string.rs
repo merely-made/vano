@@ -653,36 +653,6 @@ impl<'gc> String<'gc> {
         Self::SmallString(s)
     }
 
-    pub(crate) fn from_str_direct(
-        strings: &mut Vec<StringRecord>,
-        string_lookup_table: &mut HashTable<HeapString<'static>>,
-        string_hasher: &ahash::RandomState,
-        alloc_counter: &mut usize,
-        str: &str,
-        gc: NoGcScope<'gc, '_>,
-    ) -> Self {
-        if let Ok(value) = String::try_from(str) {
-            value.bind(gc)
-        } else {
-            let found =
-                Self::find_equal_string_direct(strings, string_lookup_table, string_hasher, str);
-            match found {
-                Ok(string) => string,
-                Err(hash) => {
-                    let data = StringRecord::from_str(str);
-                    // SAFETY: checked that the value is not found.
-                    String::String(unsafe {
-                        *alloc_counter += core::mem::size_of::<StringRecord>()
-                            + core::mem::size_of::<HeapString>()
-                            + data.external_bytes();
-                        Self::insert_string_with_hash(strings, string_lookup_table, data, hash)
-                    })
-                    .bind(gc)
-                }
-            }
-        }
-    }
-
     /// # Safety
     ///
     /// The string must not exist in the string lookup table or strings vector.
@@ -697,25 +667,6 @@ impl<'gc> String<'gc> {
         let s = HeapString(index);
         string_lookup_table.insert_unique(hash, s, |_| hash);
         s
-    }
-
-    /// Find existing heap String or return the strings hash.
-    fn find_equal_string_direct(
-        strings: &mut [StringRecord],
-        string_lookup_table: &mut HashTable<HeapString<'static>>,
-        string_hasher: &ahash::RandomState,
-        message: &str,
-    ) -> Result<String<'static>, u64> {
-        debug_assert!(message.len() > 7);
-        let message = Wtf8::from_str(message);
-        let hash = string_hasher.hash_one(message);
-        string_lookup_table
-            .find(hash, |s| {
-                let heap_str = strings[s.get_index()].as_wtf8();
-                heap_str == message
-            })
-            .map(|&s| s.into())
-            .ok_or(hash)
     }
 
     /// Create a [String] from an owned Rust [`String`].

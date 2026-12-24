@@ -20,10 +20,12 @@ pub(crate) use compile_context::*;
 
 use std::{convert::Infallible, ops::ControlFlow};
 
+use ahash::AHashSet;
+
 use super::{FunctionExpression, Instruction, SendableRef, executable::ArrowFunctionExpression};
 use crate::ecmascript::{
     BUILTIN_STRING_MEMORY, BigInt, ContainsExpression, LexicallyScopedDeclaration,
-    LexicallyScopedDeclarations, Number, String, Value, is_constant_declaration,
+    LexicallyScopedDeclarations, String, Value, is_constant_declaration,
 };
 #[cfg(feature = "typescript")]
 use crate::{ecmascript::ObjectShapeRecord, heap::CreateHeapData};
@@ -34,14 +36,14 @@ use crate::{
     },
     engine::{Bindable, NoGcScope},
 };
-use num_traits::Num;
 use oxc_ast::{AstKind, ast};
 use oxc_ecmascript::BoundNames;
 use oxc_semantic::{AstNodes, NodeId, ScopeFlags, ScopeId, Scoping, SymbolFlags};
 use oxc_span::GetSpan;
+use oxc_str::JSStr;
 use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 use template_literals::get_template_object;
-use wtf8::{CodePoint, Wtf8Buf};
+use wtf8::Wtf8Buf;
 
 /// Defines the compiled output of a place expression. Place expressions define
 /// a location in memory, instead of a concrete value. Examples are:
@@ -351,7 +353,10 @@ impl<'s, 'gc> Place<'s, 'gc> {
 impl<'gc> From<PropertyKey<'gc>> for Place<'_, 'gc> {
     #[inline]
     fn from(name: PropertyKey<'gc>) -> Self {
-        Self::Member { name: Some(name) }
+        Self::Member {
+            // Note: numbers don't benefit from caching.
+            name: (!matches!(name, PropertyKey::Integer(_))).then_some(name),
+        }
     }
 }
 
@@ -373,7 +378,7 @@ impl<'gc> ValueOutput<'gc> {
         }
     }
 
-    fn to_expression_key(self) -> Place<'static, 'gc> {
+    fn to_expression_key(self, ctx: &mut CompileContext<'_, '_, 'gc, '_>) -> Place<'static, 'gc> {
         match self {
             Self::Value => Place::Member { name: None },
             Self::Literal(p) => match p {
@@ -381,8 +386,12 @@ impl<'gc> ValueOutput<'gc> {
                 Primitive::Null => BUILTIN_STRING_MEMORY.null.to_property_key().into(),
                 Primitive::Boolean(true) => BUILTIN_STRING_MEMORY.r#true.to_property_key().into(),
                 Primitive::Boolean(false) => BUILTIN_STRING_MEMORY.r#false.to_property_key().into(),
-                Primitive::String(s) => PropertyKey::String(s).into(),
-                Primitive::SmallString(s) => PropertyKey::SmallString(s).into(),
+                Primitive::String(_) | Primitive::SmallString(_) => {
+                    let (agent, gc) = ctx.get_agent_and_gc();
+                    to_property_key_simple(agent, p, gc)
+                        .expect("a string is a property key")
+                        .into()
+                }
                 // Other members don't benefit from caching anyway.
                 _ => Place::Member { name: None },
             },
@@ -734,20 +743,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Boolea
 impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::BigIntLiteral<'s> {
     type Output = BigInt<'gc>;
     fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
-        // Drop out the trailing 'n' from BigInt literals.
-        let raw_str = self
-            .raw
-            .as_ref()
-            .expect("BigInt literal should have raw text")
-            .as_str();
-        let last_index = raw_str.len() - 1;
-        let (literal, radix) = match self.base {
-            oxc_syntax::number::BigintBase::Decimal => (&raw_str[..last_index], 10),
-            oxc_syntax::number::BigintBase::Binary => (&raw_str[2..last_index], 2),
-            oxc_syntax::number::BigintBase::Octal => (&raw_str[2..last_index], 8),
-            oxc_syntax::number::BigintBase::Hex => (&raw_str[2..last_index], 16),
-        };
-        let constant = ctx.create_bigint(literal, radix);
+        let constant = ctx.create_bigint(&self.value);
         ctx.add_instruction_with_constant(Instruction::StoreConstant, constant);
         constant
     }
@@ -761,56 +757,18 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::NullLi
     }
 }
 
-pub(crate) fn string_literal_to_wtf8<'a>(
+/// Create a String from a string of the syntax tree, which can contain lone
+/// surrogates.
+pub(crate) fn string_from_js_str<'a>(
     agent: &mut Agent,
-    string: &ast::StringLiteral,
+    string: JSStr,
     gc: NoGcScope<'a, '_>,
 ) -> String<'a> {
-    if string.lone_surrogates {
-        let mut buf = Wtf8Buf::with_capacity(string.value.len());
-        let mut str = string.value.as_str();
-        while let Some(replacement_character_index) = str.find("\u{FFFD}") {
-            // Lone surrogates are encoded as \u{FFFD}XXXX and \u{FFFD}
-            // itself is encoded as \u{FFFD}fffd: hence the fact that we
-            // found a replacement character means that we're guaranteed to
-            // have 7 bytes ahead of the replacement character index: 3 for
-            // the replacement character itself, 4 for the encoded bytes.
-
-            let (preceding, following) = str.split_at(replacement_character_index);
-            let (encoded_surrogate, rest) = following.split_at(7);
-
-            // First copy our preceding slice into the buffer.
-            if !preceding.is_empty() {
-                // SAFETY: we're working within our search buffer.
-                buf.push_str(preceding);
-            }
-            // Drop the replacement character from our str slice.
-            str = rest;
-            // Then split off the encoded bytes.
-            let encoded_bytes: &[u8; 7] = encoded_surrogate.as_bytes().first_chunk().unwrap();
-            fn char_code_to_u16(char_code: u8) -> u16 {
-                if char_code >= 97 {
-                    // 'a'..'f'
-                    (char_code - 87) as u16
-                } else {
-                    // '0'..'9'
-                    (char_code - 48) as u16
-                }
-            }
-            let value = (char_code_to_u16(encoded_bytes[3]) << 12)
-                + (char_code_to_u16(encoded_bytes[4]) << 8)
-                + (char_code_to_u16(encoded_bytes[5]) << 4)
-                + char_code_to_u16(encoded_bytes[6]);
-            // SAFETY: Value cannot be larger than 0xFFFF.
-            let code_point = unsafe { CodePoint::from_u32_unchecked(value as u32) };
-            buf.push(code_point);
-        }
-        if !str.is_empty() {
-            buf.push_str(str);
-        }
-        String::from_wtf8_buf(agent, buf, gc)
+    if let Some(string) = string.as_str() {
+        String::from_str(agent, string, gc)
     } else {
-        String::from_str(agent, string.value.as_str(), gc)
+        let code_units = string.encode_utf16().collect::<Vec<_>>();
+        String::from_wtf8_buf(agent, Wtf8Buf::from_ill_formed_utf16(&code_units), gc)
     }
 }
 
@@ -818,7 +776,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::String
     type Output = Primitive<'gc>;
     fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
         let (agent, gc) = ctx.get_agent_and_gc();
-        let constant = string_literal_to_wtf8(agent, self, gc);
+        let constant = string_from_js_str(agent, self.value, gc);
         ctx.add_instruction_with_constant(Instruction::StoreConstant, constant);
         constant.into()
     }
@@ -1359,33 +1317,54 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Functi
     }
 }
 
-fn create_object_with_shape<'s, 'gc>(
+/// `__proto__: value` in an object literal sets the prototype, also with quotes
+/// around the name.
+fn is_proto_setter(property: &ast::ObjectProperty) -> bool {
+    !property.shorthand && property.key.is_specific_literal_name("__proto__")
+}
+
+/// Get the names of an object literal's properties if they are all different
+/// and known at compile time. A property that sets the prototype has no name.
+fn get_constant_property_names<'s, 'gc>(
     expr: &'s ast::ObjectExpression<'s>,
     ctx: &mut CompileContext<'_, 's, 'gc, '_>,
+) -> Option<Vec<(Option<PropertyKey<'gc>>, &'s ast::Expression<'s>)>> {
+    if expr.properties.is_empty()
+        || !expr.properties.iter().all(|property| match property {
+            ast::ObjectPropertyKind::ObjectProperty(property) => {
+                !property.key.is_computed()
+                    && (!is_proto_setter(property) || property.value.is_null_or_undefined())
+            }
+            _ => false,
+        })
+    {
+        return None;
+    }
+    let mut names = AHashSet::with_capacity(expr.properties.len());
+    expr.properties
+        .iter()
+        .map(|property| {
+            let ast::ObjectPropertyKind::ObjectProperty(property) = property else {
+                return None;
+            };
+            if is_proto_setter(property) {
+                return Some((None, &property.value));
+            }
+            let name = ctx.create_literal_property_key(&property.key)?;
+            names.insert(name).then_some((Some(name), &property.value))
+        })
+        .collect()
+}
+
+fn create_object_with_shape<'s, 'gc>(
+    properties: Vec<(Option<PropertyKey<'gc>>, &'s ast::Expression<'s>)>,
+    ctx: &mut CompileContext<'_, 's, 'gc, '_>,
 ) -> Result<ValueOutput<'gc>, ExpressionError> {
-    let proto_prop = expr.properties.iter().find(|prop| {
-        let ast::ObjectPropertyKind::ObjectProperty(prop) = prop else {
-            unreachable!()
-        };
-        prop.key.is_specific_static_name("__proto__")
-            && prop.kind == ast::PropertyKind::Init
-            && !prop.shorthand
-    });
-    let prototype = if let Some(proto_prop) = proto_prop {
-        let ast::ObjectPropertyKind::ObjectProperty(proto_prop) = proto_prop else {
-            unreachable!()
-        };
-        if proto_prop.value.is_null() {
-            None
-        } else {
-            Some(
-                ctx.get_agent()
-                    .current_realm_record()
-                    .intrinsics()
-                    .object_prototype()
-                    .into(),
-            )
-        }
+    let has_null_prototype = properties
+        .iter()
+        .any(|(name, value)| name.is_none() && value.is_null());
+    let prototype = if has_null_prototype {
+        None
     } else {
         Some(
             ctx.get_agent()
@@ -1396,26 +1375,19 @@ fn create_object_with_shape<'s, 'gc>(
         )
     };
     let mut shape = ObjectShape::get_shape_for_prototype(ctx.get_agent_mut(), prototype);
-    let mut prop_values_on_stack: Vec<StackValue> = Vec::with_capacity(expr.properties.len());
-    for prop in expr.properties.iter() {
-        let ast::ObjectPropertyKind::ObjectProperty(prop) = prop else {
-            unreachable!()
-        };
-        if !prop.shorthand && prop.key.is_specific_static_name("__proto__") {
+    let mut prop_values_on_stack: Vec<StackValue> = Vec::with_capacity(properties.len());
+    for (name, value) in properties {
+        let Some(name) = name else {
             continue;
-        }
-        let ast::PropertyKey::StaticIdentifier(id) = &prop.key else {
-            unreachable!()
         };
-        let identifier = ctx.create_property_key(&id.name);
         shape = shape
-            .get_child_shape(ctx.get_agent_mut(), identifier)
+            .get_child_shape(ctx.get_agent_mut(), name)
             .expect("Should perform GC here");
-        if is_anonymous_function_definition(&prop.value) {
-            ctx.add_instruction_with_constant(Instruction::StoreConstant, identifier);
+        if is_anonymous_function_definition(value) {
+            ctx.add_instruction_with_constant(Instruction::StoreConstant, name);
             ctx.name_identifier = Some(NamedEvaluationParameter::Result);
         }
-        if let Err(err) = prop.value.compile(ctx).and_then(|r| r.get_value(ctx)) {
+        if let Err(err) = value.compile(ctx).and_then(|r| r.get_value(ctx)) {
             for prop_on_stack in prop_values_on_stack {
                 prop_on_stack.forget(ctx);
             }
@@ -1432,46 +1404,27 @@ fn create_object_with_shape<'s, 'gc>(
     Ok(ValueOutput::Value)
 }
 
+/// Compile the name of a property into the result register.
+fn compile_property_name<'s, 'gc>(
+    key: &'s ast::PropertyKey<'s>,
+    ctx: &mut CompileContext<'_, 's, 'gc, '_>,
+) -> Result<ValueOutput<'gc>, ExpressionError> {
+    if let Some(key) = ctx.create_literal_property_key(key) {
+        ctx.add_instruction_with_constant(Instruction::StoreConstant, key);
+        // Note: the name is a property key already.
+        Ok(ValueOutput::Literal(Primitive::Undefined))
+    } else {
+        // Note: private names are not valid in object literals.
+        key.to_expression().compile(ctx)?.get_value(ctx)
+    }
+}
+
 impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::ObjectExpression<'s> {
     type Output = Result<ValueOutput<'gc>, ExpressionError>;
     fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
-        if !self.properties.is_empty()
-            && self.properties.iter().all(|prop| {
-                !prop.is_spread() && {
-                    let ast::ObjectPropertyKind::ObjectProperty(prop) = prop else {
-                        unreachable!()
-                    };
-                    prop.kind == ast::PropertyKind::Init
-                        && !prop.method
-                        && prop.key.is_identifier()
-                        && if prop.key.is_specific_static_name("__proto__") && !prop.shorthand {
-                            prop.value.is_null_or_undefined()
-                        } else {
-                            true
-                        }
-                }
-            })
-        {
-            let mut dedup_keys = self
-                .properties
-                .iter()
-                .map(|prop| {
-                    let ast::ObjectPropertyKind::ObjectProperty(prop) = prop else {
-                        unreachable!()
-                    };
-                    let ast::PropertyKey::StaticIdentifier(key) = &prop.key else {
-                        unreachable!()
-                    };
-                    key.name.as_str()
-                })
-                .collect::<Vec<_>>();
-            dedup_keys.sort();
-            dedup_keys.dedup();
-            // Check that there are no duplicates.
-            if dedup_keys.len() == self.properties.len() {
-                // Can create Object Shape beforehand and calculate
-                return create_object_with_shape(self, ctx);
-            }
+        if let Some(properties) = get_constant_property_names(self, ctx) {
+            // Can create Object Shape beforehand and calculate
+            return create_object_with_shape(properties, ctx);
         }
         // TODO: Consider preparing the properties onto the stack and creating
         // the object with a known size.
@@ -1479,133 +1432,75 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Object
         let obj = ctx.mark_stack_value();
         for property in self.properties.iter() {
             match property {
+                ast::ObjectPropertyKind::ObjectProperty(prop) if is_proto_setter(prop) => {
+                    if let Err(err) = prop.value.compile(ctx).and_then(|r| r.get_value(ctx)) {
+                        obj.forget(ctx);
+                        return Err(err);
+                    }
+                    // 7. If isProtoSetter is true, then
+                    // a. If propValue is an Object or propValue is null, then
+                    //     i. Perform ! object.[[SetPrototypeOf]](propValue).
+                    // b. Return unused.
+                    ctx.add_instruction(Instruction::ObjectSetPrototype);
+                }
                 ast::ObjectPropertyKind::ObjectProperty(prop) => {
-                    // `__proto__: value` sets the prototype, also with quotes.
-                    let is_proto_setter = prop.kind == ast::PropertyKind::Init
-                        && !prop.computed
-                        && !prop.method
-                        && !prop.shorthand
-                        && prop.key.is_specific_static_name("__proto__");
-                    let mut key = ValueOutput::Literal(Primitive::Undefined);
-                    match &prop.key {
-                        // It shouldn't be possible for objects to be created
-                        // with private identifiers as keys.
-                        ast::PropertyKey::PrivateIdentifier(_) => unreachable!(),
-                        _ if is_proto_setter => {}
-                        ast::PropertyKey::StaticIdentifier(id) => {
-                            let identifier = ctx.create_property_key(&id.name);
-                            ctx.add_instruction_with_constant(
-                                Instruction::StoreConstant,
-                                identifier,
-                            );
+                    let key = match compile_property_name(&prop.key, ctx) {
+                        Ok(key) => key,
+                        Err(err) => {
+                            obj.forget(ctx);
+                            return Err(err);
                         }
-                        _ => {
-                            let prop_key = prop.key.as_expression().unwrap();
-                            key = match prop_key.compile(ctx).and_then(|r| r.get_value(ctx)) {
-                                Ok(key) => key,
-                                Err(err) => {
-                                    obj.forget(ctx);
-                                    return Err(err);
-                                }
-                            };
-                        }
+                    };
+                    if is_anonymous_function_definition(&prop.value) {
+                        ctx.name_identifier = Some(NamedEvaluationParameter::Stack);
                     }
-                    match prop.kind {
-                        ast::PropertyKind::Init => {
-                            if is_proto_setter {
-                                if let Err(err) =
-                                    prop.value.compile(ctx).and_then(|r| r.get_value(ctx))
-                                {
-                                    obj.forget(ctx);
-                                    return Err(err);
-                                }
-                                // 7. If isProtoSetter is true, then
-                                // a. If propValue is an Object or propValue is null, then
-                                //     i. Perform ! object.[[SetPrototypeOf]](propValue).
-                                // b. Return unused.
-                                ctx.add_instruction(Instruction::ObjectSetPrototype);
-                            } else if prop.method {
-                                let ast::Expression::FunctionExpression(value) = &prop.value else {
-                                    unreachable!()
-                                };
-                                let identifier = if is_anonymous_function_definition(&prop.value) {
-                                    Some(NamedEvaluationParameter::Stack)
-                                } else {
-                                    None
-                                };
-                                // Note: not load_copy_to_stack as this is
-                                // immediately consumed
-                                ctx.add_instruction(Instruction::Load);
-                                ctx.add_instruction_with_function_expression_and_immediate(
-                                    Instruction::ObjectDefineMethod,
-                                    FunctionExpression {
-                                        expression: SendableRef::new(unsafe {
-                                            core::mem::transmute::<
-                                                &ast::Function<'_>,
-                                                &'static ast::Function<'static>,
-                                            >(value)
-                                        }),
-                                        source_text: prop.span,
-                                        identifier,
-                                        compiled_bytecode: None,
-                                    },
-                                    // enumerable: true,
-                                    true.into(),
-                                );
-                            } else {
-                                if is_anonymous_function_definition(&prop.value) {
-                                    ctx.name_identifier = Some(NamedEvaluationParameter::Stack);
-                                }
-                                if !prop.value.is_literal() {
-                                    key.convert_to_property_key(ctx);
-                                }
-                                let key_copy = ctx.load_to_stack();
-                                let result = prop.value.compile(ctx).and_then(|r| r.get_value(ctx));
-                                // Note: key copy is either forgotten on stack
-                                // and gets cleaned up by try-catch if result is
-                                // Err, or is consumed by ObjectDefineProperty.
-                                key_copy.forget(ctx);
-                                if let Err(err) = result {
-                                    obj.forget(ctx);
-                                    return Err(err);
-                                }
-                                ctx.add_instruction(Instruction::ObjectDefineProperty);
-                            }
-                        }
-                        ast::PropertyKind::Get | ast::PropertyKind::Set => {
-                            // Note: no load_copy_to_stack as this is
-                            // immediately consumed.
-                            ctx.add_instruction(Instruction::Load);
-                            let is_get = prop.kind == ast::PropertyKind::Get;
-                            let ast::Expression::FunctionExpression(function_expression) =
-                                &prop.value
-                            else {
-                                unreachable!()
-                            };
-                            ctx.add_instruction_with_function_expression_and_immediate(
-                                if is_get {
-                                    Instruction::ObjectDefineGetter
-                                } else {
-                                    Instruction::ObjectDefineSetter
-                                },
-                                FunctionExpression {
-                                    expression: SendableRef::new(unsafe {
-                                        core::mem::transmute::<
-                                            &ast::Function<'_>,
-                                            &'static ast::Function<'static>,
-                                        >(
-                                            function_expression
-                                        )
-                                    }),
-                                    source_text: prop.span,
-                                    identifier: None,
-                                    compiled_bytecode: None,
-                                },
-                                // enumerable: true,
-                                true.into(),
-                            );
-                        }
+                    if !prop.value.is_literal() {
+                        key.convert_to_property_key(ctx);
                     }
+                    let key_copy = ctx.load_to_stack();
+                    let result = prop.value.compile(ctx).and_then(|r| r.get_value(ctx));
+                    // Note: key copy is either forgotten on stack and gets
+                    // cleaned up by try-catch if result is Err, or is consumed
+                    // by ObjectDefineProperty.
+                    key_copy.forget(ctx);
+                    if let Err(err) = result {
+                        obj.forget(ctx);
+                        return Err(err);
+                    }
+                    ctx.add_instruction(Instruction::ObjectDefineProperty);
+                }
+                ast::ObjectPropertyKind::MethodProperty(prop) => {
+                    if let Err(err) = compile_property_name(&prop.key, ctx) {
+                        obj.forget(ctx);
+                        return Err(err);
+                    }
+                    let (instruction, identifier) = match prop.kind {
+                        ast::ObjectMethodKind::Method => (
+                            Instruction::ObjectDefineMethod,
+                            Some(NamedEvaluationParameter::Stack),
+                        ),
+                        ast::ObjectMethodKind::Get => (Instruction::ObjectDefineGetter, None),
+                        ast::ObjectMethodKind::Set => (Instruction::ObjectDefineSetter, None),
+                    };
+                    // Note: not load_copy_to_stack as this is immediately
+                    // consumed.
+                    ctx.add_instruction(Instruction::Load);
+                    ctx.add_instruction_with_function_expression_and_immediate(
+                        instruction,
+                        FunctionExpression {
+                            expression: SendableRef::new(unsafe {
+                                core::mem::transmute::<
+                                    &ast::Function<'_>,
+                                    &'static ast::Function<'static>,
+                                >(&prop.value)
+                            }),
+                            source_text: prop.span,
+                            identifier,
+                            compiled_bytecode: None,
+                        },
+                        // enumerable: true,
+                        true.into(),
+                    );
                 }
                 ast::ObjectPropertyKind::SpreadProperty(spread) => {
                     if let Err(err) = spread.argument.compile(ctx).and_then(|r| r.get_value(ctx)) {
@@ -2316,16 +2211,17 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Import
     }
 }
 
-impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::MetaProperty<'s> {
+impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::ImportMeta {
     type Output = ();
     fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
-        if self.meta.name == "new" && self.property.name == "target" {
-            ctx.add_instruction(Instruction::GetNewTarget);
-        } else if self.meta.name == "import" && self.property.name == "meta" {
-            ctx.add_instruction(Instruction::ImportMeta);
-        } else {
-            unreachable!()
-        };
+        ctx.add_instruction(Instruction::ImportMeta);
+    }
+}
+
+impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::NewTarget {
+    type Output = ();
+    fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
+        ctx.add_instruction(Instruction::GetNewTarget);
     }
 }
 
@@ -2500,7 +2396,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Templa
 
     fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
         if let Some(quasi) = self.single_quasi() {
-            let constant = ctx.create_string(&quasi);
+            let constant = ctx.create_js_string(quasi);
             ctx.add_instruction_with_constant(Instruction::StoreConstant, constant);
             Ok(constant.into())
         } else {
@@ -2510,7 +2406,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Templa
             while let Some((head, rest)) = quasis.split_first() {
                 quasis = rest;
                 // 1. Let head be the TV of TemplateHead as defined in 12.9.6.
-                let head = ctx.create_string(head.value.cooked.as_ref().unwrap().as_str());
+                let head = ctx.create_js_string(head.value.cooked.unwrap());
                 parts.push(ctx.load_constant_to_stack(head));
                 if let Some((expression, rest)) = expressions.split_first() {
                     expressions = rest;
@@ -2835,7 +2731,11 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Expres
             ast::Expression::Identifier(x) => Ok(x.compile(ctx).into()),
             ast::Expression::ImportExpression(x) => x.compile(ctx).map(Into::into),
             ast::Expression::LogicalExpression(x) => x.compile(ctx).map(Into::into),
-            ast::Expression::MetaProperty(x) => {
+            ast::Expression::ImportMeta(x) => {
+                x.compile(ctx);
+                Ok(ValueOutput::Value.into())
+            }
+            ast::Expression::NewTarget(x) => {
                 x.compile(ctx);
                 Ok(ValueOutput::Value.into())
             }
@@ -3069,7 +2969,9 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::ArrayP
         let result = if !self.contains_expression() {
             simple_array_pattern(
                 ctx,
-                self.elements.iter().map(Option::as_ref),
+                self.elements
+                    .iter()
+                    .map(ast::ArrayPatternElement::as_binding_pattern),
                 self.rest.as_deref(),
                 self.elements.len(),
                 ctx.lexical_binding_state,
@@ -3078,7 +2980,9 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::ArrayP
         } else {
             complex_array_pattern(
                 ctx,
-                self.elements.iter().map(Option::as_ref),
+                self.elements
+                    .iter()
+                    .map(ast::ArrayPatternElement::as_binding_pattern),
                 self.rest.as_deref(),
                 ctx.lexical_binding_state,
             )
@@ -3150,7 +3054,10 @@ fn simple_array_pattern<'s, I>(
                 ctx.add_instruction(Instruction::BindingPatternGetValue);
                 simple_array_pattern(
                     ctx,
-                    pattern.elements.iter().map(Option::as_ref),
+                    pattern
+                        .elements
+                        .iter()
+                        .map(ast::ArrayPatternElement::as_binding_pattern),
                     pattern.rest.as_deref(),
                     pattern.elements.len(),
                     has_environment,
@@ -3184,7 +3091,10 @@ fn simple_array_pattern<'s, I>(
                 ctx.add_instruction(Instruction::BindingPatternGetRestValue);
                 simple_array_pattern(
                     ctx,
-                    pattern.elements.iter().map(Option::as_ref),
+                    pattern
+                        .elements
+                        .iter()
+                        .map(ast::ArrayPatternElement::as_binding_pattern),
                     pattern.rest.as_deref(),
                     pattern.elements.len(),
                     has_environment,
@@ -3331,62 +3241,11 @@ fn simple_object_pattern<'s>(
                 );
             }
         } else {
-            let key_string = match &ele.key {
-                ast::PropertyKey::StaticIdentifier(identifier) => {
-                    // SAFETY: We'll use this value as a PropertyKey directly later.
-                    unsafe {
-                        ctx.create_property_key(&identifier.name)
-                            .into_value_unchecked()
-                    }
-                }
-                ast::PropertyKey::NumericLiteral(literal) => {
-                    if let Ok(Number::Integer(integer)) = Number::try_from(literal.value) {
-                        // Literal is an integer, just drop it in as a
-                        // PropertyKey integer directly.
-                        Value::Integer(integer)
-                    } else {
-                        // Literal is a float: it needs to be converted into a
-                        // String.
-                        let mut buffer = ryu_js::Buffer::new();
-                        ctx.create_string(buffer.format(literal.value)).into()
-                    }
-                }
-                ast::PropertyKey::StringLiteral(literal) => {
-                    // SAFETY: We'll use this value as a PropertyKey directly later.
-                    unsafe {
-                        ctx.create_property_key(&literal.value)
-                            .into_value_unchecked()
-                    }
-                }
-                ast::PropertyKey::BigIntLiteral(lit) => {
-                    // Drop out the trailing 'n' from BigInt literals.
-                    let raw_str = lit
-                        .raw
-                        .as_ref()
-                        .expect("BigInt literal should have raw text")
-                        .as_str();
-                    let last_index = raw_str.len() - 1;
-                    let (literal, radix) = match lit.base {
-                        oxc_syntax::number::BigintBase::Decimal => (&raw_str[..last_index], 10),
-                        oxc_syntax::number::BigintBase::Binary => (&raw_str[2..last_index], 2),
-                        oxc_syntax::number::BigintBase::Octal => (&raw_str[2..last_index], 8),
-                        oxc_syntax::number::BigintBase::Hex => (&raw_str[2..last_index], 16),
-                    };
-                    if let Ok(result) = i64::from_str_radix(literal, radix) {
-                        if let Ok(number) = Number::try_from(result) {
-                            number.into()
-                        } else {
-                            ctx.create_string_from_owned(result.to_string()).into()
-                        }
-                    } else {
-                        let string = num_bigint::BigInt::from_str_radix(literal, radix)
-                            .unwrap()
-                            .to_string();
-                        ctx.create_string_from_owned(string).into()
-                    }
-                }
-                _ => unreachable!(),
-            };
+            let key = ctx
+                .create_literal_property_key(&ele.key)
+                .expect("a simple pattern has no computed names");
+            // SAFETY: We'll use this value as a PropertyKey directly later.
+            let key_string = unsafe { key.into_value_unchecked() };
 
             match &ele.value {
                 ast::BindingPattern::BindingIdentifier(identifier) => {
@@ -3419,7 +3278,10 @@ fn simple_object_pattern<'s>(
                     );
                     simple_array_pattern(
                         ctx,
-                        pattern.elements.iter().map(Option::as_ref),
+                        pattern
+                            .elements
+                            .iter()
+                            .map(ast::ArrayPatternElement::as_binding_pattern),
                         pattern.rest.as_deref(),
                         pattern.elements.len(),
                         has_environment,
@@ -3472,32 +3334,12 @@ fn complex_object_pattern<'s>(
 
     let result = 'iter: {
         for property in &object_pattern.properties {
-            let place = match &property.key {
-                ast::PropertyKey::StaticIdentifier(identifier) => {
-                    // Make a copy of the baseValue in the result register;
-                    // EvaluatePropertyAccessWithIdentifierKey consumes it.
-                    ctx.add_instruction(Instruction::StoreCopy);
-                    identifier.compile(ctx)
-                }
-                // Note: private field aren't valid in this context.
-                ast::PropertyKey::PrivateIdentifier(_) => unreachable!(),
-                _ => {
-                    // Make a copy of the baseValue on the stack;
-                    // EvaluatePropertyAccessWithExpressionKey consumes it.
-                    ctx.add_instruction(Instruction::StoreCopy);
-                    let base_value_copy = ctx.load_to_stack();
-                    let expr = property.key.to_expression();
-                    let output = expr.compile(ctx).and_then(|r| r.get_value(ctx));
-                    base_value_copy.forget(ctx);
-                    let output = match output {
-                        Ok(r) => r,
-                        Err(err) => {
-                            break 'iter Err(err);
-                        }
-                    };
-                    ctx.add_instruction(Instruction::EvaluatePropertyAccessWithExpressionKey);
-                    output.to_expression_key()
-                }
+            // Make a copy of the baseValue in the result register; the
+            // property access consumes it.
+            ctx.add_instruction(Instruction::StoreCopy);
+            let place = match property.key.compile(ctx) {
+                Ok(place) => place,
+                Err(err) => break 'iter Err(err),
             };
             if let Err(err) =
                 place.get_value_maybe_keep_reference(ctx, object_pattern.rest.is_some())
@@ -3928,7 +3770,8 @@ impl<'a, 's, 'gc, 'scope> CompileLabelledEvaluation<'a, 's, 'gc, 'scope> for ast
                         }
                         // 6. Set the running execution context's LexicalEnvironment to loopEnv.
                         if init.kind.is_using() {
-                            disposal_scope = Some(ctx.enter_disposal_scope(init.kind.is_await()));
+                            disposal_scope =
+                                Some(ctx.enter_disposal_scope(init.kind.is_await_using()));
                         }
                     }
                     // 7. Let forDcl be Completion(Evaluation of LexicalDeclaration).
@@ -4645,8 +4488,16 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Statem
                 x.compile(ctx)?;
                 ControlFlow::Continue(StatementContinue::Empty)
             }
-            Self::ExportNamedDeclaration(x) => {
+            Self::ExportDeclaration(x) => {
                 x.compile(ctx)?;
+                ControlFlow::Continue(StatementContinue::Empty)
+            }
+            Self::ExportNamedDeclaration(x) => {
+                x.compile(ctx);
+                ControlFlow::Continue(StatementContinue::Empty)
+            }
+            Self::ExportFromDeclaration(x) => {
+                x.compile(ctx);
                 ControlFlow::Continue(StatementContinue::Empty)
             }
             #[cfg(feature = "typescript")]
@@ -4657,12 +4508,14 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Statem
             #[cfg(feature = "typescript")]
             Self::TSTypeAliasDeclaration(_)
             | Self::TSInterfaceDeclaration(_)
-            | Self::TSModuleDeclaration(_)
+            | Self::TSExternalModuleDeclaration(_)
+            | Self::TSNamespaceDeclaration(_)
             | Self::TSGlobalDeclaration(_) => ControlFlow::Continue(StatementContinue::Empty),
             #[cfg(not(feature = "typescript"))]
             Self::TSTypeAliasDeclaration(_)
             | Self::TSInterfaceDeclaration(_)
-            | Self::TSModuleDeclaration(_)
+            | Self::TSExternalModuleDeclaration(_)
+            | Self::TSNamespaceDeclaration(_)
             | Self::TSEnumDeclaration(_)
             | Self::TSGlobalDeclaration(_) => {
                 unreachable!()
@@ -4746,12 +4599,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::TSEnum
 
         // Add forward mapping keys
         for member in self.body.members.iter() {
-            let member_name = match &member.id {
-                ast::TSEnumMemberName::Identifier(ident) => ident.name.as_str(),
-                _ => "unknown",
-            };
-            let identifier = ctx.create_property_key(member_name);
-            property_keys.push(identifier);
+            property_keys.push(ctx.create_js_property_key(member.id.static_name()));
         }
 
         // Add reverse mapping keys for numeric enums
@@ -4803,7 +4651,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::TSEnum
             if let Some(ref initializer) = member.initializer {
                 match initializer {
                     ast::Expression::StringLiteral(string_lit) => {
-                        let string_value = ctx.create_string(string_lit.value.as_str());
+                        let string_value = ctx.create_js_string(string_lit.value);
                         ctx.add_instruction_with_constant(Instruction::StoreConstant, string_value);
                     }
                     ast::Expression::NumericLiteral(num_lit) => {
@@ -4824,11 +4672,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::TSEnum
         // Compile reverse mapping values for numeric enums
         if is_numeric_enum {
             for member in self.body.members.iter() {
-                let member_name = match &member.id {
-                    ast::TSEnumMemberName::Identifier(ident) => ident.name.as_str(),
-                    _ => "unknown",
-                };
-                let name_string = ctx.create_string(member_name);
+                let name_string = ctx.create_js_string(member.id.static_name());
                 ctx.add_instruction_with_constant(Instruction::StoreConstant, name_string);
                 ctx.add_instruction(Instruction::Load);
             }
@@ -4854,13 +4698,8 @@ fn compile_enum_with_computed_members<'s>(
     let mut is_numeric_enum = true;
 
     for member in enum_decl.body.members.iter() {
-        let member_name = match &member.id {
-            ast::TSEnumMemberName::Identifier(ident) => ident.name.as_str(),
-            _ => "unknown",
-        };
-
         // Push member name as property key onto stack
-        let member_string = ctx.create_string(member_name);
+        let member_string = ctx.create_js_string(member.id.static_name());
         ctx.add_instruction_with_constant(Instruction::LoadConstant, member_string);
 
         // Determine the value for this enum member
@@ -4868,7 +4707,7 @@ fn compile_enum_with_computed_members<'s>(
             match initializer {
                 ast::Expression::StringLiteral(string_lit) => {
                     is_numeric_enum = false;
-                    let string_value = ctx.create_string(string_lit.value.as_str());
+                    let string_value = ctx.create_js_string(string_lit.value);
                     ctx.add_instruction_with_constant(Instruction::StoreConstant, string_value);
                 }
                 ast::Expression::NumericLiteral(num_lit) => {
@@ -4895,11 +4734,6 @@ fn compile_enum_with_computed_members<'s>(
         current_numeric_value = 0f64;
 
         for member in enum_decl.body.members.iter() {
-            let member_name = match &member.id {
-                ast::TSEnumMemberName::Identifier(ident) => ident.name.as_str(),
-                _ => "unknown",
-            };
-
             let reverse_key_value = if let Some(ref initializer) = member.initializer {
                 if let ast::Expression::NumericLiteral(num_lit) = initializer {
                     current_numeric_value = num_lit.value + 1.0;
@@ -4917,7 +4751,7 @@ fn compile_enum_with_computed_members<'s>(
             let key_number = ctx.create_number(reverse_key_value);
             ctx.add_instruction_with_constant(Instruction::LoadConstant, key_number);
 
-            let name_string = ctx.create_string(member_name);
+            let name_string = ctx.create_js_string(member.id.static_name());
             ctx.add_instruction_with_constant(Instruction::StoreConstant, name_string);
 
             ctx.add_instruction(Instruction::ObjectDefineProperty);

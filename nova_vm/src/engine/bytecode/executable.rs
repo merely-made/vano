@@ -226,7 +226,7 @@ impl<'gc> Executable<'gc> {
             });
         }
 
-        let is_concise = data.ast.is_concise_body();
+        let is_concise = data.ast.concise_body().is_some();
 
         ctx.compile_function_body(data);
 

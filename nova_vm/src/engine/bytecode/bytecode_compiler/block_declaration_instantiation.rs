@@ -86,7 +86,7 @@ fn handle_block_lexically_scoped_declaration<'s>(
 ) {
     match d {
         // a. For each element dn of the BoundNames of d, do
-        LexicallyScopedDeclaration::Variable(decl) if is_constant_declaration(decl.kind) => {
+        LexicallyScopedDeclaration::Variable(decl, kind) if is_constant_declaration(kind) => {
             // i. If IsConstantDeclaration of d is true, then
             decl.id.bound_names(&mut |identifier| {
                 if handle_lexical_variable(ctx, identifier, block_prep, None) {
@@ -100,7 +100,7 @@ fn handle_block_lexically_scoped_declaration<'s>(
             })
         }
         // ii. Else,
-        LexicallyScopedDeclaration::Variable(decl) => decl.id.bound_names(&mut |identifier| {
+        LexicallyScopedDeclaration::Variable(decl, _) => decl.id.bound_names(&mut |identifier| {
             if handle_lexical_variable(ctx, identifier, block_prep, None) {
                 // 1. Perform ! env.CreateMutableBinding(dn, false).
                 // NOTE: This step is replaced in section B.3.2.6.

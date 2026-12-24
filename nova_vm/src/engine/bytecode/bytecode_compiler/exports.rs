@@ -32,6 +32,32 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Export
 }
 
 impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
+    for ast::ExportFromDeclaration<'s>
+{
+    type Output = ();
+    /// ### ExportDeclaration :
+    /// ```text
+    /// export ExportFromClause FromClause WithClause_opt ;
+    /// ```
+    fn compile(&'s self, _: &mut super::CompileContext<'_, 's, '_, '_>) {
+        // 1. Return empty.
+    }
+}
+
+impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
+    for ast::ExportNamedDeclaration<'s>
+{
+    type Output = ();
+    /// ### ExportDeclaration :
+    /// ```text
+    /// export NamedExports ;
+    /// ```
+    fn compile(&'s self, _: &mut super::CompileContext<'_, 's, '_, '_>) {
+        // 1. Return empty.
+    }
+}
+
+impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
     for ast::ExportDefaultDeclaration<'s>
 {
     type Output = ControlFlow<StatementBreak>;
@@ -93,23 +119,15 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
     }
 }
 
-impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
-    for ast::ExportNamedDeclaration<'s>
-{
+impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::ExportDeclaration<'s> {
     type Output = ControlFlow<StatementBreak>;
     /// ### ExportDeclaration :
     /// ```text
-    /// export NamedExports ;
     /// export VariableStatement
     /// export Declaration
     /// ```
     fn compile(&'s self, ctx: &mut super::CompileContext<'_, 's, '_, '_>) -> Self::Output {
-        let Some(decl) = &self.declaration else {
-            // export NamedExports ;
-            // 1. Return empty.
-            return ControlFlow::Continue(());
-        };
-        match decl {
+        match &self.declaration {
             // export VariableStatement
             // 1. Return ? Evaluation of VariableStatement.
             ast::Declaration::VariableDeclaration(decl) => {
@@ -142,7 +160,8 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
                 ControlFlow::Continue(())
             }
             #[cfg(feature = "typescript")]
-            ast::Declaration::TSModuleDeclaration(_) => {
+            ast::Declaration::TSExternalModuleDeclaration(_)
+            | ast::Declaration::TSNamespaceDeclaration(_) => {
                 // TODO: implement when module declarations are supported
                 ControlFlow::Continue(())
             }
@@ -158,7 +177,8 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
             }
             #[cfg(not(feature = "typescript"))]
             ast::Declaration::TSEnumDeclaration(_)
-            | ast::Declaration::TSModuleDeclaration(_)
+            | ast::Declaration::TSExternalModuleDeclaration(_)
+            | ast::Declaration::TSNamespaceDeclaration(_)
             | ast::Declaration::TSImportEqualsDeclaration(_)
             | ast::Declaration::TSGlobalDeclaration(_) => unreachable!(),
         }

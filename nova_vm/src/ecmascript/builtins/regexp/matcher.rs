@@ -7,8 +7,6 @@ use wtf8::{Wtf8, Wtf8Buf};
 
 use crate::ecmascript::CodeUnits;
 
-use super::pattern_check::decode_name;
-
 const COMPILED_FLAGS: RegExpFlags = RegExpFlags::I
     .union(RegExpFlags::M)
     .union(RegExpFlags::S)
@@ -337,9 +335,9 @@ fn named_groups(pattern: &[u32], nested_classes: bool) -> Vec<NamedGroup> {
             '(' if class_depth == 0 => match after {
                 ['?', '<', next, ..] if !matches!(next, '=' | '!') => {
                     after = &after[2..];
+                    let start = pattern.len() - after.len();
                     let length = after.iter().take_while(|&&next| next != '>').count();
-                    let name = after[..length].iter().collect::<String>();
-                    let name = decode_name(&name).unwrap_or(name);
+                    let name = decode_name(&pattern[start..start + length]);
                     after = &after[length..];
                     match names.iter_mut().find(|known| known.name == name) {
                         Some(known) => known.places.push(groups),
@@ -358,6 +356,33 @@ fn named_groups(pattern: &[u32], nested_classes: bool) -> Vec<NamedGroup> {
         rest = after;
     }
     names
+}
+
+/// Decodes the escapes in the name of a group.
+fn decode_name(name: &[u32]) -> String {
+    let mut units = Vec::with_capacity(name.len());
+    let mut rest = name;
+    while let Some((&first, mut after)) = rest.split_first() {
+        let mut character = first;
+        if first == u32::from('\\') {
+            let digits = after.get(1..).unwrap_or_default();
+            character = escaped_code_point(digits);
+            let length = match digits.first() {
+                Some(&brace) if brace == u32::from('{') => {
+                    let end = u32::from('}');
+                    digits.iter().take_while(|&&digit| digit != end).count() + 1
+                }
+                _ => 4,
+            };
+            after = digits.get(length..).unwrap_or_default();
+        }
+        match char::from_u32(character) {
+            Some(character) => units.extend_from_slice(character.encode_utf16(&mut [0; 2])),
+            None => units.push(character as u16),
+        }
+        rest = after;
+    }
+    String::from_utf16_lossy(&units)
 }
 
 fn has_decimal_escape(source: &[u32]) -> bool {

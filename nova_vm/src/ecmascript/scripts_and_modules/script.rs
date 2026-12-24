@@ -659,8 +659,8 @@ unsafe fn global_declaration_instantiation<'a>(
             bound_names.push(String::from_str(agent, identifier.name.as_str(), gc.nogc()));
         };
         match d {
-            LexicallyScopedDeclaration::Variable(decl) => {
-                if decl.kind == ast::VariableDeclarationKind::Const {
+            LexicallyScopedDeclaration::Variable(decl, kind) => {
+                if kind == ast::VariableDeclarationKind::Const {
                     decl.id.bound_names(&mut |identifier| {
                         const_bound_names.push(String::from_str(
                             agent,

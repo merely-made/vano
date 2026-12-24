@@ -5,7 +5,6 @@
 //! ## [8.5 Contains](https://tc39.es/ecma262/#sec-static-semantics-contains)
 
 use oxc_ast::ast;
-use oxc_span::Ident;
 
 use crate::ecmascript::builtins::FunctionAstRef;
 
@@ -58,18 +57,11 @@ impl Contains for ast::Function<'_> {
 
 impl Contains for FunctionAstRef<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
-        let (params, body) = match self {
-            FunctionAstRef::Function(f) |
-            FunctionAstRef::AsyncFunction(f) |
-            FunctionAstRef::Generator(f) |
-            FunctionAstRef::AsyncGenerator(f) |
-            // SAFETY: FunctionAstRef cannot point to a TypeScript function
-            // declaration.
-            FunctionAstRef::ClassConstructor(f) => (&*f.params, unsafe { f.body.as_deref().unwrap_unchecked() }),
-            FunctionAstRef::Arrow(f) |
-            FunctionAstRef::AsyncArrow(f) => (&*f.params, &*f.body),
-        };
-        params.contains(symbol) || body.statements.iter().any(|st| st.contains(symbol))
+        self.formal_parameters().contains(symbol)
+            || self
+                .function_body()
+                .is_some_and(|body| body.statements.iter().any(|st| st.contains(symbol)))
+            || self.concise_body().is_some_and(|e| e.contains(symbol))
     }
 }
 
@@ -81,12 +73,12 @@ impl Contains for ast::Class<'_> {
         }
         // 1. If symbol is ClassBody, return true.
         // 2. If symbol is ClassHeritage, then
-        if let Some(heritage) = &self.super_class {
+        if let Some(heritage) = &self.heritage {
             // a. If ClassHeritage is present, return true; otherwise return
             //    false.
             // 3. If ClassHeritage is present, then
             // a. If ClassHeritage Contains symbol is true, return true.
-            if heritage.contains(symbol) {
+            if heritage.expression.contains(symbol) {
                 return true;
             }
         }
@@ -125,7 +117,12 @@ impl Contains for ast::ArrowFunctionExpression<'_> {
             return true;
         }
         // 3. Return ConciseBody Contains symbol.
-        self.body.statements.iter().any(|st| st.contains(symbol))
+        match &self.body {
+            ast::ArrowFunctionBody::FunctionBody(body) => {
+                body.statements.iter().any(|st| st.contains(symbol))
+            }
+            body => body.to_expression().contains(symbol),
+        }
     }
 }
 
@@ -162,7 +159,8 @@ impl Contains for ast::BindingPattern<'_> {
             ast::BindingPattern::ArrayPattern(e) => {
                 e.elements
                     .iter()
-                    .any(|e| e.as_ref().is_some_and(|e| e.contains(symbol)))
+                    .filter_map(|e| e.as_binding_pattern())
+                    .any(|e| e.contains(symbol))
                     || e.rest.as_ref().is_some_and(|e| e.argument.contains(symbol))
             }
             ast::BindingPattern::AssignmentPattern(e) => {
@@ -246,13 +244,12 @@ impl Contains for ast::TemplateLiteral<'_> {
     }
 }
 
-impl Contains for ast::MetaProperty<'_> {
+impl Contains for ast::NewTarget {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
         matches!(
             symbol,
             ContainsSymbol::FunctionScope | ContainsSymbol::NewTarget
-        ) && self.meta.name == "new"
-            && self.property.name == "target"
+        )
     }
 }
 
@@ -324,15 +321,14 @@ impl Contains for ast::AssignmentTargetPattern<'_> {
 
 impl Contains for ast::ArrayAssignmentTarget<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
-        self.elements.iter().any(|e| {
-            let Some(e) = e else {
-                return false;
-            };
-            e.contains(symbol)
-        }) || self
-            .rest
-            .as_ref()
-            .is_some_and(|e| e.target.contains(symbol))
+        self.elements
+            .iter()
+            .filter_map(|e| e.as_assignment_target_maybe_default())
+            .any(|e| e.contains(symbol))
+            || self
+                .rest
+                .as_ref()
+                .is_some_and(|e| e.target.contains(symbol))
     }
 }
 
@@ -378,7 +374,7 @@ impl Contains for ast::IdentifierReference<'_> {
         matches!(
             symbol,
             ContainsSymbol::Arguments | ContainsSymbol::ArgumentsReference
-        ) && self.name == Ident::new_const("arguments")
+        ) && self.name == "arguments"
     }
 }
 
@@ -438,6 +434,9 @@ impl Contains for ast::ObjectExpression<'_> {
             ast::ObjectPropertyKind::ObjectProperty(p) => {
                 p.key.contains(symbol) || p.value.contains(symbol)
             }
+            ast::ObjectPropertyKind::MethodProperty(p) => {
+                p.key.contains(symbol) || p.value.contains(symbol)
+            }
             ast::ObjectPropertyKind::SpreadProperty(p) => p.argument.contains(symbol),
         })
     }
@@ -445,10 +444,7 @@ impl Contains for ast::ObjectExpression<'_> {
 
 impl Contains for ast::PropertyKey<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
-        match self {
-            ast::PropertyKey::StaticIdentifier(_) | ast::PropertyKey::PrivateIdentifier(_) => false,
-            _ => self.as_expression().unwrap().contains(symbol),
-        }
+        self.as_expression().is_some_and(|key| key.contains(symbol))
     }
 }
 
@@ -528,7 +524,8 @@ impl Contains for ast::Expression<'_> {
             | ast::Expression::StringLiteral(_) => false,
             ast::Expression::TemplateLiteral(e) => e.contains(symbol),
             ast::Expression::Identifier(i) => i.contains(symbol),
-            ast::Expression::MetaProperty(e) => e.contains(symbol),
+            ast::Expression::ImportMeta(_) => false,
+            ast::Expression::NewTarget(e) => e.contains(symbol),
             ast::Expression::Super(e) => e.contains(symbol),
             ast::Expression::ArrayExpression(e) => e.contains(symbol),
             ast::Expression::ArrowFunctionExpression(e) => e.contains(symbol),
@@ -700,7 +697,7 @@ impl Contains for ast::WithStatement<'_> {
 impl Contains for ast::VariableDeclaration<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
         // await using ...
-        if self.kind.is_await() && symbol == ContainsSymbol::Await {
+        if self.kind.is_await_using() && symbol == ContainsSymbol::Await {
             return true;
         }
         self.declarations.iter().any(|e| e.contains(symbol))
@@ -725,7 +722,13 @@ impl Contains for ast::TSEnumDeclaration<'_> {
     }
 }
 
-impl Contains for ast::TSModuleDeclaration<'_> {
+impl Contains for ast::TSExternalModuleDeclaration<'_> {
+    fn contains(&self, _symbol: ContainsSymbol) -> bool {
+        unreachable!()
+    }
+}
+
+impl Contains for ast::TSNamespaceDeclaration<'_> {
     fn contains(&self, _symbol: ContainsSymbol) -> bool {
         unreachable!()
     }
@@ -760,9 +763,9 @@ impl Contains for ast::ExportDefaultDeclaration<'_> {
     }
 }
 
-impl Contains for ast::ExportNamedDeclaration<'_> {
+impl Contains for ast::ExportDeclaration<'_> {
     fn contains(&self, symbol: ContainsSymbol) -> bool {
-        self.declaration.as_ref().is_some_and(|e| match e {
+        match &self.declaration {
             ast::Declaration::VariableDeclaration(e) => e.contains(symbol),
             ast::Declaration::FunctionDeclaration(f) => f.contains(symbol),
             ast::Declaration::ClassDeclaration(c) => c.contains(symbol),
@@ -770,9 +773,10 @@ impl Contains for ast::ExportNamedDeclaration<'_> {
             | ast::Declaration::TSInterfaceDeclaration(_)
             | ast::Declaration::TSGlobalDeclaration(_) => false,
             ast::Declaration::TSEnumDeclaration(e) => e.contains(symbol),
-            ast::Declaration::TSModuleDeclaration(e) => e.contains(symbol),
+            ast::Declaration::TSExternalModuleDeclaration(e) => e.contains(symbol),
+            ast::Declaration::TSNamespaceDeclaration(e) => e.contains(symbol),
             ast::Declaration::TSImportEqualsDeclaration(e) => e.contains(symbol),
-        })
+        }
     }
 }
 
@@ -816,12 +820,15 @@ impl Contains for ast::Statement<'_> {
             | ast::Statement::TSInterfaceDeclaration(_)
             | ast::Statement::TSGlobalDeclaration(_) => false,
             ast::Statement::TSEnumDeclaration(st) => st.contains(symbol),
-            ast::Statement::TSModuleDeclaration(st) => st.contains(symbol),
+            ast::Statement::TSExternalModuleDeclaration(st) => st.contains(symbol),
+            ast::Statement::TSNamespaceDeclaration(st) => st.contains(symbol),
             ast::Statement::TSImportEqualsDeclaration(st) => st.contains(symbol),
             ast::Statement::ImportDeclaration(st) => st.contains(symbol),
             ast::Statement::ExportAllDeclaration(st) => st.contains(symbol),
             ast::Statement::ExportDefaultDeclaration(st) => st.contains(symbol),
-            ast::Statement::ExportNamedDeclaration(st) => st.contains(symbol),
+            ast::Statement::ExportDeclaration(st) => st.contains(symbol),
+            ast::Statement::ExportNamedDeclaration(_)
+            | ast::Statement::ExportFromDeclaration(_) => false,
             ast::Statement::TSExportAssignment(st) => st.contains(symbol),
             ast::Statement::TSNamespaceExportDeclaration(st) => st.contains(symbol),
         }

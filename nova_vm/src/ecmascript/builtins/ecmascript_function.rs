@@ -5,7 +5,7 @@
 use core::ptr::NonNull;
 use std::borrow::Cow;
 
-use oxc_ast::ast::{FormalParameters, FunctionBody};
+use oxc_ast::ast::{Expression, FormalParameters, FunctionBody};
 use oxc_semantic::ScopeId;
 use oxc_span::Span;
 
@@ -194,20 +194,31 @@ impl<'ast> FunctionAstRef<'ast> {
         }
     }
 
-    /// \[\[ECMAScriptCode]]
+    /// \[\[ECMAScriptCode]], if it is a list of statements.
     #[inline]
-    pub(crate) fn ecmascript_code(&self) -> &'ast FunctionBody<'ast> {
+    pub(crate) fn function_body(&self) -> Option<&'ast FunctionBody<'ast>> {
         match self {
             Self::Function(f)
             | Self::AsyncFunction(f)
             | Self::Generator(f)
             | Self::AsyncGenerator(f)
             | Self::ClassConstructor(f) => {
-                // SAFETY: ECMAScriptFunction cannot refer to a TypeScript
-                // function declaration.
-                unsafe { f.body.as_ref().unwrap_unchecked() }
+                // NOTE: Only a TypeScript function declaration has no body, and
+                // an ECMAScriptFunction cannot refer to one.
+                debug_assert!(f.body.is_some());
+                f.body.as_deref()
             }
-            FunctionAstRef::Arrow(f) | FunctionAstRef::AsyncArrow(f) => f.body.as_ref(),
+            Self::Arrow(f) | Self::AsyncArrow(f) => f.body.as_function_body(),
+        }
+    }
+
+    /// \[\[ECMAScriptCode]], if it is the ConciseBody of an arrow function that
+    /// consists of one expression.
+    #[inline]
+    pub(crate) fn concise_body(&self) -> Option<&'ast Expression<'ast>> {
+        match self {
+            Self::Arrow(f) | Self::AsyncArrow(f) => f.body.as_expression(),
+            _ => None,
         }
     }
 
@@ -217,14 +228,6 @@ impl<'ast> FunctionAstRef<'ast> {
             self,
             Self::AsyncFunction(_) | Self::AsyncGenerator(_) | Self::AsyncArrow(_)
         )
-    }
-
-    #[inline]
-    pub(crate) fn is_concise_body(&self) -> bool {
-        match self {
-            FunctionAstRef::Arrow(f) | FunctionAstRef::AsyncArrow(f) => f.expression,
-            _ => false,
-        }
     }
 
     #[inline]
@@ -921,7 +924,11 @@ pub(crate) fn ordinary_function_create<'gc>(
     };
     // 7. If the source text matched by Body is strict mode code, let Strict be
     //    true; else let Strict be false.
-    let strict = outer_env_is_strict || params.ast.ecmascript_code().has_use_strict_directive();
+    let strict = outer_env_is_strict
+        || params
+            .ast
+            .function_body()
+            .is_some_and(FunctionBody::has_use_strict_directive);
 
     // 1. Let internalSlotsList be the internal slots listed in Table 30.
     // 2. Let F be OrdinaryObjectCreate(functionPrototype, internalSlotsList).

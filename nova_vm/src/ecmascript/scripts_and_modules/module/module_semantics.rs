@@ -16,6 +16,7 @@ use super::continue_dynamic_import;
 use ahash::AHasher;
 use hashbrown::{HashTable, hash_table::Entry};
 use oxc_ast::ast;
+use oxc_str::JSStr;
 use std::hash::{Hash, Hasher};
 
 use crate::{
@@ -23,7 +24,10 @@ use crate::{
         Agent, ExceptionType, HostDefined, JsError, JsResult, Module, Realm, Script,
         ScriptOrModule, module_namespace_create, types::String,
     },
-    engine::{Bindable, HeapRootData, HeapRootRef, NoGcScope, Rootable, bindable_handle},
+    engine::{
+        Bindable, HeapRootData, HeapRootRef, NoGcScope, Rootable, bindable_handle,
+        string_from_js_str,
+    },
     heap::{
         ArenaAccess, BaseIndex, CompactionLists, HeapIndexHandle, HeapMarkAndSweep, WorkQueues,
         arena_vec_access,
@@ -138,14 +142,14 @@ impl<'r> ModuleRequest<'r> {
     pub(super) fn append(
         agent: &mut Agent,
         requests: &mut Vec<ModuleRequest<'r>>,
-        specifier: &str,
+        specifier: JSStr,
         with_clause: Option<&ast::WithClause>,
         phase: ImportPhase,
         gc: NoGcScope<'r, '_>,
     ) -> Self {
         let mut state = AHasher::default();
         specifier.hash(&mut state);
-        let specifier = String::from_str(agent, specifier, gc).unbind();
+        let specifier = string_from_js_str(agent, specifier, gc).unbind();
         let attributes = with_clause.map(|with_clause| {
             // Note: we first have to collect the key-value pairs into a
             // separate boxed slice to be able to sort them by key. Only then
@@ -155,12 +159,12 @@ impl<'r> ModuleRequest<'r> {
                 .with_entries
                 .iter()
                 .map(|attr| {
-                    let key = attr.key.as_arena_str().as_str();
-                    let value = attr.value.value.as_str();
+                    let key = attr.key.as_js_str();
+                    let value = attr.value.value;
                     (key, value)
                 })
-                .collect::<Box<[(&str, &str)]>>();
-            key_value_pairs.sort_by_key(|attr| attr.0);
+                .collect::<Box<[(JSStr, JSStr)]>>();
+            key_value_pairs.sort_by_key(|(key, _)| key.as_bytes());
 
             key_value_pairs
                 .into_iter()
@@ -168,8 +172,8 @@ impl<'r> ModuleRequest<'r> {
                     key.hash(&mut state);
                     value.hash(&mut state);
                     ImportAttributeRecord {
-                        key: String::from_str(agent, key, gc).unbind(),
-                        value: String::from_str(agent, value, gc).unbind(),
+                        key: string_from_js_str(agent, key, gc).unbind(),
+                        value: string_from_js_str(agent, value, gc).unbind(),
                     }
                 })
                 .collect()

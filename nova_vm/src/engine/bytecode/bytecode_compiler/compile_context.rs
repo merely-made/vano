@@ -5,9 +5,9 @@
 use ahash::AHashSet;
 #[cfg(feature = "regexp")]
 use oxc_ast::ast::RegExpFlags;
-use oxc_ast::ast::{self, LabelIdentifier, Statement, VariableDeclarationKind};
+use oxc_ast::ast::{self, Ident, LabelIdentifier, Statement, VariableDeclarationKind};
 use oxc_semantic::ScopeId;
-use oxc_span::Ident;
+use oxc_str::JSStr;
 use wtf8::Wtf8Buf;
 
 #[cfg(feature = "regexp")]
@@ -36,7 +36,7 @@ use super::{
         ControlFlowFinallyEntry, ControlFlowStackEntry, compile_async_iterator_close,
         compile_async_iterator_exit, compile_iterator_pop,
     },
-    function_declaration_instantiation, string_literal_to_wtf8,
+    function_declaration_instantiation, string_from_js_str,
 };
 
 /// Type of an instruction's operand.
@@ -163,8 +163,8 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
             .directives
             .last()
             .filter(|directive| !directive.span.is_unspanned())?;
-        let (agent, gc) = self.get_agent_and_gc();
-        Some(string_literal_to_wtf8(agent, &directive.expression, gc))
+        let value = directive.expression.value;
+        Some(self.create_js_string(value))
     }
 
     /// Returns true if the currently compiled code is a script or eval code.
@@ -257,9 +257,9 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
         self.executable.create_property_lookup_cache(identifier)
     }
 
-    /// Create a new JavaScript BigInt from a bigint literal and radix.
-    pub(crate) fn create_bigint(&mut self, literal: &str, radix: u32) -> BigInt<'gc> {
-        self.executable.create_bigint(literal, radix)
+    /// Create a new JavaScript BigInt from its decimal digits.
+    pub(crate) fn create_bigint(&mut self, digits: &str) -> BigInt<'gc> {
+        self.executable.create_bigint(digits)
     }
 
     /// Create a new JavaScript Number from an f64.
@@ -272,6 +272,39 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
         self.executable.create_property_key(literal)
     }
 
+    /// Create a new JavaScript PropertyKey from a string of the syntax tree,
+    /// which can contain lone surrogates.
+    pub(super) fn create_js_property_key(&mut self, literal: JSStr) -> PropertyKey<'gc> {
+        match literal.as_str() {
+            Some(literal) => self.create_property_key(literal),
+            None => self.create_js_string(literal).to_property_key(),
+        }
+    }
+
+    /// Create the property key of a name that is not computed. Returns None if
+    /// the name is computed or private.
+    pub(super) fn create_literal_property_key(
+        &mut self,
+        key: &ast::PropertyKey,
+    ) -> Option<PropertyKey<'gc>> {
+        Some(match key {
+            ast::PropertyKey::StaticIdentifier(identifier) => {
+                self.create_property_key(&identifier.name)
+            }
+            ast::PropertyKey::StaticStringLiteral(literal) => {
+                self.create_js_property_key(literal.value)
+            }
+            ast::PropertyKey::StaticNumericLiteral(literal) => {
+                let mut buffer = ryu_js::Buffer::new();
+                self.create_property_key(buffer.format(literal.value))
+            }
+            ast::PropertyKey::StaticBigIntLiteral(literal) => {
+                self.create_property_key(&literal.value)
+            }
+            _ => return None,
+        })
+    }
+
     /// Create a new JavaScript RegExp from a RegExp literal and flags.
     #[cfg(feature = "regexp")]
     pub(crate) fn create_regexp(&mut self, literal: &str, flags: RegExpFlags) -> RegExp<'gc> {
@@ -281,6 +314,13 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
     /// Create a new JavaScript String from a string literal.
     pub(crate) fn create_string(&mut self, literal: &str) -> String<'gc> {
         self.executable.create_string(literal)
+    }
+
+    /// Create a new JavaScript String from a string of the syntax tree, which
+    /// can contain lone surrogates.
+    pub(super) fn create_js_string(&mut self, literal: JSStr) -> String<'gc> {
+        let (agent, gc) = self.get_agent_and_gc();
+        string_from_js_str(agent, literal, gc)
     }
 
     /// Create a new JavaScript String from an owned string.
@@ -521,7 +561,7 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
             })
             .peekable();
         using_declarations.peek()?;
-        let is_async = using_declarations.any(VariableDeclarationKind::is_await);
+        let is_async = using_declarations.any(VariableDeclarationKind::is_await_using);
         Some(self.enter_disposal_scope(is_async))
     }
 
@@ -559,7 +599,7 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
             .add_instruction_with_immediate_and_immediate(
                 Instruction::AddDisposableResource,
                 stack_slot as usize,
-                usize::from(kind.is_await()),
+                usize::from(kind.is_await_using()),
             );
     }
 
@@ -1201,13 +1241,12 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
             self.add_instruction(Instruction::Yield);
         }
 
-        // SAFETY: Script referred by the Function uniquely owns the Program
-        // and the body buffer does not move under any circumstances during
-        // heap operations.
-        let body: &[Statement] =
-            unsafe { core::mem::transmute(data.ast.ecmascript_code().statements.as_slice()) };
-
-        self.compile_statements(body);
+        if let Some(expression) = data.ast.concise_body() {
+            // The value of the expression is the result of the function.
+            let _ = expression.compile(self).and_then(|r| r.get_value(self));
+        } else if let Some(body) = data.ast.function_body() {
+            self.compile_statements(&body.statements);
+        }
 
         for stack_variable in stack_variables {
             stack_variable.exit(self);

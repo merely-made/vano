@@ -6,7 +6,6 @@ use core::hash::{Hash, Hasher};
 
 use ahash::AHasher;
 use hashbrown::{HashTable, hash_table::Entry};
-use num_traits::Num;
 #[cfg(feature = "regexp")]
 use oxc_ast::ast::RegExpFlags;
 use wtf8::Wtf8Buf;
@@ -159,15 +158,12 @@ impl<'agent, 'gc, 'scope> ExecutableContext<'agent, 'gc, 'scope> {
         self.current_value_stack_depth -= 1;
     }
 
-    pub(super) fn create_bigint(&mut self, literal: &str, radix: u32) -> BigInt<'gc> {
-        if let Ok(result) = i64::from_str_radix(literal, radix) {
+    pub(super) fn create_bigint(&mut self, digits: &str) -> BigInt<'gc> {
+        if let Ok(result) = digits.parse::<i64>() {
             BigInt::from_i64(self.agent, result).bind(self.gc)
         } else {
-            BigInt::from_num_bigint(
-                self.agent,
-                num_bigint::BigInt::from_str_radix(literal, radix).unwrap(),
-            )
-            .bind(self.gc)
+            BigInt::from_num_bigint(self.agent, digits.parse::<num_bigint::BigInt>().unwrap())
+                .bind(self.gc)
         }
     }
 

@@ -14,6 +14,7 @@ use ahash::AHashSet;
 use oxc_ast::ast;
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_ecmascript::BoundNames;
+use oxc_str::JSStr;
 
 use crate::{
     ecmascript::{
@@ -1368,7 +1369,7 @@ impl CyclicModuleMethods for SourceTextModule<'_> {
             let mut default_function = None;
             code.lexically_scoped_declarations(&mut |d| {
                 match d {
-                    LexicallyScopedDeclaration::Variable(v) => {
+                    LexicallyScopedDeclaration::Variable(v, _) => {
                         v.id.bound_names(&mut |dn| cb(dn, &d));
                     }
                     LexicallyScopedDeclaration::Function(f) => {
@@ -1707,7 +1708,7 @@ fn async_module_start(
 /// module item requests, if it requests one.
 fn requested_module<'a>(
     item: &'a ast::Statement<'_>,
-) -> Option<(&'a str, Option<&'a ast::WithClause<'a>>, ImportPhase)> {
+) -> Option<(JSStr<'a>, Option<&'a ast::WithClause<'a>>, ImportPhase)> {
     let mut phase = ImportPhase::Evaluation;
     let (source, with_clause) = match item.as_module_declaration()? {
         ast::ModuleDeclaration::ImportDeclaration(item) => {
@@ -1718,13 +1719,13 @@ fn requested_module<'a>(
             phase = item.phase.into();
             (&item.source, &item.with_clause)
         }
-        ast::ModuleDeclaration::ExportNamedDeclaration(item) => {
+        ast::ModuleDeclaration::ExportFromDeclaration(item) => {
             // Type-only exports are erased by TypeScript.
             #[cfg(feature = "typescript")]
             if item.export_kind.is_type() {
                 return None;
             }
-            (item.source.as_ref()?, &item.with_clause)
+            (&item.source, &item.with_clause)
         }
         ast::ModuleDeclaration::ExportAllDeclaration(item) => {
             // Type-only exports are erased by TypeScript.
@@ -1736,7 +1737,7 @@ fn requested_module<'a>(
         }
         _ => return None,
     };
-    Some((source.value.as_str(), with_clause.as_deref(), phase))
+    Some((source.value, with_clause.as_deref(), phase))
 }
 
 /// ### [16.2.1.7.1 ParseModule ( sourceText, realm, hostDefined )](https://tc39.es/ecma262/#sec-parsemodule)
@@ -1870,7 +1871,9 @@ pub fn parse_module<'a>(
             }
             ast::ModuleDeclaration::ExportAllDeclaration(_)
             | ast::ModuleDeclaration::ExportDefaultDeclaration(_)
-            | ast::ModuleDeclaration::ExportNamedDeclaration(_) => {}
+            | ast::ModuleDeclaration::ExportDeclaration(_)
+            | ast::ModuleDeclaration::ExportNamedDeclaration(_)
+            | ast::ModuleDeclaration::ExportFromDeclaration(_) => {}
             ast::ModuleDeclaration::TSExportAssignment(_)
             | ast::ModuleDeclaration::TSNamespaceExportDeclaration(_) => unreachable!(),
         }
@@ -2000,140 +2003,147 @@ pub fn parse_module<'a>(
                     }
                 }
             }
+            ast::ModuleDeclaration::ExportFromDeclaration(ee) => {
+                let Some(module_request) = module_request else {
+                    // Type-only exports are erased by TypeScript.
+                    continue;
+                };
+                // export { a, b as c } from "source";
+                //  ExportSpecifier : ModuleExportName
+                //  ExportSpecifier : ModuleExportName as ModuleExportName
+                for entry in ee.specifiers.iter() {
+                    // Type-only specifiers are erased by TypeScript.
+                    #[cfg(feature = "typescript")]
+                    if entry.export_kind.is_type() {
+                        continue;
+                    }
+                    // 1. Let sourceName be the StringValue of the first ModuleExportName.
+                    let source_name = String::from_str(agent, entry.local.name().as_str(), gc);
+                    // 2. Let exportName be the StringValue of the second ModuleExportName.
+                    let export_name = if entry.local.name() == entry.exported.name() {
+                        source_name
+                    } else {
+                        String::from_str(agent, entry.exported.name().as_str(), gc)
+                    };
+                    // a. Let localName be null.
+                    // b. Let importName be sourceName.
+                    let import_name = source_name;
+                    // 4. Return a List whose sole element is a new ExportEntry Record {
+                    indirect_export_entries.push(IndirectExportEntryRecord {
+                        // [[ModuleRequest]]: module,
+                        module_request,
+                        // [[ImportName]]: importName,
+                        import_name: BindingName::Name(import_name),
+                        // [[LocalName]]: localName,
+                        // [[ExportName]]: export_name
+                        export_name,
+                    });
+                    // }.
+                }
+            }
+            ast::ModuleDeclaration::ExportDeclaration(ee) => {
+                // Types and ambient declarations are erased by TypeScript.
+                #[cfg(feature = "typescript")]
+                if ee.export_kind().is_type() {
+                    continue;
+                }
+                // export var d;
+                // export let e;
+                // export const f;
+                // export function g() {}
+                // export class H {}
+                //  ExportDeclaration : export Declaration
+                //  ExportDeclaration : export VariableStatement
+                let decl = &ee.declaration;
+                // oxc's BoundNames yields nothing for enums, but a non-ambient
+                // enum has a runtime binding.
+                #[cfg(feature = "typescript")]
+                if let ast::Declaration::TSEnumDeclaration(e) = decl
+                    && !e.declare
+                {
+                    let name = String::from_str(agent, e.id.name.as_str(), gc);
+                    local_export_entries.push(LocalExportEntryRecord {
+                        local_name: name,
+                        export_name: name,
+                    });
+                }
+                // 1. Let entries be a new empty List.
+                // 2. Let names be the BoundNames of Declaration.
+                // 2. Let names be the BoundNames of VariableStatement.
+                // 3. For each element name of names, do
+                decl.bound_names(&mut |name| {
+                    let name = String::from_str(agent, name.name.as_str(), gc);
+                    // a. Append the ExportEntry Record {
+                    local_export_entries.push(LocalExportEntryRecord {
+                        // [[ModuleRequest]]: null,
+                        // [[ImportName]]: null,
+                        // [[LocalName]]: name,
+                        local_name: name,
+                        // [[ExportName]]: name
+                        export_name: name,
+                    });
+                    // } to entries.
+                });
+                // 4. Return entries.
+            }
             ast::ModuleDeclaration::ExportNamedDeclaration(ee) => {
                 // Type-only exports are erased by TypeScript.
                 #[cfg(feature = "typescript")]
                 if ee.export_kind.is_type() {
                     continue;
                 }
-                if let Some(module_request) = module_request {
-                    // export { a, b as c } from "source";
-                    //  ExportSpecifier : ModuleExportName
-                    //  ExportSpecifier : ModuleExportName as ModuleExportName
-                    debug_assert!(ee.declaration.is_none());
-                    for entry in ee.specifiers.iter() {
-                        // Type-only specifiers are erased by TypeScript.
-                        #[cfg(feature = "typescript")]
-                        if entry.export_kind.is_type() {
-                            continue;
-                        }
-                        // 1. Let sourceName be the StringValue of the first ModuleExportName.
-                        let source_name = String::from_str(agent, entry.local.name().as_str(), gc);
-                        // 2. Let exportName be the StringValue of the second ModuleExportName.
-                        let export_name = if entry.local.name() == entry.exported.name() {
-                            source_name
-                        } else {
-                            String::from_str(agent, entry.exported.name().as_str(), gc)
-                        };
-                        // a. Let localName be null.
-                        // b. Let importName be sourceName.
-                        let import_name = source_name;
-                        // 4. Return a List whose sole element is a new ExportEntry Record {
+                // export { a, b as c };
+                for entry in ee.specifiers.iter() {
+                    // Type-only specifiers are erased by TypeScript.
+                    #[cfg(feature = "typescript")]
+                    if entry.export_kind.is_type() {
+                        continue;
+                    }
+                    // 1. Let sourceName be the StringValue of the first ModuleExportName.
+                    let local_name_str = entry.local.name().as_str();
+                    let source_name = String::from_str(agent, local_name_str, gc);
+                    // 2. Let exportName be the StringValue of the second ModuleExportName.
+                    let export_name = if entry.local.name() == entry.exported.name() {
+                        source_name
+                    } else {
+                        String::from_str(agent, entry.exported.name().as_str(), gc)
+                    };
+                    // a. Let localName be sourceName.
+                    let local_name = source_name;
+                    // ParseModule 10.a.ii. If importedBoundNames contains
+                    // ee.[[LocalName]], then
+                    if imported_bound_names.contains(entry.local.name().as_str()) {
+                        // 1. Let ie be the element of importEntries whose [[LocalName]] is ee.[[LocalName]].
+                        let ie = import_entries
+                            .iter()
+                            .find(|element| element.local_name == local_name)
+                            .unwrap();
+                        // 2. Append the ExportEntry Record { [[ModuleRequest]]:
+                        //    ie.[[ModuleRequest]], [[ImportName]]: ie.[[ImportName]],
+                        //    [[LocalName]]: null, [[ExportName]]: ee.[[ExportName]] }
+                        //    to indirectExportEntries.
+                        // NOTE: A namespace import is re-exported the same way, as
+                        // `export * as ns from "mod"` would be, so that
+                        // ResolveExport sees one binding and not an ambiguity. The
+                        // same goes for a source phase import.
                         indirect_export_entries.push(IndirectExportEntryRecord {
-                            // [[ModuleRequest]]: module,
-                            module_request,
-                            // [[ImportName]]: importName,
-                            import_name: BindingName::Name(import_name),
-                            // [[LocalName]]: localName,
-                            // [[ExportName]]: export_name
+                            module_request: ie.module_request,
+                            import_name: ie.import_name,
                             export_name,
                         });
-                        // }.
+                        continue;
                     }
-                } else {
-                    // export { a, b as c };
-                    // export var d;
-                    // export let e;
-                    // export const f;
-                    // export function g() {}
-                    // export class H {}
-                    //  ExportDeclaration : export Declaration
-                    //  ExportDeclaration : export VariableStatement
-                    if let Some(decl) = &ee.declaration {
-                        // oxc's BoundNames yields nothing for enums, but a non-ambient
-                        // enum has a runtime binding.
-                        #[cfg(feature = "typescript")]
-                        if let ast::Declaration::TSEnumDeclaration(e) = decl
-                            && !e.declare
-                        {
-                            let name = String::from_str(agent, e.id.name.as_str(), gc);
-                            local_export_entries.push(LocalExportEntryRecord {
-                                local_name: name,
-                                export_name: name,
-                            });
-                        }
-                        // 1. Let entries be a new empty List.
-                        // 2. Let names be the BoundNames of Declaration.
-                        // 2. Let names be the BoundNames of VariableStatement.
-                        // 3. For each element name of names, do
-                        decl.bound_names(&mut |name| {
-                            let name = String::from_str(agent, name.name.as_str(), gc);
-                            // a. Append the ExportEntry Record {
-                            local_export_entries.push(LocalExportEntryRecord {
-                                // [[ModuleRequest]]: null,
-                                // [[ImportName]]: null,
-                                // [[LocalName]]: name,
-                                local_name: name,
-                                // [[ExportName]]: name
-                                export_name: name,
-                            });
-                            // } to entries.
-                        });
-                        // 4. Return entries.
-                    } else {
-                        for entry in ee.specifiers.iter() {
-                            // Type-only specifiers are erased by TypeScript.
-                            #[cfg(feature = "typescript")]
-                            if entry.export_kind.is_type() {
-                                continue;
-                            }
-                            // 1. Let sourceName be the StringValue of the first ModuleExportName.
-                            let local_name_str = entry.local.name().as_str();
-                            let source_name = String::from_str(agent, local_name_str, gc);
-                            // 2. Let exportName be the StringValue of the second ModuleExportName.
-                            let export_name = if entry.local.name() == entry.exported.name() {
-                                source_name
-                            } else {
-                                String::from_str(agent, entry.exported.name().as_str(), gc)
-                            };
-                            // a. Let localName be sourceName.
-                            let local_name = source_name;
-                            // ParseModule 10.a.ii. If importedBoundNames contains
-                            // ee.[[LocalName]], then
-                            if imported_bound_names.contains(entry.local.name().as_str()) {
-                                // 1. Let ie be the element of importEntries whose [[LocalName]] is ee.[[LocalName]].
-                                let ie = import_entries
-                                    .iter()
-                                    .find(|element| element.local_name == local_name)
-                                    .unwrap();
-                                // 2. Append the ExportEntry Record { [[ModuleRequest]]:
-                                //    ie.[[ModuleRequest]], [[ImportName]]: ie.[[ImportName]],
-                                //    [[LocalName]]: null, [[ExportName]]: ee.[[ExportName]] }
-                                //    to indirectExportEntries.
-                                // NOTE: A namespace import is re-exported the same way, as
-                                // `export * as ns from "mod"` would be, so that
-                                // ResolveExport sees one binding and not an ambiguity. The
-                                // same goes for a source phase import.
-                                indirect_export_entries.push(IndirectExportEntryRecord {
-                                    module_request: ie.module_request,
-                                    import_name: ie.import_name,
-                                    export_name,
-                                });
-                                continue;
-                            }
-                            // b. Let importName be null.
-                            // 4. Return a List whose sole element is a new ExportEntry Record {
-                            local_export_entries.push(LocalExportEntryRecord {
-                                // [[ModuleRequest]]: module,
-                                // [[ImportName]]: importName,
-                                // [[LocalName]]: localName,
-                                local_name,
-                                // [[ExportName]]: exportName
-                                export_name,
-                            });
-                            // }.
-                        }
-                    }
+                    // b. Let importName be null.
+                    // 4. Return a List whose sole element is a new ExportEntry Record {
+                    local_export_entries.push(LocalExportEntryRecord {
+                        // [[ModuleRequest]]: module,
+                        // [[ImportName]]: importName,
+                        // [[LocalName]]: localName,
+                        local_name,
+                        // [[ExportName]]: exportName
+                        export_name,
+                    });
+                    // }.
                 }
             }
             ast::ModuleDeclaration::ExportAllDeclaration(ee) => {

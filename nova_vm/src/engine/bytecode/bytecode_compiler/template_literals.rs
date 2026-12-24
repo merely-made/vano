@@ -14,7 +14,7 @@ use crate::{
         Agent, Array, BUILTIN_STRING_MEMORY, InternalMethods, PropertyDescriptor, SourceCode,
         String, Value, array_create, unwrap_try,
     },
-    engine::{Bindable, NoGcScope},
+    engine::{Bindable, NoGcScope, string_from_js_str},
     heap::ElementDescriptor,
 };
 
@@ -44,6 +44,17 @@ pub(super) fn get_template_object<'a>(
     // 8. Assert: count ≤ 2**32 - 1.
     let len = template_literal.quasis.len();
     debug_assert!(len < 2usize.pow(32));
+    let strings = template_literal
+        .quasis
+        .iter()
+        .map(|quasi| {
+            let cooked = quasi.value.cooked.map_or(Value::Undefined, |cooked| {
+                string_from_js_str(agent, cooked, gc).into()
+            });
+            let raw = String::from_str(agent, quasi.value.raw.as_str(), gc);
+            (cooked, raw)
+        })
+        .collect::<Vec<(Value, String)>>();
     // 9. Let template be ! ArrayCreate(count).
     let template = array_create(agent, len, len, None, gc).unwrap();
     // 10. Let rawObj be ! ArrayCreate(count).
@@ -85,34 +96,10 @@ pub(super) fn get_template_object<'a>(
     let raw_obj_values = unsafe { raw_obj_values.as_mut() };
     let raw_obj_descriptors = unsafe { raw_obj_descriptors.as_mut() };
 
-    let strings = &mut agent.heap.strings;
-    let string_lookup_table = &mut agent.heap.string_lookup_table;
-    let string_hasher = &mut agent.heap.string_hasher;
-    let alloc_counter = &mut agent.heap.alloc_counter;
-
-    for (prop, quasi) in template_literal.quasis.iter().enumerate() {
-        // a. Let prop be ! ToString(𝔽(index)).
-        // b. Let cookedValue be cookedStrings[index].
-        let cooked_value = quasi.value.cooked.map_or(Value::Undefined, |cooked_value| {
-            String::from_str_direct(
-                strings,
-                string_lookup_table,
-                string_hasher,
-                alloc_counter,
-                cooked_value.as_str(),
-                gc,
-            )
-            .into()
-        });
-        // d. Let rawValue be the String value rawStrings[index].
-        let raw_value = String::from_str_direct(
-            strings,
-            string_lookup_table,
-            string_hasher,
-            alloc_counter,
-            quasi.value.raw.as_str(),
-            gc,
-        );
+    // a. Let prop be ! ToString(𝔽(index)).
+    // b. Let cookedValue be cookedStrings[index].
+    // d. Let rawValue be the String value rawStrings[index].
+    for (prop, (cooked_value, raw_value)) in strings.into_iter().enumerate() {
         // c. Perform ! DefinePropertyOrThrow(template, prop,
         //    PropertyDescriptor {
         //        [[Value]]: cookedValue,

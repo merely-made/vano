@@ -65,7 +65,7 @@ impl ContainsExpression for ast::BindingPattern<'_> {
 impl ContainsExpression for ast::ObjectPattern<'_> {
     fn contains_expression(&self) -> bool {
         for property in &self.properties {
-            if property.computed || property.value.contains_expression() {
+            if property.key.is_computed() || property.value.contains_expression() {
                 return true;
             }
         }
@@ -80,7 +80,7 @@ impl ContainsExpression for ast::ObjectPattern<'_> {
 
 impl ContainsExpression for ast::ArrayPattern<'_> {
     fn contains_expression(&self) -> bool {
-        for pattern in self.elements.iter().flatten() {
+        for pattern in self.elements.iter().filter_map(|e| e.as_binding_pattern()) {
             if pattern.contains_expression() {
                 return true;
             }

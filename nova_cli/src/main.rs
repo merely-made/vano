@@ -96,16 +96,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let parser = Parser::new(&allocator, &file, source_type.with_typescript(false));
             let result = parser.parse();
 
-            if !result.errors.is_empty() {
-                lib::exit_with_parse_errors(result.errors, &path, &file);
+            if !result.diagnostics.is_empty() {
+                lib::exit_with_parse_errors(result.diagnostics.into_vec(), &path, &file);
             }
 
-            let SemanticBuilderReturn { errors, .. } = SemanticBuilder::new()
+            let SemanticBuilderReturn { diagnostics, .. } = SemanticBuilder::new()
                 .with_check_syntax_error(true)
                 .build(&result.program);
 
-            if !errors.is_empty() {
-                lib::exit_with_parse_errors(result.errors, &path, &file);
+            if !diagnostics.is_empty() {
+                lib::exit_with_parse_errors(diagnostics.into_vec(), &path, &file);
             }
 
             println!("{:?}", result.program);

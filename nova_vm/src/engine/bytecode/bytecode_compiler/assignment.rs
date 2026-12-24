@@ -409,7 +409,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
         let mut result = Ok(());
         'args: {
             for element in &self.elements {
-                if let Some(element) = element {
+                if let Some(element) = element.as_assignment_target_maybe_default() {
                     // AssignmentElement : DestructuringAssignmentTarget Initializer (opt)
 
                     // 1. If DestructuringAssignmentTarget is neither an
@@ -895,13 +895,17 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Proper
     fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
         // result: source
         // stack: []
+        if let Some(key) = ctx.create_literal_property_key(self) {
+            ctx.add_instruction_with_identifier(
+                Instruction::EvaluatePropertyAccessWithIdentifierKey,
+                key,
+            );
+            // result: None
+            // stack: []
+            // reference: &source.identifier
+            return Ok(key.into());
+        }
         match self {
-            ast::PropertyKey::StaticIdentifier(identifier) => {
-                Ok(identifier.compile(ctx))
-                // result: None
-                // stack: []
-                // reference: &source.identifier
-            }
             // Note: Private names are not allowed in this position.
             ast::PropertyKey::PrivateIdentifier(_) => unreachable!(),
             _ => {
@@ -925,7 +929,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Proper
                 // result: None
                 // stack: []
                 // reference: &source[expr]
-                Ok(expr_result.to_expression_key())
+                Ok(expr_result.to_expression_key(ctx))
             }
         }
     }

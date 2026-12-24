@@ -7,8 +7,9 @@ use std::{cell::Cell, collections::hash_map::Entry};
 use crate::{
     ecmascript::{
         BUILTIN_STRING_MEMORY, CompileFunctionBodyData, Contains, ContainsSymbol, ExceptionType,
-        FunctionAstRef, LexicallyScopedDeclaration, LexicallyScopedDeclarations, String, Value,
-        VarDeclaredNames, VarScopedDeclaration, VarScopedDeclarations, is_constant_declaration,
+        FunctionAstRef, LexicallyScopedDeclaration, LexicallyScopedDeclarations, PropertyKey,
+        String, Value, VarDeclaredNames, VarScopedDeclaration, VarScopedDeclarations,
+        is_constant_declaration,
     },
     engine::{
         BlockEnvPrep, CompileContext, ExpressionError, FunctionExpression, Instruction,
@@ -21,7 +22,7 @@ use crate::{
 };
 use ahash::{AHashMap, AHashSet};
 use oxc_ast::ast::{self, MethodDefinitionKind};
-use oxc_ecmascript::{BoundNames, PrivateBoundIdentifiers, PropName};
+use oxc_ecmascript::{BoundNames, PrivateBoundIdentifiers};
 use oxc_span::Span;
 
 use super::{IndexType, is_anonymous_function_definition};
@@ -91,7 +92,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
         let mut has_constructor_parent = false;
 
         // 7. If ClassHeritage is present, then
-        if let Some(super_class) = &self.super_class {
+        if let Some(super_class) = self.heritage_expression() {
             has_constructor_parent = true;
             if super_class.is_null() {
                 // Note: If the super class is null, we can skip evaluating it
@@ -513,12 +514,12 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Class<
                 }
                 ast::ClassElement::PropertyDefinition(prop) => {
                     is_static = prop.r#static;
-                    if let ast::PropertyKey::StaticIdentifier(key) = &prop.key {
+                    if let Some(key) = ctx.create_literal_property_key(&prop.key) {
                         // Fields with static initialisers cannot cause errors
                         // at this stage: we simply store the key and the value
                         // expression for later compilation into the
                         // constructor init code.
-                        PropertyInitializerField::Field((key.name.as_str(), prop.value.as_ref()))
+                        PropertyInitializerField::Field((key, prop.value.as_ref()))
                     } else if let ast::PropertyKey::PrivateIdentifier(key) = &prop.key {
                         // Private fields likewise cannot cause errors at this
                         // stage. Interestingly, we don't need to know the
@@ -798,7 +799,7 @@ fn class_has_self_references(class: &ast::Class, ctx: &CompileContext) -> bool {
 
 #[derive(Debug)]
 enum PropertyInitializerField<'a, 'gc> {
-    Field((&'a str, Option<&'a ast::Expression<'a>>)),
+    Field((PropertyKey<'gc>, Option<&'a ast::Expression<'a>>)),
     Private((&'a str, u32, Option<&'a ast::Expression<'a>>)),
     Computed((String<'gc>, Option<&'a ast::Expression<'a>>)),
     StaticBlock(&'a ast::StaticBlock<'a>),
@@ -909,8 +910,7 @@ fn define_method<'s>(
     ctx: &mut CompileContext<'_, 's, '_, '_>,
 ) -> Result<(), ExpressionError> {
     // 1. Let propKey be ? Evaluation of ClassElementName.
-    if let Some(prop_name) = class_element.prop_name() {
-        let prop_name = ctx.create_string(prop_name.0);
+    if let Some(prop_name) = ctx.create_literal_property_key(&class_element.key) {
         ctx.add_instruction_with_constant(Instruction::LoadConstant, prop_name);
     } else {
         // Computed method name.
@@ -1171,8 +1171,8 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Static
             };
             let mut create_default_export = false;
             self.lexically_scoped_declarations(&mut |d| match d {
-                LexicallyScopedDeclaration::Variable(decl) => {
-                    is_constant.set(is_constant_declaration(decl.kind));
+                LexicallyScopedDeclaration::Variable(decl, kind) => {
+                    is_constant.set(is_constant_declaration(kind));
                     decl.id.bound_names(cb);
                     is_constant.set(false);
                 }
@@ -1224,15 +1224,14 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Static
 }
 
 /// Compile a class static identifier field with an optional initializer.
-fn compile_class_static_id_field<'s>(
-    identifier_name: &'s str,
+fn compile_class_static_id_field<'s, 'gc>(
+    property_key: PropertyKey<'gc>,
     value: Option<&'s ast::Expression<'s>>,
-    ctx: &mut CompileContext<'_, 's, '_, '_>,
+    ctx: &mut CompileContext<'_, 's, 'gc, '_>,
 ) -> Result<(), ExpressionError> {
     // stack: [constructor]
     // Load the key constant onto the stack.
-    let identifier = ctx.create_string(identifier_name);
-    let key = ctx.load_constant_to_stack(identifier);
+    let key = ctx.load_constant_to_stack(property_key);
     compile_class_field_value(key, value, ctx)
 }
 

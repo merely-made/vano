@@ -242,7 +242,7 @@ fn for_in_of_body_evaluation<'s, 'gc>(
             if lhs.kind.is_using() {
                 // NOTE: The disposal doesn't use iterationEnv, so it can take
                 // place after the scope of the binding has been left.
-                disposal_scope = Some(ctx.enter_disposal_scope(lhs.kind.is_await()));
+                disposal_scope = Some(ctx.enter_disposal_scope(lhs.kind.is_await_using()));
                 // Let status be Completion(AddDisposableResource(base.[[DisposableResourceStack]], nextValue, declKind)).
                 ctx.add_disposable_resource(lhs.kind);
             }

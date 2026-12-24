@@ -13,11 +13,10 @@ use core::cell::OnceCell;
 
 use ahash::AHashSet;
 use oxc_ast::ast::{
-    BindingPattern, ForStatementInit, ForStatementLeft, Function, Statement, SwitchCase,
+    BindingPattern, ForStatementInit, ForStatementLeft, Function, Ident, Statement, SwitchCase,
     VariableDeclaration,
 };
 use oxc_ecmascript::BoundNames;
-use oxc_span::Ident;
 
 /// A FunctionDeclaration that is directly contained in the StatementList of a
 /// Block, CaseClause, or DefaultClause, or that is a branch of an IfStatement.

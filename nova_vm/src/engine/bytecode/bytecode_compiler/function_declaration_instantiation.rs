@@ -5,9 +5,8 @@
 use std::cell::Cell;
 
 use ahash::{AHashMap, AHashSet};
-use oxc_ast::ast::{BindingIdentifier, FormalParameters};
+use oxc_ast::ast::{BindingIdentifier, FormalParameters, Ident};
 use oxc_ecmascript::{BoundNames, IsSimpleParameterList};
-use oxc_span::Ident;
 
 use crate::{
     ecmascript::{
@@ -58,7 +57,8 @@ pub(crate) fn instantiation<'s>(
 ) {
     // 1. Let calleeContext be the running execution context.
     // 2. Let code be func.[[ECMAScriptCode]].
-    let body = func.ecmascript_code();
+    // NOTE: A ConciseBody that is an expression declares nothing.
+    let body = func.function_body();
     // 3. Let strict be func.[[Strict]].
     // 4. Let formals be func.[[FormalParameters]].
     let formals = func.formal_parameters();
@@ -71,31 +71,33 @@ pub(crate) fn instantiation<'s>(
     // NOTE: the keys of `functions` will be `functionNames`, its values will be
     // `functionsToInitialize`.
     let mut functions = AHashMap::new();
-    body.var_scoped_declarations(&mut |d| {
-        // a. If d is neither a VariableDeclaration nor a ForBinding nor a
-        //    BindingIdentifier, then
-        // i. Assert: d is either a FunctionDeclaration, a
-        //    GeneratorDeclaration, an AsyncFunctionDeclaration, or an
-        //    AsyncGeneratorDeclaration.
-        let VarScopedDeclaration::Function(d) = d else {
-            return;
-        };
-        // Skip function declarations with declare modifier - they are
-        // TypeScript ambient declarations
-        #[cfg(feature = "typescript")]
-        if d.declare {
-            return;
-        }
+    if let Some(body) = body {
+        body.var_scoped_declarations(&mut |d| {
+            // a. If d is neither a VariableDeclaration nor a ForBinding nor a
+            //    BindingIdentifier, then
+            // i. Assert: d is either a FunctionDeclaration, a
+            //    GeneratorDeclaration, an AsyncFunctionDeclaration, or an
+            //    AsyncGeneratorDeclaration.
+            let VarScopedDeclaration::Function(d) = d else {
+                return;
+            };
+            // Skip function declarations with declare modifier - they are
+            // TypeScript ambient declarations
+            #[cfg(feature = "typescript")]
+            if d.declare {
+                return;
+            }
 
-        // ii. Let fn be the sole element of the BoundNames of d.
-        let f_name = d.id.as_ref().unwrap().name;
-        // iii. If functionNames does not contain fn, then
-        //   1. Insert fn as the first element of functionNames.
-        //   2. NOTE: If there are multiple function declarations for the
-        //      same name, the last declaration is used.
-        //   3. Insert d as the first element of functionsToInitialize.
-        functions.insert(f_name, d);
-    });
+            // ii. Let fn be the sole element of the BoundNames of d.
+            let f_name = d.id.as_ref().unwrap().name;
+            // iii. If functionNames does not contain fn, then
+            //   1. Insert fn as the first element of functionNames.
+            //   2. NOTE: If there are multiple function declarations for the
+            //      same name, the last declaration is used.
+            //   3. Insert d as the first element of functionsToInitialize.
+            functions.insert(f_name, d);
+        });
+    }
 
     // 15. Let argumentsObjectNeeded be true.
     let mut arguments_object_needed = true;
@@ -108,7 +110,7 @@ pub(crate) fn instantiation<'s>(
         // 17. Else if parameterNames contains "arguments", then
         formals.bound_names(&mut |name| {
             // a. Set argumentsObjectNeeded to false.
-            if arguments_object_needed && name.name == Ident::new_const("arguments") {
+            if arguments_object_needed && name.name == "arguments" {
                 arguments_object_needed = false;
             }
         });
@@ -116,17 +118,19 @@ pub(crate) fn instantiation<'s>(
     // 18. Else if hasParameterExpressions is false, then
     if arguments_object_needed && !has_parameter_expressions {
         // a. If functionNames contains "arguments" or
-        if functions.contains_key(&Ident::new_const("arguments")) {
+        if functions.contains_key(&Ident::from("arguments")) {
             // i. Set argumentsObjectNeeded to false.
             arguments_object_needed = false;
         } else {
             // lexicalNames contains "arguments", then
-            body.lexically_declared_names(&mut |binding| {
-                if binding.name == Ident::new_const("arguments") {
-                    // i. Set argumentsObjectNeeded to false.
-                    arguments_object_needed = false;
-                }
-            })
+            if let Some(body) = body {
+                body.lexically_declared_names(&mut |binding| {
+                    if binding.name == "arguments" {
+                        // i. Set argumentsObjectNeeded to false.
+                        arguments_object_needed = false;
+                    }
+                });
+            }
         }
     }
 
@@ -142,7 +146,7 @@ pub(crate) fn instantiation<'s>(
     // to be known before any variable is created, because it decides where
     // variables of the same name live.
     let mut block_level_functions = if cfg!(feature = "annex-b-language") && !strict {
-        block_level_functions(&body.statements)
+        body.map_or_else(Vec::new, |body| block_level_functions(&body.statements))
     } else {
         vec![]
     };
@@ -319,31 +323,33 @@ pub(crate) fn instantiation<'s>(
         // b. Let instantiatedVarNames be a copy of the List parameterBindings.
         let mut instantiated_var_names = parameter_names.clone();
         // c. For each element n of varNames, do
-        body.var_declared_names(&mut |d| {
-            let n = d.name;
-            // i. If instantiatedVarNames does not contain n, then
-            if !instantiated_var_names.insert(n) {
-                return;
-            }
-            // 1. Append n to instantiatedVarNames.
-            let n_string = ctx.create_string(&n);
-            if variable_escapes_scope(ctx, d) {
-                // 2. Perform ! env.CreateMutableBinding(n, false).
-                ctx.add_instruction_with_identifier(
-                    Instruction::CreateMutableBinding,
-                    n_string.to_property_key(),
-                );
-                // 3. Perform ! env.InitializeBinding(n, undefined).
-                ctx.add_instruction_with_identifier(
-                    Instruction::ResolveBinding,
-                    n_string.to_property_key(),
-                );
-                ctx.add_instruction_with_constant(Instruction::StoreConstant, Value::Undefined);
-                ctx.add_instruction(Instruction::InitializeReferencedBinding);
-            } else {
-                stack_variables.push(ctx.push_stack_variable(d.symbol_id(), false));
-            }
-        });
+        if let Some(body) = body {
+            body.var_declared_names(&mut |d| {
+                let n = d.name;
+                // i. If instantiatedVarNames does not contain n, then
+                if !instantiated_var_names.insert(n) {
+                    return;
+                }
+                // 1. Append n to instantiatedVarNames.
+                let n_string = ctx.create_string(&n);
+                if variable_escapes_scope(ctx, d) {
+                    // 2. Perform ! env.CreateMutableBinding(n, false).
+                    ctx.add_instruction_with_identifier(
+                        Instruction::CreateMutableBinding,
+                        n_string.to_property_key(),
+                    );
+                    // 3. Perform ! env.InitializeBinding(n, undefined).
+                    ctx.add_instruction_with_identifier(
+                        Instruction::ResolveBinding,
+                        n_string.to_property_key(),
+                    );
+                    ctx.add_instruction_with_constant(Instruction::StoreConstant, Value::Undefined);
+                    ctx.add_instruction(Instruction::InitializeReferencedBinding);
+                } else {
+                    stack_variables.push(ctx.push_stack_variable(d.symbol_id(), false));
+                }
+            });
+        }
 
         // 29.a.i.2. (B.3.2)
         for f in &block_level_functions {
@@ -395,37 +401,39 @@ pub(crate) fn instantiation<'s>(
         // d. Let instantiatedVarNames be a new empty List.
         let mut instantiated_var_names = AHashSet::new();
         // e. For each element n of varNames, do
-        body.var_declared_names(&mut |d| {
-            let n = d.name;
-            // i. If instantiatedVarNames does not contain n, then
-            if !instantiated_var_names.insert(n) {
-                return;
-            }
-            // 1. Append n to instantiatedVarNames.
-            // 3. If parameterBindings does not contain n, or if functionNames
-            //    contains n, then
-            let n_string = ctx.create_string(&n);
-            if !parameter_names.contains(&n) || functions.contains_key(&n) {
-                // a. Let initialValue be undefined.
-                ctx.add_instruction_with_constant(Instruction::LoadConstant, Value::Undefined);
-            } else {
-                // 4. Else,
-                // a. Let initialValue be ! env.GetBindingValue(n, false).
-                ctx.add_instruction_with_identifier(
-                    Instruction::ResolveBinding,
-                    n_string.to_property_key(),
-                );
-                ctx.add_instruction(Instruction::GetValue);
-                ctx.add_instruction(Instruction::Load);
-            }
+        if let Some(body) = body {
+            body.var_declared_names(&mut |d| {
+                let n = d.name;
+                // i. If instantiatedVarNames does not contain n, then
+                if !instantiated_var_names.insert(n) {
+                    return;
+                }
+                // 1. Append n to instantiatedVarNames.
+                // 3. If parameterBindings does not contain n, or if functionNames
+                //    contains n, then
+                let n_string = ctx.create_string(&n);
+                if !parameter_names.contains(&n) || functions.contains_key(&n) {
+                    // a. Let initialValue be undefined.
+                    ctx.add_instruction_with_constant(Instruction::LoadConstant, Value::Undefined);
+                } else {
+                    // 4. Else,
+                    // a. Let initialValue be ! env.GetBindingValue(n, false).
+                    ctx.add_instruction_with_identifier(
+                        Instruction::ResolveBinding,
+                        n_string.to_property_key(),
+                    );
+                    ctx.add_instruction(Instruction::GetValue);
+                    ctx.add_instruction(Instruction::Load);
+                }
 
-            // 2. Perform ! varEnv.CreateMutableBinding(n, false).
-            // 5. Perform ! varEnv.InitializeBinding(n, initialValue).
-            // 6. NOTE: A var with the same name as a formal parameter
-            //    initially has the same value as the corresponding initialized
-            //    parameter.
-            ctx.add_instruction_with_constant(Instruction::LoadConstant, n_string);
-        });
+                // 2. Perform ! varEnv.CreateMutableBinding(n, false).
+                // 5. Perform ! varEnv.InitializeBinding(n, initialValue).
+                // 6. NOTE: A var with the same name as a formal parameter
+                //    initially has the same value as the corresponding initialized
+                //    parameter.
+                ctx.add_instruction_with_constant(Instruction::LoadConstant, n_string);
+            });
+        }
 
         // 29.a.i.2. (B.3.2)
         for f in &block_level_functions {
@@ -485,39 +493,41 @@ pub(crate) fn instantiation<'s>(
             }
         };
         let mut create_default_export = false;
-        body.lexically_scoped_declarations(&mut |d| {
-            // a. NOTE: A lexically declared name cannot be the same as a
-            //    function/generator declaration, formal parameter, or a var name.
-            //    Lexically declared names are only instantiated here but not
-            //    initialized.
-            // b. For each element dn of the BoundNames of d, do
-            match d {
-                LexicallyScopedDeclaration::Variable(decl) => {
-                    is_constant.set(is_constant_declaration(decl.kind));
-                    decl.id.bound_names(cb);
-                    is_constant.set(false);
-                }
-                LexicallyScopedDeclaration::Function(decl) => {
-                    // Skip function declarations with declare modifier - they are TypeScript ambient declarations
-                    #[cfg(feature = "typescript")]
-                    if decl.declare {
-                        return;
+        if let Some(body) = body {
+            body.lexically_scoped_declarations(&mut |d| {
+                // a. NOTE: A lexically declared name cannot be the same as a
+                //    function/generator declaration, formal parameter, or a var name.
+                //    Lexically declared names are only instantiated here but not
+                //    initialized.
+                // b. For each element dn of the BoundNames of d, do
+                match d {
+                    LexicallyScopedDeclaration::Variable(decl, kind) => {
+                        is_constant.set(is_constant_declaration(kind));
+                        decl.id.bound_names(cb);
+                        is_constant.set(false);
                     }
+                    LexicallyScopedDeclaration::Function(decl) => {
+                        // Skip function declarations with declare modifier - they are TypeScript ambient declarations
+                        #[cfg(feature = "typescript")]
+                        if decl.declare {
+                            return;
+                        }
 
-                    decl.bound_names(cb);
+                        decl.bound_names(cb);
+                    }
+                    LexicallyScopedDeclaration::Class(decl) => {
+                        decl.bound_names(cb);
+                    }
+                    LexicallyScopedDeclaration::DefaultExport => {
+                        create_default_export = true;
+                    }
+                    #[cfg(feature = "typescript")]
+                    LexicallyScopedDeclaration::TSEnum(decl) => {
+                        decl.id.bound_names(cb);
+                    }
                 }
-                LexicallyScopedDeclaration::Class(decl) => {
-                    decl.bound_names(cb);
-                }
-                LexicallyScopedDeclaration::DefaultExport => {
-                    create_default_export = true;
-                }
-                #[cfg(feature = "typescript")]
-                LexicallyScopedDeclaration::TSEnum(decl) => {
-                    decl.id.bound_names(cb);
-                }
-            }
-        });
+            });
+        }
         if create_default_export {
             let dn = BUILTIN_STRING_MEMORY._default_;
             ctx.add_instruction_with_identifier(
@@ -571,7 +581,7 @@ fn create_mapped_arguments_object(ctx: &mut CompileContext, formals: &FormalPara
 /// Returns true if the function also gets a var binding, and the function that
 /// declares it does not have a binding of that name on its own.
 fn needs_var_binding(f: &BlockLevelFunction) -> bool {
-    f.can_be_var && f.name != Ident::new_const("arguments")
+    f.can_be_var && f.name != "arguments"
 }
 
 /// Returns true if every use of a function in a block is in that block.

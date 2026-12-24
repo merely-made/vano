@@ -23,7 +23,7 @@ use crate::{
         script_var_declared_names, script_var_scoped_declarations, to_int32, to_int32_number,
         to_number, to_number_primitive, to_string,
     },
-    engine::{Bindable, Executable, GcScope, NoGcScope, Scopable, Vm, string_literal_to_wtf8},
+    engine::{Bindable, Executable, GcScope, NoGcScope, Scopable, Vm, string_from_js_str},
     heap::{ArenaAccess, HeapIndexHandle, IntrinsicFunctionIndexes},
     ndt,
 };
@@ -267,7 +267,12 @@ pub(crate) fn perform_eval<'gc>(
         } else {
             // If directives exist, it means that the last directive gets used
             // as the eval result.
-            string_literal_to_wtf8(agent, &directives.last().unwrap().expression, gc.nogc()).into()
+            string_from_js_str(
+                agent,
+                directives.last().unwrap().expression.value,
+                gc.nogc(),
+            )
+            .into()
         };
         // SAFETY: SourceCode was just parsed and found empty; even if it had
         // been executed, it would do nothing.
@@ -853,8 +858,8 @@ fn eval_declaration_instantiation<'a>(
             );
         };
         match d {
-            LexicallyScopedDeclaration::Variable(decl) => {
-                if decl.kind == ast::VariableDeclarationKind::Const {
+            LexicallyScopedDeclaration::Variable(decl, kind) => {
+                if kind == ast::VariableDeclarationKind::Const {
                     decl.id.bound_names(&mut |identifier| {
                         const_bound_names.push(String::from_str(
                             agent,

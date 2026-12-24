@@ -1212,7 +1212,7 @@ fn debug_print_binding_pattern(b: &BindingPattern) -> std::string::String {
                 .elements
                 .iter()
                 .map(|b| {
-                    if let Some(b) = b {
+                    if let Some(b) = b.as_binding_pattern() {
                         debug_print_binding_pattern(b)
                     } else {
                         "".to_string()

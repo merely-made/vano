@@ -12,10 +12,14 @@ use std::sync::Arc;
 
 use ahash::AHashMap;
 use oxc_allocator::Allocator;
-use oxc_ast::{AstBuilder, AstKind, ast};
+use oxc_ast::{
+    AstKind,
+    ast::{self, Directive, StringLiteral},
+    builder::AstBuilder,
+};
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_parser::{Parser, ParserReturn};
-use oxc_semantic::{AstNodes, NodeId, Scoping, SemanticBuilder, SemanticBuilderReturn};
+use oxc_semantic::{AstNodes, Scoping, SemanticBuilder, SemanticBuilderReturn};
 use oxc_span::{GetSpan, SourceType, Span};
 
 #[cfg(feature = "regexp")]
@@ -60,15 +64,11 @@ impl SourceCodeType {
 
 /// Returns the early errors that the parser doesn't report.
 ///
-/// The parser accepts decorators and the class member modifiers of TypeScript in
-/// every script. None of these can be evaluated, and ignoring them would change
-/// the meaning of the script. The patterns of regular expression literals are
-/// checked here, in the same way as those given to the RegExp constructor.
-fn find_early_errors(
-    nodes: &AstNodes,
-    source_type: SourceCodeType,
-    typescript: bool,
-) -> Vec<OxcDiagnostic> {
+/// The parser accepts decorators and `accessor` fields in every script. Neither
+/// can be evaluated, and ignoring them would change the meaning of the script.
+/// The patterns of regular expression literals are checked here, in the same way
+/// as those given to the RegExp constructor.
+fn find_early_errors(nodes: &AstNodes) -> Vec<OxcDiagnostic> {
     let error =
         |message: &'static str, span: Span| Some(OxcDiagnostic::error(message).with_label(span));
     nodes
@@ -82,57 +82,19 @@ fn find_early_errors(
                     .map(|message| OxcDiagnostic::error(message).with_label(literal.span))
             }
             AstKind::Decorator(decorator) => error("Decorators are not supported", decorator.span),
-            AstKind::VariableDeclaration(declaration)
-                if declaration.kind.is_await() && !can_await(nodes, node.id(), source_type) =>
-            {
-                error(
-                    "'await using' is only allowed in async functions and at the top level of modules",
-                    declaration.span,
-                )
-            }
             AstKind::AccessorProperty(property) => {
                 error("'accessor' fields are not supported", property.span)
-            }
-            AstKind::PropertyDefinition(property)
-                if !typescript
-                    && (property.declare
-                        || property.r#override
-                        || property.optional
-                        || property.definite
-                        || property.readonly
-                        || property.accessibility.is_some()) =>
-            {
-                error("Unexpected modifier", property.span)
-            }
-            AstKind::MethodDefinition(method)
-                if !typescript
-                    && (method.r#override || method.optional || method.accessibility.is_some()) =>
-            {
-                error("Unexpected modifier", method.span)
             }
             _ => None,
         })
         .collect()
 }
 
-/// Returns true if the code around a node is that of an async function, or
-/// code of a module that isn't in a function at all.
-fn can_await(nodes: &AstNodes, node: NodeId, source_type: SourceCodeType) -> bool {
-    nodes
-        .ancestor_kinds(node)
-        .find_map(|kind| match kind {
-            AstKind::Function(function) => Some(function.r#async),
-            AstKind::ArrowFunctionExpression(function) => Some(function.r#async),
-            _ => None,
-        })
-        .unwrap_or(matches!(source_type, SourceCodeType::Module))
-}
-
 #[derive(Debug)]
 pub(crate) struct ParseResult<'a> {
     pub(crate) source_code: SourceCode<'a>,
     pub(crate) body: &'a [ast::Statement<'a>],
-    pub(crate) directives: &'a [ast::Directive<'a>],
+    pub(crate) directives: &'a [Directive<'a>],
     pub(crate) is_strict: bool,
 }
 
@@ -233,8 +195,9 @@ impl<'a> SourceCode<'a> {
             SourceType::script()
         };
         let ParserReturn {
-            errors,
+            diagnostics,
             mut program,
+            fatal_error,
             ..
         } = Parser::new(
             &allocator,
@@ -243,7 +206,10 @@ impl<'a> SourceCode<'a> {
         )
         .parse();
 
-        if !errors.is_empty() {
+        // Note: some of the errors that depend on the code around a direct eval
+        // come from the parser itself.
+        let mut errors = diagnostics.into_vec();
+        if !errors.is_empty() && (fatal_error || !is_direct_eval) {
             return Err(errors);
         }
 
@@ -254,9 +220,9 @@ impl<'a> SourceCode<'a> {
         let added_directives =
             usize::from(source_type.is_strict() && source_type != SourceCodeType::Module);
         if added_directives == 1 {
-            let builder = AstBuilder::new(&allocator);
-            let text = builder.string_literal(Span::default(), "use strict", None);
-            let directive = builder.directive(Span::default(), text, "use strict");
+            let builder = AstBuilder::from_program(&allocator, &program);
+            let text = StringLiteral::new(Span::default(), "use strict", None, &builder);
+            let directive = Directive::new(Span::default(), text, "use strict", &builder);
             program.directives.insert(0, directive);
         }
 
@@ -264,11 +230,13 @@ impl<'a> SourceCode<'a> {
         // long as they do.
         let program = &*allocator.alloc(program);
         let SemanticBuilderReturn {
-            mut errors,
+            diagnostics,
             semantic,
         } = SemanticBuilder::new()
+            .with_build_nodes(true)
             .with_check_syntax_error(true)
             .build(program);
+        errors.extend(diagnostics.into_vec());
         if is_direct_eval {
             retain_eval_errors(agent, &mut errors, semantic.nodes(), gc);
         }
@@ -277,7 +245,7 @@ impl<'a> SourceCode<'a> {
             return Err(errors);
         }
         let (scoping, nodes) = semantic.into_scoping_and_nodes();
-        let errors = find_early_errors(&nodes, source_type, typescript);
+        let errors = find_early_errors(&nodes);
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -287,10 +255,10 @@ impl<'a> SourceCode<'a> {
         // SourceCode can be garbage collected.
         let (body, directives) = unsafe {
             (
-                core::mem::transmute::<&[oxc_ast::ast::Statement], &'a [oxc_ast::ast::Statement<'a>]>(
+                core::mem::transmute::<&[ast::Statement], &'a [ast::Statement<'a>]>(
                     program.body.as_slice(),
                 ),
-                core::mem::transmute::<&[oxc_ast::ast::Directive], &'a [oxc_ast::ast::Directive<'a>]>(
+                core::mem::transmute::<&[Directive], &'a [Directive<'a>]>(
                     &program.directives[added_directives..],
                 ),
             )
@@ -426,16 +394,16 @@ fn retain_eval_errors(
         {
             return true;
         }
-        let Some(label) = error.labels.as_ref().and_then(|labels| labels.first()) else {
+        let Some(label) = error.labels.first() else {
             return true;
         };
-        let start = label.offset() as u32;
-        let span = Span::new(start, start + label.len() as u32);
+        let start = label.offset();
+        let span = Span::new(start, start + label.len());
         let node = nodes.iter().find(|node| {
             node.kind().span() == span
                 && matches!(
                     node.kind(),
-                    AstKind::Super(_) | AstKind::CallExpression(_) | AstKind::MetaProperty(_)
+                    AstKind::Super(_) | AstKind::CallExpression(_) | AstKind::NewTarget(_)
                 )
         });
         // Functions, fields, and static blocks in the text have their own

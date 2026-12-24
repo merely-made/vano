@@ -388,11 +388,6 @@ fn legacy_accessor_tests() {
 }
 
 #[test]
-fn generator_prototype_tests() {
-    run_test_file("generatorPrototypes.test.js");
-}
-
-#[test]
 fn template_object_tests() {
     run_test_file("templateObjects.test.js");
 }
@@ -403,9 +398,28 @@ fn property_name_tests() {
 }
 
 #[test]
-#[cfg(feature = "proposal-float16array")]
-fn half_float_tests() {
-    run_test_file("halfFloats.test.js");
+fn cached_name_tests() {
+    run_test_file("cachedNames.test.js");
+}
+
+#[test]
+fn generator_prototype_tests() {
+    run_test_file("generatorPrototypes.test.js");
+}
+
+#[test]
+fn lone_surrogate_tests() {
+    run_test_file("loneSurrogates.test.js");
+}
+
+#[test]
+fn early_error_tests() {
+    run_test_file("earlyErrors.test.js");
+}
+
+#[test]
+fn builtin_detail_tests() {
+    run_test_file("builtinDetails.test.js");
 }
 
 #[test]
@@ -414,6 +428,7 @@ fn weak_map_chain_tests() {
 }
 
 #[test]
-fn builtin_detail_tests() {
-    run_test_file("builtinDetails.test.js");
+#[cfg(feature = "proposal-float16array")]
+fn half_float_tests() {
+    run_test_file("halfFloats.test.js");
 }

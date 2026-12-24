@@ -8,13 +8,11 @@ use core::ops::Deref;
 use oxc_ast::ast::TSEnumDeclaration;
 use oxc_ast::ast::{
     BindingIdentifier, BlockStatement, Class, Declaration, ExportDefaultDeclarationKind,
-    ForStatementInit, ForStatementLeft, Function, FunctionBody, LabeledStatement, Statement,
+    ForStatementInit, ForStatementLeft, Function, FunctionBody, Ident, LabeledStatement, Statement,
     StaticBlock, SwitchCase, SwitchStatement, VariableDeclaration, VariableDeclarationKind,
     VariableDeclarator,
 };
 use oxc_ecmascript::BoundNames;
-
-use oxc_span::Ident;
 
 pub(crate) fn script_lexically_declared_names<'a>(body: &'a [Statement<'a>]) -> Vec<Ident<'a>> {
     let mut lexically_declared_names: Vec<Ident<'a>> = vec![];
@@ -54,7 +52,7 @@ pub(crate) fn is_constant_declaration(kind: VariableDeclarationKind) -> bool {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum LexicallyScopedDeclaration<'a> {
-    Variable(&'a VariableDeclarator<'a>),
+    Variable(&'a VariableDeclarator<'a>, VariableDeclarationKind),
     Function(&'a Function<'a>),
     Class(&'a Class<'a>),
     #[cfg(feature = "typescript")]
@@ -65,8 +63,8 @@ pub(crate) enum LexicallyScopedDeclaration<'a> {
 impl LexicallyScopedDeclaration<'_> {
     #[inline]
     pub(crate) fn is_const(&self) -> bool {
-        if let Self::Variable(v) = self {
-            is_constant_declaration(v.kind)
+        if let Self::Variable(_, kind) = self {
+            is_constant_declaration(*kind)
         } else {
             false
         }
@@ -222,8 +220,8 @@ impl<'a> LexicallyScopedDeclarations<'a> for Statement<'a> {
                     return;
                 }
                 // 1. Return a List whose sole element is DeclarationPart of Declaration.
-                for decl in &decl.declarations {
-                    f(LexicallyScopedDeclaration::Variable(decl));
+                for declarator in &decl.declarations {
+                    f(LexicallyScopedDeclaration::Variable(declarator, decl.kind));
                 }
             }
             Statement::FunctionDeclaration(decl) => {
@@ -237,30 +235,23 @@ impl<'a> LexicallyScopedDeclarations<'a> for Statement<'a> {
             // 1. Return a new empty List.
             Statement::ImportDeclaration(_) |
             // export ExportFromClause FromClause ;
-            Statement::ExportAllDeclaration(_) => {
+            Statement::ExportAllDeclaration(_) |
+            Statement::ExportFromDeclaration(_) |
+            // export NamedExports ;
+            Statement::ExportNamedDeclaration(_) => {
                 // 1. Return a new empty List.
             },
-            Statement::ExportNamedDeclaration(decl) => {
-                #[cfg(feature = "typescript")]
-                if decl.export_kind.is_type() {
-                    return;
-                }
-                // export NamedExports ;
-                // export VariableStatement
-                // 1. Return a new empty List.
-                let Some(decl) = &decl.declaration else {
-                    // No declaration means this is NamedExports (possibly in
-                    // an ExportFromClause)
-                    return;
-                };
-                match decl {
+            Statement::ExportDeclaration(decl) => {
+                match &decl.declaration {
+                    // export VariableStatement
                     Declaration::VariableDeclaration(decl) => {
+                        // 1. Return a new empty List.
                         if decl.kind.is_var() {
                             return;
                         }
 
-                        for decl in &decl.declarations {
-                            f(LexicallyScopedDeclaration::Variable(decl));
+                        for declarator in &decl.declarations {
+                            f(LexicallyScopedDeclaration::Variable(declarator, decl.kind));
                         }
                     },
                     // ExportDeclaration : export Declaration
@@ -284,7 +275,8 @@ impl<'a> LexicallyScopedDeclarations<'a> for Statement<'a> {
                         // Interfaces don't introduce runtime bindings
                     },
                     #[cfg(feature = "typescript")]
-                    Declaration::TSModuleDeclaration(_) => {
+                    Declaration::TSExternalModuleDeclaration(_) |
+                    Declaration::TSNamespaceDeclaration(_) => {
                         // TODO: implement when module declarations are supported
                     },
                     #[cfg(feature = "typescript")]
@@ -299,7 +291,8 @@ impl<'a> LexicallyScopedDeclarations<'a> for Statement<'a> {
                     Declaration::TSTypeAliasDeclaration(_) |
                     Declaration::TSInterfaceDeclaration(_) |
                     Declaration::TSEnumDeclaration(_) |
-                    Declaration::TSModuleDeclaration(_) |
+                    Declaration::TSExternalModuleDeclaration(_) |
+                    Declaration::TSNamespaceDeclaration(_) |
                     Declaration::TSImportEqualsDeclaration(_) |
                     Declaration::TSGlobalDeclaration(_) => unreachable!(),
                 }
@@ -339,7 +332,7 @@ impl<'a> LexicallyScopedDeclarations<'a> for Statement<'a> {
                 // Interfaces don't introduce lexically scoped declarations
             }
             #[cfg(feature = "typescript")]
-            Statement::TSModuleDeclaration(_) => {
+            Statement::TSExternalModuleDeclaration(_) | Statement::TSNamespaceDeclaration(_) => {
                 // TODO: implement when module declarations are supported
             }
             #[cfg(feature = "typescript")]
@@ -359,7 +352,8 @@ impl<'a> LexicallyScopedDeclarations<'a> for Statement<'a> {
             | Statement::TSExportAssignment(_)
             | Statement::TSImportEqualsDeclaration(_)
             | Statement::TSInterfaceDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSNamespaceExportDeclaration(_)
             | Statement::TSTypeAliasDeclaration(_)
             | Statement::TSGlobalDeclaration(_) => unreachable!(),
@@ -600,12 +594,14 @@ impl<'a> VarDeclaredNames<'a> for Statement<'a> {
             Statement::ImportDeclaration(_) |
             // ModuleItem : ExportDeclaration
             Statement::ExportAllDeclaration(_) |
-            Statement::ExportDefaultDeclaration(_) => {
+            Statement::ExportDefaultDeclaration(_) |
+            Statement::ExportFromDeclaration(_) |
+            Statement::ExportNamedDeclaration(_) => {
             },
             // 1. If ExportDeclaration is export VariableStatement, return BoundNames of ExportDeclaration.
             // 2. Return a new empty List.
-            Statement::ExportNamedDeclaration(decl) => {
-                if let Some(Declaration::VariableDeclaration(decl)) = &decl.declaration && decl.kind.is_var() {
+            Statement::ExportDeclaration(decl) => {
+                if let Declaration::VariableDeclaration(decl) = &decl.declaration && decl.kind.is_var() {
                     decl.bound_names(f);
                 }
             },
@@ -626,7 +622,7 @@ impl<'a> VarDeclaredNames<'a> for Statement<'a> {
                 // Interfaces don't introduce var-declared names
             }
             #[cfg(feature = "typescript")]
-            Statement::TSModuleDeclaration(_) => {
+            Statement::TSExternalModuleDeclaration(_) | Statement::TSNamespaceDeclaration(_) => {
                 // TODO: implement when module declarations are supported
             }
             #[cfg(feature = "typescript")]
@@ -646,7 +642,8 @@ impl<'a> VarDeclaredNames<'a> for Statement<'a> {
             | Statement::TSExportAssignment(_)
             | Statement::TSImportEqualsDeclaration(_)
             | Statement::TSInterfaceDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSNamespaceExportDeclaration(_)
             | Statement::TSTypeAliasDeclaration(_)
             | Statement::TSGlobalDeclaration(_) => unreachable!(),
@@ -892,10 +889,12 @@ impl<'a> VarScopedDeclarations<'a> for Statement<'a> {
             },
             // ModuleItem : ExportDeclaration
             Statement::ExportAllDeclaration(_) |
-            Statement::ExportDefaultDeclaration(_) => {}
-            Statement::ExportNamedDeclaration(decl) => {
+            Statement::ExportDefaultDeclaration(_) |
+            Statement::ExportFromDeclaration(_) |
+            Statement::ExportNamedDeclaration(_) => {}
+            Statement::ExportDeclaration(decl) => {
                 // 1. If ExportDeclaration is export VariableStatement, return VarScopedDeclarations of VariableStatement.
-                if let Some(Declaration::VariableDeclaration(decl)) = &decl.declaration {
+                if let Declaration::VariableDeclaration(decl) = &decl.declaration {
                     decl.var_scoped_declarations(f);
                 }
             },
@@ -920,7 +919,7 @@ impl<'a> VarScopedDeclarations<'a> for Statement<'a> {
                 // Interfaces don't introduce var-declared names
             }
             #[cfg(feature = "typescript")]
-            Statement::TSModuleDeclaration(_) => {
+            Statement::TSExternalModuleDeclaration(_) | Statement::TSNamespaceDeclaration(_) => {
                 // TODO: implement when module declarations are supported
                 unreachable!()
             }
@@ -942,7 +941,8 @@ impl<'a> VarScopedDeclarations<'a> for Statement<'a> {
             | Statement::TSExportAssignment(_)
             | Statement::TSImportEqualsDeclaration(_)
             | Statement::TSInterfaceDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSNamespaceExportDeclaration(_)
             | Statement::TSTypeAliasDeclaration(_)
             | Statement::TSGlobalDeclaration(_) => unreachable!(),
@@ -1041,19 +1041,22 @@ impl<'a> TopLevelLexicallyDeclaredNames<'a> for Statement<'a> {
             Statement::ClassDeclaration(decl) => decl.bound_names(f),
             Statement::VariableDeclaration(decl) => decl.bound_names(f),
             Statement::ImportDeclaration(decl) => decl.bound_names(f),
-            Statement::ExportNamedDeclaration(decl) => decl.bound_names(f),
+            Statement::ExportDeclaration(decl) => decl.bound_names(f),
             #[cfg(feature = "typescript")]
             Statement::TSTypeAliasDeclaration(_) | Statement::TSInterfaceDeclaration(_) => {}
             #[cfg(not(feature = "typescript"))]
             Statement::TSTypeAliasDeclaration(_) | Statement::TSInterfaceDeclaration(_) => {
                 unreachable!()
             }
-            // Note: No bounds names for export all and export default declarations.
-            Statement::ExportAllDeclaration(_) | Statement::ExportDefaultDeclaration(_) => {}
+            // Note: No bounds names for the other export declarations.
+            Statement::ExportAllDeclaration(_)
+            | Statement::ExportDefaultDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
+            | Statement::ExportNamedDeclaration(_) => {}
             #[cfg(feature = "typescript")]
             Statement::TSEnumDeclaration(decl) => decl.id.bound_names(f),
             #[cfg(feature = "typescript")]
-            Statement::TSModuleDeclaration(_) => {
+            Statement::TSExternalModuleDeclaration(_) | Statement::TSNamespaceDeclaration(_) => {
                 // TODO: implement when module declarations are supported
                 unreachable!()
             }
@@ -1078,7 +1081,8 @@ impl<'a> TopLevelLexicallyDeclaredNames<'a> for Statement<'a> {
             }
             #[cfg(not(feature = "typescript"))]
             Statement::TSEnumDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSImportEqualsDeclaration(_)
             | Statement::TSExportAssignment(_)
             | Statement::TSNamespaceExportDeclaration(_)
@@ -1162,8 +1166,8 @@ impl<'a> TopLevelLexicallyScopedDeclarations<'a> for Statement<'a> {
             }
             // 2. Return « Declaration ».
             Statement::VariableDeclaration(decl) => {
-                for decl in &decl.declarations {
-                    f(LexicallyScopedDeclaration::Variable(decl));
+                for declarator in &decl.declarations {
+                    f(LexicallyScopedDeclaration::Variable(declarator, decl.kind));
                 }
             }
             Statement::ClassDeclaration(decl) => {
@@ -1185,20 +1189,24 @@ impl<'a> TopLevelLexicallyScopedDeclarations<'a> for Statement<'a> {
             #[cfg(feature = "typescript")]
             Statement::TSExportAssignment(_)
             | Statement::TSImportEqualsDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSNamespaceExportDeclaration(_) => {}
             #[cfg(not(feature = "typescript"))]
             Statement::TSEnumDeclaration(_)
             | Statement::TSExportAssignment(_)
             | Statement::TSImportEqualsDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSNamespaceExportDeclaration(_) => unreachable!(),
             // Note: TopLevelLexicallScopedDeclarations should only be reached
             // from Function body, Class static fields, and Script body. Module
             // declarations should never be reached.
             Statement::ImportDeclaration(_)
             | Statement::ExportAllDeclaration(_)
+            | Statement::ExportDeclaration(_)
             | Statement::ExportDefaultDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
             | Statement::ExportNamedDeclaration(_)
             | Statement::TSGlobalDeclaration(_) => unreachable!(),
         }
@@ -1256,7 +1264,9 @@ impl<'a> TopLevelVarDeclaredNames<'a> for Statement<'a> {
             }
             Statement::ClassDeclaration(_)
             | Statement::ExportAllDeclaration(_)
+            | Statement::ExportDeclaration(_)
             | Statement::ExportDefaultDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
             | Statement::ExportNamedDeclaration(_)
             | Statement::ImportDeclaration(_) => {}
             // StatementListItem : Statement
@@ -1304,7 +1314,7 @@ impl<'a> TopLevelVarDeclaredNames<'a> for Statement<'a> {
                 // TODO: implement when import equals declarations are supported
             }
             #[cfg(feature = "typescript")]
-            Statement::TSModuleDeclaration(_) => {
+            Statement::TSExternalModuleDeclaration(_) | Statement::TSNamespaceDeclaration(_) => {
                 // TODO: implement when module declarations are supported
             }
             #[cfg(feature = "typescript")]
@@ -1319,7 +1329,8 @@ impl<'a> TopLevelVarDeclaredNames<'a> for Statement<'a> {
             Statement::TSEnumDeclaration(_)
             | Statement::TSExportAssignment(_)
             | Statement::TSImportEqualsDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSNamespaceExportDeclaration(_)
             | Statement::TSGlobalDeclaration(_) => unreachable!(),
         }
@@ -1370,7 +1381,9 @@ impl<'a> TopLevelVarDeclaredNames<'a> for LabeledStatement<'a> {
             Statement::ClassDeclaration(_)
             | Statement::ImportDeclaration(_)
             | Statement::ExportAllDeclaration(_)
+            | Statement::ExportDeclaration(_)
             | Statement::ExportDefaultDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
             | Statement::ExportNamedDeclaration(_) => self.body.var_declared_names(f),
             #[cfg(feature = "typescript")]
             Statement::TSEnumDeclaration(_)
@@ -1389,7 +1402,7 @@ impl<'a> TopLevelVarDeclaredNames<'a> for LabeledStatement<'a> {
                 unreachable!()
             }
             #[cfg(feature = "typescript")]
-            Statement::TSModuleDeclaration(_) => {
+            Statement::TSExternalModuleDeclaration(_) | Statement::TSNamespaceDeclaration(_) => {
                 // TODO: implement when module declarations are supported
                 unreachable!()
             }
@@ -1404,7 +1417,8 @@ impl<'a> TopLevelVarDeclaredNames<'a> for LabeledStatement<'a> {
             | Statement::TSExportAssignment(_)
             | Statement::TSImportEqualsDeclaration(_)
             | Statement::TSInterfaceDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSNamespaceExportDeclaration(_)
             | Statement::TSTypeAliasDeclaration(_)
             | Statement::TSGlobalDeclaration(_) => unreachable!(),
@@ -1504,7 +1518,9 @@ impl<'a> TopLevelVarScopedDeclarations<'a> for Statement<'a> {
             Statement::ClassDeclaration(_)
             | Statement::ImportDeclaration(_)
             | Statement::ExportAllDeclaration(_)
+            | Statement::ExportDeclaration(_)
             | Statement::ExportDefaultDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
             | Statement::ExportNamedDeclaration(_)
             | Statement::VariableDeclaration(_) => {
                 // 2. Return a new empty List.
@@ -1519,14 +1535,16 @@ impl<'a> TopLevelVarScopedDeclarations<'a> for Statement<'a> {
             Statement::TSEnumDeclaration(_)
             | Statement::TSExportAssignment(_)
             | Statement::TSImportEqualsDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSNamespaceExportDeclaration(_)
             | Statement::TSGlobalDeclaration(_) => {}
             #[cfg(not(feature = "typescript"))]
             Statement::TSEnumDeclaration(_)
             | Statement::TSExportAssignment(_)
             | Statement::TSImportEqualsDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSNamespaceExportDeclaration(_)
             | Statement::TSGlobalDeclaration(_) => unreachable!(),
         }
@@ -1586,7 +1604,7 @@ impl<'a> TopLevelVarScopedDeclarations<'a> for LabeledStatement<'a> {
                 // Type aliases, interfaces, and enums don't introduce var-scoped declarations
             }
             #[cfg(feature = "typescript")]
-            Statement::TSModuleDeclaration(_) => {
+            Statement::TSExternalModuleDeclaration(_) | Statement::TSNamespaceDeclaration(_) => {
                 // TODO: implement when module declarations are supported, for now they don't introduce var-scoped declarations
             }
             #[cfg(feature = "typescript")]
@@ -1605,7 +1623,8 @@ impl<'a> TopLevelVarScopedDeclarations<'a> for LabeledStatement<'a> {
             Statement::TSTypeAliasDeclaration(_)
             | Statement::TSInterfaceDeclaration(_)
             | Statement::TSEnumDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSImportEqualsDeclaration(_)
             | Statement::TSExportAssignment(_)
             | Statement::TSNamespaceExportDeclaration(_) => unreachable!(),
