@@ -183,3 +183,48 @@ fn a_thrown_error_ends_a_loop_over_a_collection() {
         "#,
     );
 }
+
+#[test]
+fn set_methods_combine_and_compare() {
+    assert_script(
+        r#"
+        const a = new Set([1, 2, 3]), b = new Set([3, 4]);
+        const like = {
+            size: 2,
+            has(value) { return value === 1; },
+            *keys() { yield 1; yield 1; yield 9; },
+        };
+        const show = (value) => typeof value === "boolean" ? value : [...value].join();
+        [
+            show(a.union(b)), show(a.intersection(b)), show(a.difference(b)),
+            show(a.symmetricDifference(b)), a.isSubsetOf(b), a.isSupersetOf(new Set([1])),
+            a.isDisjointFrom(new Set([7])), show(a.union(like)), show(a.intersection(like)),
+            show(a.difference(like)), show(a.symmetricDifference(like)), a.isDisjointFrom(like),
+            show(a.union(new Map([["k", 1]]))),
+        ].join("|") === "1,2,3,4|3|1,2|1,2,4|false|true|true|1,2,3,9|1|2,3|2,3,9|false|1,2,3,k";
+        "#,
+    );
+}
+
+#[test]
+fn set_methods_survive_changes_and_collections() {
+    assert_script(
+        r#"
+        const values = Array.from({ length: 40 }, (_, i) => ({ i }));
+        const set = new Set(values);
+        const other = {
+            size: 100,
+            has(value) {
+                new ArrayBuffer(4_000_000);
+                if (value.i < 40) { set.delete(value); set.add({ i: value.i + 100 }); }
+                return value.i % 2 === 0;
+            },
+            keys() { return set.keys(); },
+        };
+        const common = set.intersection(other);
+        const kept = [...common].map((value) => value.i);
+        kept.length === 40 && kept.every((i) => i % 2 === 0)
+            && [...set].every((value) => value.i >= 100);
+        "#,
+    );
+}

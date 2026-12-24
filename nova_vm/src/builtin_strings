@@ -108,6 +108,7 @@ deleteProperty
 #[cfg(feature = "weak-refs")]deref
 description
 #[cfg(feature = "array-buffer")]detached
+#[cfg(feature = "set")]difference
 done
 #[cfg(feature = "regexp")]dotAll
 drop
@@ -260,9 +261,11 @@ Infinity
 #[cfg(feature = "array-buffer")]Int16Array
 #[cfg(feature = "array-buffer")]Int32Array
 #[cfg(feature = "array-buffer")]Int8Array
+#[cfg(feature = "set")]intersection
 is
 isArray
 isConcatSpreadable
+#[cfg(feature = "set")]isDisjointFrom
 #[cfg(feature = "proposal-is-error")]isError
 isExtensible
 isFinite
@@ -273,6 +276,8 @@ isNaN
 isPrototypeOf
 isSafeInteger
 isSealed
+#[cfg(feature = "set")]isSubsetOf
+#[cfg(feature = "set")]isSupersetOf
 #[cfg(feature = "array-buffer")]isView
 isWellFormed
 #[cfg(feature = "annex-b-string")]italics
@@ -479,6 +484,7 @@ Symbol.split
 Symbol.toPrimitive
 Symbol.toStringTag
 Symbol.unscopables
+#[cfg(feature = "set")]symmetricDifference
 SyntaxError
 take
 #[cfg(feature = "temporal")]Temporal
@@ -537,6 +543,7 @@ undefined
 #[cfg(feature = "annex-b-string")]unescape
 #[cfg(feature = "regexp")]unicode
 #[cfg(feature = "regexp")]unicodeSets
+#[cfg(feature = "set")]union
 unregister
 unscopables
 unshift

@@ -2,6 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use super::set_operations::{
+    SetPrototypeDifference, SetPrototypeIntersection, SetPrototypeIsDisjointFrom,
+    SetPrototypeIsSubsetOf, SetPrototypeIsSupersetOf, SetPrototypeSymmetricDifference,
+    SetPrototypeUnion,
+};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
@@ -304,15 +309,20 @@ impl SetPrototype {
         let set_prototype_values = intrinsics.set_prototype_values();
 
         OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
-            .with_property_capacity(12)
+            .with_property_capacity(19)
             .with_prototype(object_prototype)
             .with_builtin_function_property::<SetPrototypeAdd>()
             .with_builtin_function_property::<SetPrototypeClear>()
             .with_constructor_property(set_constructor)
             .with_builtin_function_property::<SetPrototypeDelete>()
+            .with_builtin_function_property::<SetPrototypeDifference>()
             .with_builtin_function_property::<SetPrototypeEntries>()
             .with_builtin_function_property::<SetPrototypeForEach>()
             .with_builtin_function_property::<SetPrototypeHas>()
+            .with_builtin_function_property::<SetPrototypeIntersection>()
+            .with_builtin_function_property::<SetPrototypeIsDisjointFrom>()
+            .with_builtin_function_property::<SetPrototypeIsSubsetOf>()
+            .with_builtin_function_property::<SetPrototypeIsSupersetOf>()
             .with_property(|builder| {
                 builder
                     .with_key(BUILTIN_STRING_MEMORY.keys.to_property_key())
@@ -322,6 +332,8 @@ impl SetPrototype {
                     .build()
             })
             .with_builtin_function_getter_property::<SetPrototypeGetSize>()
+            .with_builtin_function_property::<SetPrototypeSymmetricDifference>()
+            .with_builtin_function_property::<SetPrototypeUnion>()
             .with_builtin_intrinsic_function_property::<SetPrototypeValues>()
             .with_property(|builder| {
                 builder

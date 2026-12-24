@@ -6,5 +6,6 @@ mod set_constructor;
 pub(crate) use set_constructor::*;
 mod set_iterator_objects;
 pub use set_iterator_objects::*;
+mod set_operations;
 mod set_prototype;
 pub(crate) use set_prototype::*;
