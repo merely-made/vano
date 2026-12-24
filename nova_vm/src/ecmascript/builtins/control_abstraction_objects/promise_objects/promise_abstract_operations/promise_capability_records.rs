@@ -182,9 +182,12 @@ impl<'a> PromiseCapability<'a> {
 
         // 7. If promise.[[PromiseIsHandled]] is false, perform HostPromiseRejectionTracker(promise, "reject").
         if !is_handled {
-            agent
-                .host_hooks
-                .promise_rejection_tracker(self.promise, PromiseRejectionTrackerOperation::Reject);
+            agent.host_hooks.promise_rejection_tracker(
+                agent,
+                self.promise,
+                PromiseRejectionTrackerOperation::Reject,
+                gc,
+            );
         }
 
         // 8. Perform TriggerPromiseReactions(reactions, reason)

@@ -80,9 +80,12 @@ impl<'a> Promise<'a> {
         });
         promise.create_backing_object(agent);
         let promise = promise.bind(gc);
-        agent
-            .host_hooks
-            .promise_rejection_tracker(promise.unbind(), PromiseRejectionTrackerOperation::Reject);
+        agent.host_hooks.promise_rejection_tracker(
+            agent,
+            promise.unbind(),
+            PromiseRejectionTrackerOperation::Reject,
+            gc,
+        );
         promise
     }
 

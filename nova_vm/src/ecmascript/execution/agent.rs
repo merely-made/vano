@@ -33,14 +33,14 @@ use crate::ecmascript::{FinalizationRegistryCleanupJob, clear_kept_objects};
 use crate::ecmascript::{WaitAsyncJob, WaitAsyncTimeoutJob};
 use crate::{
     ecmascript::{
-        AbstractModuleMethods, ECMAScriptCodeEvaluationState, Environment, Error, ErrorHeapData,
-        ErrorStack, ExecutionContext, Function, GraphLoadingStateRecord, HostDefined,
-        InternalSlots, ModuleRequest, Object, OrdinaryObject, PrivateEnvironment, PrivateName,
-        Promise, PromiseReactionJob, PromiseResolveThenableJob, PropertyKey, PropertyLookupCache,
-        Realm, RealmRecord, Reference, Referrer, ScriptOrModule, SourceCode, SourceTextModule,
-        String, Symbol, Value, ValueRootRepr, get_identifier_reference, initialize_default_realm,
-        initialize_host_defined_realm, parse_script, script_evaluation, to_string,
-        try_get_identifier_reference,
+        AbstractModuleMethods, AbstractModuleSlots, ECMAScriptCodeEvaluationState, Environment,
+        Error, ErrorHeapData, ErrorStack, ExecutionContext, Function, GraphLoadingStateRecord,
+        HostDefined, InternalSlots, ModuleRequest, Object, OrdinaryObject, PrivateEnvironment,
+        PrivateName, Promise, PromiseReactionJob, PromiseResolveThenableJob, PropertyKey,
+        PropertyLookupCache, Realm, RealmRecord, Reference, Referrer, ScriptOrModule, SourceCode,
+        SourceTextModule, String, Symbol, Value, ValueRootRepr, get_identifier_reference,
+        initialize_default_realm, initialize_host_defined_realm, parse_script, script_evaluation,
+        to_string, try_get_identifier_reference,
     },
     engine::{
         Bindable, GcScope, Global, HeapRootCollection, HeapRootData, HeapRootRef, NoGcScope,
@@ -518,11 +518,16 @@ pub trait HostHooks: core::fmt::Debug {
     }
 
     /// ### [27.2.1.9 HostPromiseRejectionTracker ( promise, operation )](https://tc39.es/ecma262/#sec-host-promise-rejection-tracker)
+    ///
+    /// The promise is not kept alive for the host: a host that wants to look at
+    /// it later has to make a [`Global`](crate::engine::Global) of it.
     #[allow(unused_variables)]
     fn promise_rejection_tracker(
         &self,
+        agent: &Agent,
         promise: Promise,
         operation: PromiseRejectionTrackerOperation,
+        gc: NoGcScope,
     ) {
         // The default implementation of HostPromiseRejectionTracker is to return unused.
     }
@@ -1660,6 +1665,18 @@ impl Agent {
             panic_corrupted_agent()
         };
         s
+    }
+
+    /// Get the \[\[HostDefined\]\] values of the scripts and modules that are
+    /// running, beginning with the one that was entered last.
+    pub fn running_host_defined(&self) -> impl Iterator<Item = HostDefined> + '_ {
+        self.execution_context_stack
+            .iter()
+            .rev()
+            .filter_map(|context| match context.script_or_module? {
+                ScriptOrModule::Script(script) => script.host_defined(self),
+                ScriptOrModule::SourceTextModule(module) => module.host_defined(self),
+            })
     }
 
     /// Get access to the Host data, useful to share state between calls of built-in functions.

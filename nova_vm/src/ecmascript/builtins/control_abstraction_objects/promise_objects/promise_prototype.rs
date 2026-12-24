@@ -402,9 +402,12 @@ pub(crate) fn inner_promise_then(
                 // the mutable reference before calling into the host hook.
                 *is_handled = true;
 
-                agent
-                    .host_hooks
-                    .promise_rejection_tracker(promise, PromiseRejectionTrackerOperation::Handle);
+                agent.host_hooks.promise_rejection_tracker(
+                    agent,
+                    promise,
+                    PromiseRejectionTrackerOperation::Handle,
+                    gc,
+                );
             }
             // d. Let rejectJob be NewPromiseReactionJob(rejectReaction, reason).
             let reject_job = new_promise_reaction_job(agent, reject_reaction, promise_result, gc);
