@@ -844,9 +844,6 @@ impl PropertyOffset {
     /// Bit set if this property offset refers into the shape's prototype
     /// chain.
     const PROTOTYPE_BIT_MASK: u16 = 0x8000;
-    /// Bit set if this property is found in the target object or prototype's
-    /// custom property storage.
-    const CUSTOM_STORAGE_BIT_MASK: u16 = 0x4000;
     const UNSET_BIT_MASK: u16 = 0x2000;
     const OFFSET_BIT_MASK: u16 = 0x1FFF;
     /// Property lookup index indicating that the property was not set in the
@@ -879,19 +876,6 @@ impl PropertyOffset {
         }
     }
 
-    /// Create a new property lookup offset for custom property storage.
-    ///
-    /// Returns None if the offset is beyond supported limits.
-    #[inline(always)]
-    pub(crate) const fn new_custom(offset: u32) -> Option<Self> {
-        let masked = offset & Self::OFFSET_BIT_MASK as u32;
-        if masked == offset {
-            Some(Self(masked as u16 | Self::CUSTOM_STORAGE_BIT_MASK))
-        } else {
-            None
-        }
-    }
-
     /// Returns true if the property was not set on the Object with this
     /// Object Shape or in its prototype chain.
     #[inline(always)]
@@ -903,13 +887,6 @@ impl PropertyOffset {
     #[inline(always)]
     pub(crate) const fn is_prototype_property(self) -> bool {
         (self.0 & Self::PROTOTYPE_BIT_MASK) > 0
-    }
-
-    /// Returns true if the property was found in the target object or its
-    /// prototype's custom property storage.
-    #[inline(always)]
-    pub(crate) const fn is_custom_property(self) -> bool {
-        (self.0 & Self::CUSTOM_STORAGE_BIT_MASK) > 0
     }
 
     /// Returns the offset that the property was found at.

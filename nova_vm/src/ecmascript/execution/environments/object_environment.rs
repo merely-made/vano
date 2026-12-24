@@ -78,6 +78,23 @@ impl ObjectEnvironmentRecord {
     }
 }
 
+/// ### [9.1.2.3 NewObjectEnvironment ( O, W, E )](https://tc39.es/ecma262/#sec-newobjectenvironment)
+///
+/// The abstract operation NewObjectEnvironment takes arguments O (an Object),
+/// W (a Boolean), and E (an Environment Record or null) and returns an Object
+/// Environment Record.
+pub(crate) fn new_object_environment<'a>(
+    agent: &mut Agent,
+    binding_object: Object,
+    is_with_environment: bool,
+    outer_env: OuterEnv,
+    gc: NoGcScope<'a, '_>,
+) -> ObjectEnvironment<'a> {
+    let env = ObjectEnvironmentRecord::new(binding_object, is_with_environment, outer_env);
+    agent.heap.alloc_counter += core::mem::size_of::<Option<ObjectEnvironmentRecord>>();
+    agent.heap.environments.push_object_environment(env, gc)
+}
+
 impl HeapMarkAndSweep for ObjectEnvironmentRecord {
     fn mark_values(&self, queues: &mut WorkQueues) {
         let Self {
@@ -419,32 +436,32 @@ impl<'e> ObjectEnvironment<'e> {
         let n = PropertyKey::from(n).bind(gc);
 
         // 2. Let stillExists be ? HasProperty(bindingObject, N).
-        let still_exists = match try_has_property(agent, binding_object, n, cache, gc) {
-            ControlFlow::Continue(c) => match c {
-                TryHasResult::Unset => None,
-                TryHasResult::Offset(_, _) => Some(c),
-                TryHasResult::Custom(_, _) => Some(c),
-                // Can't continue as we have to check the proxy trap result and
-                // throw error or call [[Set]].
-                TryHasResult::Proxy(_) => return TryError::GcError.into(),
-            },
-            ControlFlow::Break(_) => return TryError::GcError.into(),
+        let offset = match try_has_property(agent, binding_object, n, cache, gc) {
+            // 3. If stillExists is false and S is true, throw a ReferenceError exception.
+            ControlFlow::Continue(TryHasResult::Unset) if s => {
+                return Self::throw_property_doesnt_exist_error(
+                    agent,
+                    BUILTIN_STRING_MEMORY.object,
+                    n,
+                    gc,
+                )
+                .into();
+            }
+            ControlFlow::Continue(TryHasResult::Offset(offset, object)) => {
+                PropertyOffset::new(offset).map(|offset| (offset, object))
+            }
+            // Note: only some kinds of objects can write the properties that
+            // they don't keep in their backing object by an offset.
+            ControlFlow::Continue(TryHasResult::Unset | TryHasResult::Custom(_, _)) => None,
+            // Can't continue as we have to check the proxy trap result and
+            // throw error or call [[Set]].
+            ControlFlow::Continue(TryHasResult::Proxy(_)) | ControlFlow::Break(_) => {
+                return TryError::GcError.into();
+            }
         };
 
-        // 3. If stillExists is false and S is true, throw a ReferenceError exception.
-        if still_exists.is_none() && s {
-            Self::throw_property_doesnt_exist_error(agent, BUILTIN_STRING_MEMORY.object, n, gc)
-                .into()
-        } else if let Some(cache) = cache
-            && let Some((offset, object)) = still_exists.and_then(|c| match c {
-                TryHasResult::Offset(offset, object) => {
-                    PropertyOffset::new(offset).map(|o| (o, object))
-                }
-                TryHasResult::Custom(offset, object) => {
-                    PropertyOffset::new_custom(offset).map(|o| (o, object))
-                }
-                _ => unreachable!(),
-            })
+        if let Some(cache) = cache
+            && let Some((offset, object)) = offset
         {
             let result = object.set_at_offset(
                 agent,
@@ -673,37 +690,31 @@ impl<'e> ObjectEnvironment<'e> {
         let name = PropertyKey::from(n).bind(gc);
 
         // 2. Let value be ? HasProperty(bindingObject, N).
-        let value = match try_has_property(agent, binding_object, name, cache, gc) {
-            ControlFlow::Continue(c) => match c {
-                TryHasResult::Unset => None,
-                TryHasResult::Offset(_, _) => Some(c),
-                TryHasResult::Custom(_, _) => Some(c),
-                TryHasResult::Proxy(_) => return TryError::GcError.into(),
-            },
-            ControlFlow::Break(_) => return TryError::GcError.into(),
+        let offset = match try_has_property(agent, binding_object, name, cache, gc) {
+            // 3. If value is false, then
+            ControlFlow::Continue(TryHasResult::Unset) => {
+                return js_result_into_try(Self::handle_property_not_found(agent, name, s, gc));
+            }
+            ControlFlow::Continue(TryHasResult::Offset(offset, object)) => {
+                PropertyOffset::new(offset).map(|offset| (offset, object))
+            }
+            // Note: only some kinds of objects can read the properties that
+            // they don't keep in their backing object by an offset.
+            ControlFlow::Continue(TryHasResult::Custom(_, _)) => None,
+            ControlFlow::Continue(TryHasResult::Proxy(_)) | ControlFlow::Break(_) => {
+                return TryError::GcError.into();
+            }
         };
 
-        // 3. If value is false, then
-        if value.is_none() {
-            js_result_into_try(Self::handle_property_not_found(agent, name, s, gc))
-        } else if let Some((offset, object)) = value.and_then(|c| match c {
-            TryHasResult::Offset(offset, object) => {
-                PropertyOffset::new(offset).map(|o| (o, object))
-            }
-            TryHasResult::Custom(offset, object) => {
-                PropertyOffset::new_custom(offset).map(|o| (o, object))
-            }
-            _ => unreachable!(),
-        }) {
-            match object.get_own_property_at_offset(agent, offset, gc) {
-                TryGetResult::Unset => TryResult::Continue(Value::Undefined),
-                TryGetResult::Value(value) => TryResult::Continue(value),
-                TryGetResult::Get(_function) => TryError::GcError.into(),
-                TryGetResult::Proxy(_proxy) => TryError::GcError.into(),
-            }
-        } else {
-            // 4. Return ? Get(bindingObject, N).
-            try_get_result_into_value(try_get(agent, binding_object, name, cache, gc))
+        // 4. Return ? Get(bindingObject, N).
+        let Some((offset, object)) = offset else {
+            return try_get_result_into_value(try_get(agent, binding_object, name, cache, gc));
+        };
+        match object.get_own_property_at_offset(agent, offset, gc) {
+            TryGetResult::Unset => TryResult::Continue(Value::Undefined),
+            TryGetResult::Value(value) => TryResult::Continue(value),
+            TryGetResult::Get(_function) => TryError::GcError.into(),
+            TryGetResult::Proxy(_proxy) => TryError::GcError.into(),
         }
     }
 

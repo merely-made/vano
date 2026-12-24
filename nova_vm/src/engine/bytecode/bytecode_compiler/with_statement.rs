@@ -6,9 +6,9 @@ use std::ops::ControlFlow;
 
 use oxc_ast::ast;
 
-use crate::engine::{Instruction, bytecode::bytecode_compiler::StatementResult};
+use crate::engine::Instruction;
 
-use super::{CompileContext, CompileEvaluation};
+use super::{CompileContext, CompileEvaluation, StatementContinue, StatementResult};
 
 impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::WithStatement<'s> {
     type Output = StatementResult<'gc>;
@@ -26,12 +26,22 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::WithSt
             return ControlFlow::Break(err.into());
         }
         ctx.add_instruction(Instruction::ToObject);
+        // Note: like an if-statement, a with statement performs
+        // UpdateEmpty(C, undefined) in the end.
+        let st = ctx.enter_if_statement();
         // 3. Let oldEnv be the running execution context's LexicalEnvironment.
         // 4. Let newEnv be NewObjectEnvironment(obj, true, oldEnv).
         // 5. Set the running execution context's LexicalEnvironment to newEnv.
+        let scope = ctx.enter_object_scope();
         // 6. Let C be Completion(Evaluation of Statement).
-        self.body.compile(ctx)
+        let result = self.body.compile(ctx);
         // 7. Set the running execution context's LexicalEnvironment to oldEnv.
+        scope.exit(ctx);
         // 8. Return ? UpdateEmpty(C, undefined).
+        st.exit(ctx, false);
+        if result.is_break() {
+            return result;
+        }
+        ControlFlow::Continue(StatementContinue::Value)
     }
 }

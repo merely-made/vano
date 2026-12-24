@@ -36,7 +36,7 @@ use crate::{
 use num_traits::Num;
 use oxc_ast::{AstKind, ast};
 use oxc_ecmascript::BoundNames;
-use oxc_semantic::{AstNodes, NodeId, ScopeFlags, SymbolFlags};
+use oxc_semantic::{AstNodes, NodeId, ScopeFlags, ScopeId, Scoping, SymbolFlags};
 use oxc_span::GetSpan;
 use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 use template_literals::get_template_object;
@@ -605,6 +605,12 @@ fn variable_escapes_scope(
     let symbol_flags = scoping.symbol_flags(s);
     let is_lexical = symbol_flags.intersects(SymbolFlags::BlockScopedVariable);
     let is_class = symbol_flags.is_class();
+    if !is_lexical && is_in_with_statement(scoping, nodes.get_node(decl_id).scope_id(), decl_scope)
+    {
+        // The initializer of a variable in a with statement can set a property
+        // of the statement's object instead.
+        return true;
+    }
     for reference in scoping.get_resolved_references(s) {
         let ref_id = reference.node_id();
         if !is_lexical
@@ -648,6 +654,21 @@ fn variable_escapes_scope(
                 return true;
             }
         }
+    }
+    false
+}
+
+/// Returns true if there is a with statement between a scope and one of the
+/// scopes around it.
+fn is_in_with_statement(scoping: &Scoping, mut scope: ScopeId, outer_scope: ScopeId) -> bool {
+    while scope != outer_scope {
+        if scoping.scope_flags(scope).is_with() {
+            return true;
+        }
+        let Some(parent) = scoping.scope_parent_id(scope) else {
+            break;
+        };
+        scope = parent;
     }
     false
 }

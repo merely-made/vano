@@ -310,6 +310,15 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
         LexicalScope
     }
 
+    /// Enter the scope of a with statement. The object is in the result
+    /// register.
+    pub(super) fn enter_object_scope(&mut self) -> LexicalScope {
+        self.add_instruction(Instruction::EnterObjectEnvironment);
+        self.control_flow_stack
+            .push(ControlFlowStackEntry::LexicalScope);
+        LexicalScope
+    }
+
     /// Exit a lexical scope.
     fn exit_lexical_scope(&mut self, scope: LexicalScope) {
         core::mem::forget(scope);

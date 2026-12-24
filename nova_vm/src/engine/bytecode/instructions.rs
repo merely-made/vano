@@ -403,6 +403,9 @@ pub(crate) enum Instruction {
     /// Like EnterDeclarativeEnvironment, but the new environment is the
     /// Environment Record for a Catch clause.
     EnterCatchClauseEnvironment,
+    /// Enter the Object Environment Record of a with statement. Its binding
+    /// object is taken from the result register.
+    EnterObjectEnvironment,
     /// Enter a new FunctionEnvironment with the top of the stack as the this
     /// binding and `[[FunctionObject]]`. This is used for class static
     /// initializers.
@@ -1420,6 +1423,7 @@ impl TryFrom<u8> for Instruction {
             Instruction::InitializeVariableEnvironment.as_u8();
         const ENTERDECLARATIVEENVIRONMENT: u8 = Instruction::EnterDeclarativeEnvironment.as_u8();
         const ENTERCATCHCLAUSEENVIRONMENT: u8 = Instruction::EnterCatchClauseEnvironment.as_u8();
+        const ENTEROBJECTENVIRONMENT: u8 = Instruction::EnterObjectEnvironment.as_u8();
         const ENTERCLASSSTATICELEMENTENVIRONMENT: u8 =
             Instruction::EnterClassStaticElementEnvironment.as_u8();
         const ENTERPRIVATEENVIRONMENT: u8 = Instruction::EnterPrivateEnvironment.as_u8();
@@ -1600,6 +1604,7 @@ impl TryFrom<u8> for Instruction {
             INITIALIZEVARIABLEENVIRONMENT => Ok(Instruction::InitializeVariableEnvironment),
             ENTERDECLARATIVEENVIRONMENT => Ok(Instruction::EnterDeclarativeEnvironment),
             ENTERCATCHCLAUSEENVIRONMENT => Ok(Instruction::EnterCatchClauseEnvironment),
+            ENTEROBJECTENVIRONMENT => Ok(Instruction::EnterObjectEnvironment),
             ENTERCLASSSTATICELEMENTENVIRONMENT => {
                 Ok(Instruction::EnterClassStaticElementEnvironment)
             }

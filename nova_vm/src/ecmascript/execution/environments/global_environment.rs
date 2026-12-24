@@ -8,11 +8,11 @@ use ahash::AHashSet;
 
 use crate::{
     ecmascript::{
-        Agent, DeclarativeEnvironment, DeclarativeEnvironmentRecord, ExceptionType,
-        GlobalEnvironment, InternalMethods, JsResult, Object, ObjectEnvironment,
-        ObjectEnvironmentRecord, PropertyDescriptor, PropertyKey, PropertyLookupCache, SetResult,
+        Agent, DeclarativeEnvironment, ExceptionType, GlobalEnvironment, InternalMethods, JsResult,
+        Object, ObjectEnvironment, PropertyDescriptor, PropertyKey, PropertyLookupCache, SetResult,
         String, TryError, TryResult, Value, define_property_or_throw, has_own_property,
-        is_extensible, js_result_into_try, set, try_has_own_property,
+        is_extensible, js_result_into_try, new_declarative_environment, new_object_environment,
+        set, try_has_own_property,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable},
     heap::{ArenaAccess, ArenaAccessMut, CompactionLists, HeapMarkAndSweep, WorkQueues},
@@ -110,15 +110,9 @@ pub(crate) fn new_global_environment<'a>(
     gc: NoGcScope<'a, '_>,
 ) -> GlobalEnvironment<'a> {
     // 1. Let objRec be NewObjectEnvironment(G, false, null).
-    let obj_rec = ObjectEnvironmentRecord::new(global, false, None);
+    let object_record = new_object_environment(agent, global, false, None, gc);
     // 2. Let dclRec be NewDeclarativeEnvironment(null).
-    let dcl_rec = DeclarativeEnvironmentRecord::new(None);
-    agent.heap.alloc_counter += core::mem::size_of::<Option<ObjectEnvironmentRecord>>()
-        + core::mem::size_of::<Option<DeclarativeEnvironmentRecord>>();
-    let (object_record, declarative_record) = agent
-        .heap
-        .environments
-        .push_object_environment(obj_rec, dcl_rec, gc);
+    let declarative_record = new_declarative_environment(agent, None, gc);
 
     // 3. Let env be a new Global Environment Record.
     agent.heap.alloc_counter += core::mem::size_of::<Option<GlobalEnvironmentRecord>>();

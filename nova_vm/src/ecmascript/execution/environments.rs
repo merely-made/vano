@@ -989,15 +989,10 @@ impl Environments {
     pub(crate) fn push_object_environment<'a>(
         &mut self,
         env: ObjectEnvironmentRecord,
-        decl_env: DeclarativeEnvironmentRecord,
         _: NoGcScope<'a, '_>,
-    ) -> (ObjectEnvironment<'a>, DeclarativeEnvironment<'a>) {
+    ) -> ObjectEnvironment<'a> {
         self.object.push(env);
-        self.declarative.push(decl_env);
-        (
-            ObjectEnvironment::from_index_u32(self.object.len() as u32 - 1),
-            DeclarativeEnvironment::from_index_u32(self.declarative.len() as u32 - 1),
-        )
+        ObjectEnvironment::from_index_u32(self.object.len() as u32 - 1)
     }
 
     pub(crate) fn push_private_environment<'a>(

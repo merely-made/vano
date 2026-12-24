@@ -504,18 +504,10 @@ where
         offset: PropertyOffset,
         gc: NoGcScope<'gc, '_>,
     ) -> TryGetResult<'gc> {
-        if offset.is_custom_property() {
-            // We don't yet cache any of these accesses.
-            todo!(
-                "{} needs to implement custom property caching manually",
-                core::any::type_name::<Self>()
-            )
-        } else {
-            // It should be impossible for us to not have a backing store.
-            self.get_backing_object(agent)
-                .unwrap()
-                .get_own_property_at_offset(agent, offset, gc)
-        }
+        // It should be impossible for us to not have a backing store.
+        self.get_backing_object(agent)
+            .unwrap()
+            .get_own_property_at_offset(agent, offset, gc)
     }
 
     /// ## \[\[Set]] method with offset.
@@ -532,22 +524,14 @@ where
         offset: PropertyOffset,
         gc: NoGcScope<'gc, '_>,
     ) -> TryResult<'gc, SetResult<'gc>> {
-        if offset.is_custom_property() {
-            // We don't yet cache any of these accesses.
-            todo!(
-                "{} needs to implement custom property caching manually",
-                core::any::type_name::<Self>()
-            )
-        } else {
-            ordinary_set_at_offset(
-                agent,
-                props,
-                self.into(),
-                self.get_backing_object(agent),
-                offset,
-                gc,
-            )
-        }
+        ordinary_set_at_offset(
+            agent,
+            props,
+            self.into(),
+            self.get_backing_object(agent),
+            offset,
+            gc,
+        )
     }
 
     /// ## \[\[Call\]\]

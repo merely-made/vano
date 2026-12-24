@@ -25,9 +25,9 @@ use crate::{
         is_loosely_equal, is_private_reference, is_property_reference, is_strictly_equal,
         is_super_reference, is_unresolvable_reference, iterator_complete, iterator_value,
         make_constructor, make_method, new_catch_clause_environment,
-        new_class_static_element_environment, new_declarative_environment, new_private_environment,
-        ordinary_function_create, ordinary_object_create_with_intrinsics, perform_eval,
-        private_element_find, put_value, resolve_binding, resolve_private_identifier,
+        new_class_static_element_environment, new_declarative_environment, new_object_environment,
+        new_private_environment, ordinary_function_create, ordinary_object_create_with_intrinsics,
+        perform_eval, private_element_find, put_value, resolve_binding, resolve_private_identifier,
         resolve_this_binding, set, set_function_name, throw_callee_not_callable,
         throw_read_undefined_or_null_error, throw_too_many_arguments, to_boolean, to_number,
         to_number_primitive, to_numeric, to_numeric_primitive, to_object, to_property_key,
@@ -2373,6 +2373,16 @@ pub(super) fn execute_enter_declarative_environment(agent: &mut Agent, gc: NoGcS
 pub(super) fn execute_enter_catch_clause_environment(agent: &mut Agent, gc: NoGcScope) {
     let outer_env = agent.current_lexical_environment(gc);
     let new_env = new_catch_clause_environment(agent, outer_env, gc);
+    agent.set_current_lexical_environment(new_env.into());
+}
+
+pub(super) fn execute_enter_object_environment(agent: &mut Agent, vm: &mut Vm, gc: NoGcScope) {
+    // Note: ToObject was performed on the value.
+    let binding_object = Object::try_from(vm.result.take().unwrap())
+        .unwrap()
+        .bind(gc);
+    let outer_env = agent.current_lexical_environment(gc);
+    let new_env = new_object_environment(agent, binding_object, true, Some(outer_env), gc);
     agent.set_current_lexical_environment(new_env.into());
 }
 

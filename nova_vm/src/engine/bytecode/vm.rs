@@ -788,6 +788,9 @@ impl Vm {
             Instruction::EnterCatchClauseEnvironment => {
                 execute_enter_catch_clause_environment(agent, gc.into_nogc())
             }
+            Instruction::EnterObjectEnvironment => {
+                execute_enter_object_environment(agent, vm, gc.into_nogc())
+            }
             Instruction::EnterClassStaticElementEnvironment => {
                 execute_enter_class_static_element_environment(agent, vm, gc.into_nogc())
             }
