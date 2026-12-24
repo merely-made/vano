@@ -45,8 +45,11 @@ use crate::ecmascript::{
 use crate::ecmascript::{DATE_DISCRIMINANT, Date};
 #[cfg(feature = "temporal")]
 use crate::ecmascript::{
-    DURATION_DISCRIMINANT, INSTANT_DISCRIMINANT, PLAIN_TIME_DISCRIMINANT, TemporalDuration,
-    TemporalInstant, TemporalPlainTime,
+    DURATION_DISCRIMINANT, INSTANT_DISCRIMINANT, PLAIN_DATE_DISCRIMINANT,
+    PLAIN_DATE_TIME_DISCRIMINANT, PLAIN_MONTH_DAY_DISCRIMINANT, PLAIN_TIME_DISCRIMINANT,
+    PLAIN_YEAR_MONTH_DISCRIMINANT, TemporalDuration, TemporalInstant, TemporalPlainDate,
+    TemporalPlainDateTime, TemporalPlainMonthDay, TemporalPlainTime, TemporalPlainYearMonth,
+    TemporalZonedDateTime, ZONED_DATE_TIME_DISCRIMINANT,
 };
 #[cfg(feature = "proposal-float16array")]
 use crate::ecmascript::{FLOAT_16_ARRAY_DISCRIMINANT, Float16Array};
@@ -161,6 +164,21 @@ pub enum Object<'a> {
     #[cfg(feature = "temporal")]
     /// # [4 Temporal.PlainTime Objects](https://tc39.es/proposal-temporal/#sec-temporal-plaintime-objects)
     PlainTime(TemporalPlainTime<'a>) = PLAIN_TIME_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    /// # [3 Temporal.PlainDate Objects](https://tc39.es/proposal-temporal/#sec-temporal-plaindate-objects)
+    PlainDate(TemporalPlainDate<'a>) = PLAIN_DATE_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    /// # [5 Temporal.PlainDateTime Objects](https://tc39.es/proposal-temporal/#sec-temporal-plaindatetime-objects)
+    PlainDateTime(TemporalPlainDateTime<'a>) = PLAIN_DATE_TIME_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    /// # [10 Temporal.PlainMonthDay Objects](https://tc39.es/proposal-temporal/#sec-temporal-plainmonthday-objects)
+    PlainMonthDay(TemporalPlainMonthDay<'a>) = PLAIN_MONTH_DAY_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    /// # [9 Temporal.PlainYearMonth Objects](https://tc39.es/proposal-temporal/#sec-temporal-plainyearmonth-objects)
+    PlainYearMonth(TemporalPlainYearMonth<'a>) = PLAIN_YEAR_MONTH_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    /// # [6 Temporal.ZonedDateTime Objects](https://tc39.es/proposal-temporal/#sec-temporal-zoneddatetime-objects)
+    ZonedDateTime(TemporalZonedDateTime<'a>) = ZONED_DATE_TIME_DISCRIMINANT,
     /// ## [20.5 Error Objects](https://tc39.es/ecma262/#sec-error-objects)
     Error(Error<'a>) = ERROR_DISCRIMINANT,
     /// ## [26.2 FinalizationRegistry Objects](https://tc39.es/ecma262/#sec-finalization-registry-objects)
@@ -806,6 +824,16 @@ impl<'a> From<Object<'a>> for Value<'a> {
             Object::Duration(data) => Value::Duration(data),
             #[cfg(feature = "temporal")]
             Object::PlainTime(data) => Value::PlainTime(data),
+            #[cfg(feature = "temporal")]
+            Object::PlainDate(data) => Value::PlainDate(data),
+            #[cfg(feature = "temporal")]
+            Object::PlainDateTime(data) => Value::PlainDateTime(data),
+            #[cfg(feature = "temporal")]
+            Object::PlainMonthDay(data) => Value::PlainMonthDay(data),
+            #[cfg(feature = "temporal")]
+            Object::PlainYearMonth(data) => Value::PlainYearMonth(data),
+            #[cfg(feature = "temporal")]
+            Object::ZonedDateTime(data) => Value::ZonedDateTime(data),
             Object::Error(data) => Self::Error(data),
             Object::FinalizationRegistry(data) => Self::FinalizationRegistry(data),
             Object::Map(data) => Self::Map(data),
@@ -938,6 +966,16 @@ macro_rules! object_delegate {
             Object::Duration(data) => data.$method($($arg),+),
             #[cfg(feature = "temporal")]
             Object::PlainTime(data) => data.$method($($arg),+),
+            #[cfg(feature = "temporal")]
+            Object::PlainDate(data) => data.$method($($arg),+),
+            #[cfg(feature = "temporal")]
+            Object::PlainDateTime(data) => data.$method($($arg),+),
+            #[cfg(feature = "temporal")]
+            Object::PlainMonthDay(data) => data.$method($($arg),+),
+            #[cfg(feature = "temporal")]
+            Object::PlainYearMonth(data) => data.$method($($arg),+),
+            #[cfg(feature = "temporal")]
+            Object::ZonedDateTime(data) => data.$method($($arg),+),
             Self::Error(data) => data.$method($($arg),+),
             Self::BoundFunction(data) => data.$method($($arg),+),
             Self::BuiltinFunction(data) => data.$method($($arg),+),
@@ -1378,6 +1416,24 @@ impl HeapSweepWeakReference for Object<'static> {
             Self::Duration(data) => data.sweep_weak_reference(compactions).map(Self::Duration),
             #[cfg(feature = "temporal")]
             Self::PlainTime(data) => data.sweep_weak_reference(compactions).map(Self::PlainTime),
+            #[cfg(feature = "temporal")]
+            Self::PlainDate(data) => data.sweep_weak_reference(compactions).map(Self::PlainDate),
+            #[cfg(feature = "temporal")]
+            Self::PlainDateTime(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::PlainDateTime),
+            #[cfg(feature = "temporal")]
+            Self::PlainMonthDay(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::PlainMonthDay),
+            #[cfg(feature = "temporal")]
+            Self::PlainYearMonth(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::PlainYearMonth),
+            #[cfg(feature = "temporal")]
+            Self::ZonedDateTime(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::ZonedDateTime),
             Self::Error(data) => data.sweep_weak_reference(compactions).map(Self::Error),
             Self::BoundFunction(data) => data
                 .sweep_weak_reference(compactions)
@@ -1596,6 +1652,16 @@ impl From<Object<'_>> for HeapRootData {
             Object::Instant(d) => Self::from(d),
             #[cfg(feature = "temporal")]
             Object::PlainTime(d) => Self::from(d),
+            #[cfg(feature = "temporal")]
+            Object::PlainDate(d) => Self::from(d),
+            #[cfg(feature = "temporal")]
+            Object::PlainDateTime(d) => Self::from(d),
+            #[cfg(feature = "temporal")]
+            Object::PlainMonthDay(d) => Self::from(d),
+            #[cfg(feature = "temporal")]
+            Object::PlainYearMonth(d) => Self::from(d),
+            #[cfg(feature = "temporal")]
+            Object::ZonedDateTime(d) => Self::from(d),
             Object::Error(d) => Self::from(d),
             Object::FinalizationRegistry(d) => Self::from(d),
             Object::Map(d) => Self::from(d),
@@ -1717,6 +1783,16 @@ impl TryFrom<HeapRootData> for Object<'_> {
             HeapRootData::Duration(o) => Ok(Self::from(o)),
             #[cfg(feature = "temporal")]
             HeapRootData::PlainTime(o) => Ok(Self::from(o)),
+            #[cfg(feature = "temporal")]
+            HeapRootData::PlainDate(o) => Ok(Self::from(o)),
+            #[cfg(feature = "temporal")]
+            HeapRootData::PlainDateTime(o) => Ok(Self::from(o)),
+            #[cfg(feature = "temporal")]
+            HeapRootData::PlainMonthDay(o) => Ok(Self::from(o)),
+            #[cfg(feature = "temporal")]
+            HeapRootData::PlainYearMonth(o) => Ok(Self::from(o)),
+            #[cfg(feature = "temporal")]
+            HeapRootData::ZonedDateTime(o) => Ok(Self::from(o)),
             HeapRootData::Error(o) => Ok(Self::from(o)),
             HeapRootData::FinalizationRegistry(o) => Ok(Self::from(o)),
             HeapRootData::Map(o) => Ok(Self::from(o)),

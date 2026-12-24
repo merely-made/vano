@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#[cfg(feature = "temporal")]
+use crate::ecmascript::{create_temporal, temporal_value};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinIntrinsic, Date,
@@ -260,6 +262,14 @@ impl Builtin for DatePrototypeToString {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.toString;
     const LENGTH: u8 = 0;
     const BEHAVIOUR: Behaviour = Behaviour::Regular(DatePrototype::to_string);
+}
+#[cfg(feature = "temporal")]
+struct DatePrototypeToTemporalInstant;
+#[cfg(feature = "temporal")]
+impl Builtin for DatePrototypeToTemporalInstant {
+    const NAME: String<'static> = BUILTIN_STRING_MEMORY.toTemporalInstant;
+    const LENGTH: u8 = 0;
+    const BEHAVIOUR: Behaviour = Behaviour::Regular(DatePrototype::to_temporal_instant);
 }
 struct DatePrototypeToTimeString;
 impl Builtin for DatePrototypeToTimeString {
@@ -1237,6 +1247,35 @@ impl DatePrototype {
         Ok(Value::from_string(agent, s, gc.into_nogc()))
     }
 
+    /// ### [14.9.1 Date.prototype.toTemporalInstant ( )](https://tc39.es/proposal-temporal/#sec-date.prototype.totemporalinstant)
+    ///
+    /// This method returns the Temporal.Instant of the same point in time.
+    #[cfg(feature = "temporal")]
+    fn to_temporal_instant<'gc>(
+        agent: &mut Agent,
+        this_value: Value,
+        _: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let gc = gc.into_nogc();
+        // 1. Let dateObject be the this value.
+        // 2. Perform ? RequireInternalSlot(dateObject, [[DateValue]]).
+        let date_object = require_internal_slot_date(agent, this_value, gc)?;
+        // 3. Let t be dateObject.[[DateValue]].
+        let Some(t) = date_object.date_value(agent).get_i64() else {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::RangeError,
+                "an invalid date is no point in time",
+                gc,
+            ));
+        };
+        // 4. Let ns be ? NumberToBigInt(t) × ℤ(10**6).
+        // 5. Return ! CreateTemporalInstant(ns).
+        let instant = temporal_rs::Instant::try_new(i128::from(t) * 1_000_000);
+        let instant = temporal_value(agent, instant, gc)?;
+        Ok(create_temporal(agent, instant, gc))
+    }
+
     /// ### [21.4.4.42 Date.prototype.toTimeString ( )](https://tc39.es/ecma262/#sec-date.prototype.totimestring)
     fn to_time_string<'gc>(
         agent: &mut Agent,
@@ -1472,11 +1511,10 @@ impl DatePrototype {
         let to_utc_string = intrinsics.date_prototype_to_utcstring();
 
         let builder = OrdinaryObjectBuilder::new_intrinsic_object(agent, realm, this)
-            .with_property_capacity(if cfg!(feature = "annex-b-date") {
-                48
-            } else {
-                45
-            })
+            .with_property_capacity(
+                45 + if cfg!(feature = "annex-b-date") { 3 } else { 0 }
+                    + usize::from(cfg!(feature = "temporal")),
+            )
             .with_prototype(object_prototype)
             .with_constructor_property(date_constructor)
             .with_builtin_function_property::<DatePrototypeGetDate>()
@@ -1523,6 +1561,9 @@ impl DatePrototype {
             .with_builtin_intrinsic_function_property::<DatePrototypeToUTCString>()
             .with_builtin_function_property::<DatePrototypeValueOf>()
             .with_builtin_function_property::<DatePrototypeToPrimitive>();
+
+        #[cfg(feature = "temporal")]
+        let builder = builder.with_builtin_function_property::<DatePrototypeToTemporalInstant>();
 
         #[cfg(feature = "annex-b-date")]
         let builder = builder

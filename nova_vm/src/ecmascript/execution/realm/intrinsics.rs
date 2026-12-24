@@ -27,8 +27,11 @@ use crate::ecmascript::{SharedArrayBufferConstructor, SharedArrayBufferPrototype
 #[cfg(feature = "temporal")]
 use crate::ecmascript::{
     TemporalDurationConstructor, TemporalDurationPrototype, TemporalInstantConstructor,
-    TemporalInstantPrototype, TemporalObject, TemporalPlainTimeConstructor,
-    TemporalPlainTimePrototype,
+    TemporalInstantPrototype, TemporalNow, TemporalObject, TemporalPlainDateConstructor,
+    TemporalPlainDatePrototype, TemporalPlainDateTimeConstructor, TemporalPlainDateTimePrototype,
+    TemporalPlainMonthDayConstructor, TemporalPlainMonthDayPrototype, TemporalPlainTimeConstructor,
+    TemporalPlainTimePrototype, TemporalPlainYearMonthConstructor, TemporalPlainYearMonthPrototype,
+    TemporalZonedDateTimeConstructor, TemporalZonedDateTimePrototype,
 };
 #[cfg(feature = "weak-refs")]
 use crate::ecmascript::{
@@ -298,6 +301,31 @@ pub enum ProtoIntrinsics {
     /// TemporalPlainTime.prototype
     /// ```
     TemporalPlainTime,
+    #[cfg(feature = "temporal")]
+    /// ```javascript
+    /// TemporalPlainDate.prototype
+    /// ```
+    TemporalPlainDate,
+    #[cfg(feature = "temporal")]
+    /// ```javascript
+    /// TemporalPlainDateTime.prototype
+    /// ```
+    TemporalPlainDateTime,
+    #[cfg(feature = "temporal")]
+    /// ```javascript
+    /// TemporalPlainMonthDay.prototype
+    /// ```
+    TemporalPlainMonthDay,
+    #[cfg(feature = "temporal")]
+    /// ```javascript
+    /// TemporalPlainYearMonth.prototype
+    /// ```
+    TemporalPlainYearMonth,
+    #[cfg(feature = "temporal")]
+    /// ```javascript
+    /// TemporalZonedDateTime.prototype
+    /// ```
+    TemporalZonedDateTime,
     /// ```javascript
     /// TypeError.prototype
     /// ```
@@ -410,12 +438,23 @@ impl Intrinsics {
         #[cfg(feature = "temporal")]
         {
             TemporalObject::create_intrinsic(agent, realm, gc);
+            TemporalNow::create_intrinsic(agent, realm, gc);
             TemporalInstantPrototype::create_intrinsic(agent, realm, gc);
             TemporalInstantConstructor::create_intrinsic(agent, realm, gc);
             TemporalDurationPrototype::create_intrinsic(agent, realm, gc);
             TemporalDurationConstructor::create_intrinsic(agent, realm, gc);
             TemporalPlainTimePrototype::create_intrinsic(agent, realm, gc);
+            TemporalPlainDatePrototype::create_intrinsic(agent, realm, gc);
+            TemporalPlainDateTimePrototype::create_intrinsic(agent, realm, gc);
+            TemporalPlainMonthDayPrototype::create_intrinsic(agent, realm, gc);
+            TemporalPlainYearMonthPrototype::create_intrinsic(agent, realm, gc);
+            TemporalZonedDateTimePrototype::create_intrinsic(agent, realm, gc);
             TemporalPlainTimeConstructor::create_intrinsic(agent, realm, gc);
+            TemporalPlainDateConstructor::create_intrinsic(agent, realm, gc);
+            TemporalPlainDateTimeConstructor::create_intrinsic(agent, realm, gc);
+            TemporalPlainMonthDayConstructor::create_intrinsic(agent, realm, gc);
+            TemporalPlainYearMonthConstructor::create_intrinsic(agent, realm, gc);
+            TemporalZonedDateTimeConstructor::create_intrinsic(agent, realm, gc);
         }
         #[cfg(feature = "date")]
         DatePrototype::create_intrinsic(agent, realm);
@@ -540,6 +579,16 @@ impl Intrinsics {
             ProtoIntrinsics::TemporalDuration => self.temporal_duration().into(),
             #[cfg(feature = "temporal")]
             ProtoIntrinsics::TemporalPlainTime => self.temporal_plain_time().into(),
+            #[cfg(feature = "temporal")]
+            ProtoIntrinsics::TemporalPlainDate => self.temporal_plain_date().into(),
+            #[cfg(feature = "temporal")]
+            ProtoIntrinsics::TemporalPlainDateTime => self.temporal_plain_date_time().into(),
+            #[cfg(feature = "temporal")]
+            ProtoIntrinsics::TemporalPlainMonthDay => self.temporal_plain_month_day().into(),
+            #[cfg(feature = "temporal")]
+            ProtoIntrinsics::TemporalPlainYearMonth => self.temporal_plain_year_month().into(),
+            #[cfg(feature = "temporal")]
+            ProtoIntrinsics::TemporalZonedDateTime => self.temporal_zoned_date_time().into(),
             ProtoIntrinsics::TypeError => self.type_error().into(),
             ProtoIntrinsics::URIError => self.uri_error().into(),
             ProtoIntrinsics::AggregateError => self.aggregate_error().into(),
@@ -638,6 +687,24 @@ impl Intrinsics {
             ProtoIntrinsics::TemporalDuration => self.temporal_duration_prototype().into(),
             #[cfg(feature = "temporal")]
             ProtoIntrinsics::TemporalPlainTime => self.temporal_plain_time_prototype().into(),
+            #[cfg(feature = "temporal")]
+            ProtoIntrinsics::TemporalPlainDate => self.temporal_plain_date_prototype().into(),
+            #[cfg(feature = "temporal")]
+            ProtoIntrinsics::TemporalPlainDateTime => {
+                self.temporal_plain_date_time_prototype().into()
+            }
+            #[cfg(feature = "temporal")]
+            ProtoIntrinsics::TemporalPlainMonthDay => {
+                self.temporal_plain_month_day_prototype().into()
+            }
+            #[cfg(feature = "temporal")]
+            ProtoIntrinsics::TemporalPlainYearMonth => {
+                self.temporal_plain_year_month_prototype().into()
+            }
+            #[cfg(feature = "temporal")]
+            ProtoIntrinsics::TemporalZonedDateTime => {
+                self.temporal_zoned_date_time_prototype().into()
+            }
             ProtoIntrinsics::TypeError => self.type_error_prototype().into(),
             ProtoIntrinsics::URIError => self.uri_error_prototype().into(),
             ProtoIntrinsics::AggregateError => self.aggregate_error_prototype().into(),
@@ -1171,6 +1238,12 @@ impl Intrinsics {
         IntrinsicObjectIndexes::Temporal.get_backing_object(self.object_index_base)
     }
 
+    /// %Temporal.Now%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_now(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::TemporalNow.get_backing_object(self.object_index_base)
+    }
+
     /// %Temporal.Duration.Prototype%
     #[cfg(feature = "temporal")]
     pub(crate) const fn temporal_duration_prototype(&self) -> OrdinaryObject<'static> {
@@ -1204,10 +1277,80 @@ impl Intrinsics {
             .get_builtin_function(self.builtin_function_index_base)
     }
 
+    /// %Temporal.PlainDate%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_plain_date(&self) -> BuiltinFunction<'static> {
+        IntrinsicConstructorIndexes::TemporalPlainDate
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
+    /// %Temporal.PlainDateTime%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_plain_date_time(&self) -> BuiltinFunction<'static> {
+        IntrinsicConstructorIndexes::TemporalPlainDateTime
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
+    /// %Temporal.PlainMonthDay%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_plain_month_day(&self) -> BuiltinFunction<'static> {
+        IntrinsicConstructorIndexes::TemporalPlainMonthDay
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
+    /// %Temporal.PlainYearMonth%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_plain_year_month(&self) -> BuiltinFunction<'static> {
+        IntrinsicConstructorIndexes::TemporalPlainYearMonth
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
+    /// %Temporal.ZonedDateTime%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_zoned_date_time(&self) -> BuiltinFunction<'static> {
+        IntrinsicConstructorIndexes::TemporalZonedDateTime
+            .get_builtin_function(self.builtin_function_index_base)
+    }
+
     /// %Temporal.PlainTime.Prototype%
     #[cfg(feature = "temporal")]
     pub(crate) const fn temporal_plain_time_prototype(&self) -> OrdinaryObject<'static> {
         IntrinsicObjectIndexes::TemporalPlainTimePrototype
+            .get_backing_object(self.object_index_base)
+    }
+
+    /// %Temporal.PlainDate.Prototype%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_plain_date_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::TemporalPlainDatePrototype
+            .get_backing_object(self.object_index_base)
+    }
+
+    /// %Temporal.PlainDateTime.Prototype%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_plain_date_time_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::TemporalPlainDateTimePrototype
+            .get_backing_object(self.object_index_base)
+    }
+
+    /// %Temporal.PlainMonthDay.Prototype%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_plain_month_day_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::TemporalPlainMonthDayPrototype
+            .get_backing_object(self.object_index_base)
+    }
+
+    /// %Temporal.PlainYearMonth.Prototype%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_plain_year_month_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::TemporalPlainYearMonthPrototype
+            .get_backing_object(self.object_index_base)
+    }
+
+    /// %Temporal.ZonedDateTime.Prototype%
+    #[cfg(feature = "temporal")]
+    pub(crate) const fn temporal_zoned_date_time_prototype(&self) -> OrdinaryObject<'static> {
+        IntrinsicObjectIndexes::TemporalZonedDateTimePrototype
             .get_backing_object(self.object_index_base)
     }
     /// %Number.prototype%
@@ -1787,6 +1930,8 @@ impl HeapMarkAndSweep for Intrinsics {
         #[cfg(feature = "temporal")]
         self.temporal().mark_values(queues);
         #[cfg(feature = "temporal")]
+        self.temporal_now().mark_values(queues);
+        #[cfg(feature = "temporal")]
         self.temporal_duration_prototype().mark_values(queues);
         #[cfg(feature = "temporal")]
         self.temporal_duration().mark_values(queues);
@@ -1797,7 +1942,31 @@ impl HeapMarkAndSweep for Intrinsics {
         #[cfg(feature = "temporal")]
         self.temporal_plain_time_prototype().mark_values(queues);
         #[cfg(feature = "temporal")]
+        self.temporal_plain_date_prototype().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_plain_date_time_prototype()
+            .mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_plain_month_day_prototype()
+            .mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_plain_year_month_prototype()
+            .mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_zoned_date_time_prototype()
+            .mark_values(queues);
+        #[cfg(feature = "temporal")]
         self.temporal_plain_time().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_plain_date().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_plain_date_time().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_plain_month_day().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_plain_year_month().mark_values(queues);
+        #[cfg(feature = "temporal")]
+        self.temporal_zoned_date_time().mark_values(queues);
         self.throw_type_error().mark_values(queues);
         #[cfg(feature = "array-buffer")]
         self.typed_array_prototype_values().mark_values(queues);

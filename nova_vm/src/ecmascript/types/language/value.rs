@@ -24,7 +24,10 @@ use crate::ecmascript::{
     SharedUint8Array, SharedUint8ClampedArray, SharedUint16Array, SharedUint32Array,
 };
 #[cfg(feature = "temporal")]
-use crate::ecmascript::{TemporalDuration, TemporalInstant, TemporalPlainTime};
+use crate::ecmascript::{
+    TemporalDuration, TemporalInstant, TemporalPlainDate, TemporalPlainDateTime,
+    TemporalPlainMonthDay, TemporalPlainTime, TemporalPlainYearMonth, TemporalZonedDateTime,
+};
 #[cfg(feature = "weak-refs")]
 use crate::ecmascript::{WeakMap, WeakRef, WeakSet};
 use crate::{
@@ -205,6 +208,21 @@ pub enum Value<'a> {
     #[cfg(feature = "temporal")]
     /// # [4 Temporal.PlainTime Objects](https://tc39.es/proposal-temporal/#sec-temporal-plaintime-objects)
     PlainTime(TemporalPlainTime<'a>),
+    #[cfg(feature = "temporal")]
+    /// # [3 Temporal.PlainDate Objects](https://tc39.es/proposal-temporal/#sec-temporal-plaindate-objects)
+    PlainDate(TemporalPlainDate<'a>),
+    #[cfg(feature = "temporal")]
+    /// # [5 Temporal.PlainDateTime Objects](https://tc39.es/proposal-temporal/#sec-temporal-plaindatetime-objects)
+    PlainDateTime(TemporalPlainDateTime<'a>),
+    #[cfg(feature = "temporal")]
+    /// # [10 Temporal.PlainMonthDay Objects](https://tc39.es/proposal-temporal/#sec-temporal-plainmonthday-objects)
+    PlainMonthDay(TemporalPlainMonthDay<'a>),
+    #[cfg(feature = "temporal")]
+    /// # [9 Temporal.PlainYearMonth Objects](https://tc39.es/proposal-temporal/#sec-temporal-plainyearmonth-objects)
+    PlainYearMonth(TemporalPlainYearMonth<'a>),
+    #[cfg(feature = "temporal")]
+    /// # [6 Temporal.ZonedDateTime Objects](https://tc39.es/proposal-temporal/#sec-temporal-zoneddatetime-objects)
+    ZonedDateTime(TemporalZonedDateTime<'a>),
     /// ## [20.5 Error Objects](https://tc39.es/ecma262/#sec-error-objects)
     Error(Error<'a>),
     /// ## [26.2 FinalizationRegistry Objects](https://tc39.es/ecma262/#sec-finalization-registry-objects)
@@ -443,6 +461,21 @@ pub(crate) const DURATION_DISCRIMINANT: u8 =
 #[cfg(feature = "temporal")]
 pub(crate) const PLAIN_TIME_DISCRIMINANT: u8 =
     value_discriminant(Value::PlainTime(TemporalPlainTime::_DEF));
+#[cfg(feature = "temporal")]
+pub(crate) const PLAIN_DATE_DISCRIMINANT: u8 =
+    value_discriminant(Value::PlainDate(TemporalPlainDate::_DEF));
+#[cfg(feature = "temporal")]
+pub(crate) const PLAIN_DATE_TIME_DISCRIMINANT: u8 =
+    value_discriminant(Value::PlainDateTime(TemporalPlainDateTime::_DEF));
+#[cfg(feature = "temporal")]
+pub(crate) const PLAIN_MONTH_DAY_DISCRIMINANT: u8 =
+    value_discriminant(Value::PlainMonthDay(TemporalPlainMonthDay::_DEF));
+#[cfg(feature = "temporal")]
+pub(crate) const PLAIN_YEAR_MONTH_DISCRIMINANT: u8 =
+    value_discriminant(Value::PlainYearMonth(TemporalPlainYearMonth::_DEF));
+#[cfg(feature = "temporal")]
+pub(crate) const ZONED_DATE_TIME_DISCRIMINANT: u8 =
+    value_discriminant(Value::ZonedDateTime(TemporalZonedDateTime::_DEF));
 pub(crate) const ERROR_DISCRIMINANT: u8 = value_discriminant(Value::Error(Error::_DEF));
 pub(crate) const BUILTIN_FUNCTION_DISCRIMINANT: u8 =
     value_discriminant(Value::BuiltinFunction(BuiltinFunction::_DEF));
@@ -1145,6 +1178,16 @@ impl Rootable for Value<'_> {
             Self::Duration(duration) => Err(HeapRootData::from(duration)),
             #[cfg(feature = "temporal")]
             Self::PlainTime(plain_time) => Err(HeapRootData::from(plain_time)),
+            #[cfg(feature = "temporal")]
+            Self::PlainDate(plain_date) => Err(HeapRootData::from(plain_date)),
+            #[cfg(feature = "temporal")]
+            Self::PlainDateTime(plain_date_time) => Err(HeapRootData::from(plain_date_time)),
+            #[cfg(feature = "temporal")]
+            Self::PlainMonthDay(plain_month_day) => Err(HeapRootData::from(plain_month_day)),
+            #[cfg(feature = "temporal")]
+            Self::PlainYearMonth(plain_year_month) => Err(HeapRootData::from(plain_year_month)),
+            #[cfg(feature = "temporal")]
+            Self::ZonedDateTime(zoned_date_time) => Err(HeapRootData::from(zoned_date_time)),
             Self::Error(error) => Err(HeapRootData::from(error)),
             Self::FinalizationRegistry(finalization_registry) => {
                 Err(HeapRootData::from(finalization_registry))
@@ -1281,6 +1324,16 @@ impl Rootable for Value<'_> {
             HeapRootData::Duration(o) => Some(Self::from(o)),
             #[cfg(feature = "temporal")]
             HeapRootData::PlainTime(o) => Some(Self::from(o)),
+            #[cfg(feature = "temporal")]
+            HeapRootData::PlainDate(o) => Some(Self::from(o)),
+            #[cfg(feature = "temporal")]
+            HeapRootData::PlainDateTime(o) => Some(Self::from(o)),
+            #[cfg(feature = "temporal")]
+            HeapRootData::PlainMonthDay(o) => Some(Self::from(o)),
+            #[cfg(feature = "temporal")]
+            HeapRootData::PlainYearMonth(o) => Some(Self::from(o)),
+            #[cfg(feature = "temporal")]
+            HeapRootData::ZonedDateTime(o) => Some(Self::from(o)),
             HeapRootData::Error(o) => Some(Self::from(o)),
             HeapRootData::FinalizationRegistry(o) => Some(Self::from(o)),
             HeapRootData::Map(o) => Some(Self::from(o)),
@@ -1431,6 +1484,16 @@ impl HeapMarkAndSweep for Value<'static> {
             Self::Duration(data) => data.mark_values(queues),
             #[cfg(feature = "temporal")]
             Self::PlainTime(data) => data.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainDate(data) => data.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainDateTime(data) => data.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainMonthDay(data) => data.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainYearMonth(data) => data.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::ZonedDateTime(data) => data.mark_values(queues),
             Self::Error(data) => data.mark_values(queues),
             Self::BoundFunction(data) => data.mark_values(queues),
             Self::BuiltinFunction(data) => data.mark_values(queues),
@@ -1553,6 +1616,16 @@ impl HeapMarkAndSweep for Value<'static> {
             Self::Duration(data) => data.sweep_values(compactions),
             #[cfg(feature = "temporal")]
             Self::PlainTime(data) => data.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainDate(data) => data.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainDateTime(data) => data.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainMonthDay(data) => data.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainYearMonth(data) => data.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::ZonedDateTime(data) => data.sweep_values(compactions),
             Self::Error(data) => data.sweep_values(compactions),
             Self::BoundFunction(data) => data.sweep_values(compactions),
             Self::BuiltinFunction(data) => data.sweep_values(compactions),
@@ -1713,6 +1786,16 @@ fn map_object_to_static_string_repr(value: Value) -> String<'static> {
         Object::Duration(_) => BUILTIN_STRING_MEMORY._object_Object_,
         #[cfg(feature = "temporal")]
         Object::PlainTime(_) => BUILTIN_STRING_MEMORY._object_Object_,
+        #[cfg(feature = "temporal")]
+        Object::PlainDate(_) => BUILTIN_STRING_MEMORY._object_Object_,
+        #[cfg(feature = "temporal")]
+        Object::PlainDateTime(_) => BUILTIN_STRING_MEMORY._object_Object_,
+        #[cfg(feature = "temporal")]
+        Object::PlainMonthDay(_) => BUILTIN_STRING_MEMORY._object_Object_,
+        #[cfg(feature = "temporal")]
+        Object::PlainYearMonth(_) => BUILTIN_STRING_MEMORY._object_Object_,
+        #[cfg(feature = "temporal")]
+        Object::ZonedDateTime(_) => BUILTIN_STRING_MEMORY._object_Object_,
         #[cfg(feature = "set")]
         Object::Set(_) | Object::SetIterator(_) => BUILTIN_STRING_MEMORY._object_Object_,
         #[cfg(feature = "weak-refs")]

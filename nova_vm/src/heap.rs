@@ -32,7 +32,10 @@ use crate::ecmascript::{
     VoidArray,
 };
 #[cfg(feature = "temporal")]
-use crate::ecmascript::{DurationRecord, InstantRecord, PlainTimeRecord};
+use crate::ecmascript::{
+    DurationRecord, InstantRecord, PlainDateRecord, PlainDateTimeRecord, PlainMonthDayRecord,
+    PlainTimeRecord, PlainYearMonthRecord, ZonedDateTimeRecord,
+};
 #[cfg(feature = "regexp")]
 use crate::ecmascript::{Matchers, RegExpHeapData, RegExpStringIteratorRecord};
 #[cfg(feature = "set")]
@@ -89,6 +92,16 @@ pub(crate) struct Heap {
     pub(crate) durations: Vec<DurationRecord<'static>>,
     #[cfg(feature = "temporal")]
     pub(crate) plain_times: Vec<PlainTimeRecord<'static>>,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_dates: Vec<PlainDateRecord<'static>>,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_date_times: Vec<PlainDateTimeRecord<'static>>,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_month_days: Vec<PlainMonthDayRecord<'static>>,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_year_months: Vec<PlainYearMonthRecord<'static>>,
+    #[cfg(feature = "temporal")]
+    pub(crate) zoned_date_times: Vec<ZonedDateTimeRecord<'static>>,
     pub(crate) ecmascript_functions: Vec<ECMAScriptFunctionHeapData<'static>>,
     /// ElementsArrays is where all keys and values arrays live;
     /// Element arrays are static arrays of Values plus
@@ -229,6 +242,16 @@ impl Clone for Heap {
             durations: self.durations.clone(),
             #[cfg(feature = "temporal")]
             plain_times: self.plain_times.clone(),
+            #[cfg(feature = "temporal")]
+            plain_dates: self.plain_dates.clone(),
+            #[cfg(feature = "temporal")]
+            plain_date_times: self.plain_date_times.clone(),
+            #[cfg(feature = "temporal")]
+            plain_month_days: self.plain_month_days.clone(),
+            #[cfg(feature = "temporal")]
+            plain_year_months: self.plain_year_months.clone(),
+            #[cfg(feature = "temporal")]
+            zoned_date_times: self.zoned_date_times.clone(),
             ecmascript_functions: self.ecmascript_functions.clone(),
             elements: self.elements.clone(),
             embedder_objects: self.embedder_objects.clone(),
@@ -391,6 +414,16 @@ impl Heap {
             durations: Vec::with_capacity(0),
             #[cfg(feature = "temporal")]
             plain_times: Vec::with_capacity(0),
+            #[cfg(feature = "temporal")]
+            plain_dates: Vec::with_capacity(0),
+            #[cfg(feature = "temporal")]
+            plain_date_times: Vec::with_capacity(0),
+            #[cfg(feature = "temporal")]
+            plain_month_days: Vec::with_capacity(0),
+            #[cfg(feature = "temporal")]
+            plain_year_months: Vec::with_capacity(0),
+            #[cfg(feature = "temporal")]
+            zoned_date_times: Vec::with_capacity(0),
             ecmascript_functions: Vec::with_capacity(1024),
             elements: ElementArrays {
                 allocated_bytes: 0,

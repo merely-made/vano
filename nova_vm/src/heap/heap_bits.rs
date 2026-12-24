@@ -30,7 +30,10 @@ use crate::ecmascript::{Set, SetIterator};
 #[cfg(feature = "shared-array-buffer")]
 use crate::ecmascript::{SharedArrayBuffer, SharedDataView, SharedVoidArray};
 #[cfg(feature = "temporal")]
-use crate::ecmascript::{TemporalDuration, TemporalInstant, TemporalPlainTime};
+use crate::ecmascript::{
+    TemporalDuration, TemporalInstant, TemporalPlainDate, TemporalPlainDateTime,
+    TemporalPlainMonthDay, TemporalPlainTime, TemporalPlainYearMonth, TemporalZonedDateTime,
+};
 #[cfg(feature = "weak-refs")]
 use crate::ecmascript::{WeakMap, WeakRef, WeakSet};
 use crate::{
@@ -423,6 +426,16 @@ pub(crate) struct HeapBits {
     pub(super) durations: BitRange,
     #[cfg(feature = "temporal")]
     pub(super) plain_times: BitRange,
+    #[cfg(feature = "temporal")]
+    pub(super) plain_dates: BitRange,
+    #[cfg(feature = "temporal")]
+    pub(super) plain_date_times: BitRange,
+    #[cfg(feature = "temporal")]
+    pub(super) plain_month_days: BitRange,
+    #[cfg(feature = "temporal")]
+    pub(super) plain_year_months: BitRange,
+    #[cfg(feature = "temporal")]
+    pub(super) zoned_date_times: BitRange,
     pub(super) declarative_environments: BitRange,
     pub(super) ecmascript_functions: BitRange,
     pub(super) embedder_objects: BitRange,
@@ -509,6 +522,16 @@ pub(crate) struct WorkQueues<'a> {
     pub(crate) durations: Vec<TemporalDuration<'static>>,
     #[cfg(feature = "temporal")]
     pub(crate) plain_times: Vec<TemporalPlainTime<'static>>,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_dates: Vec<TemporalPlainDate<'static>>,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_date_times: Vec<TemporalPlainDateTime<'static>>,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_month_days: Vec<TemporalPlainMonthDay<'static>>,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_year_months: Vec<TemporalPlainYearMonth<'static>>,
+    #[cfg(feature = "temporal")]
+    pub(crate) zoned_date_times: Vec<TemporalZonedDateTime<'static>>,
     pub(crate) declarative_environments: Vec<DeclarativeEnvironment<'static>>,
     pub(crate) e_2_1: Vec<ElementIndex<'static>>,
     pub(crate) e_2_2: Vec<ElementIndex<'static>>,
@@ -667,6 +690,20 @@ impl HeapBits {
         let durations = BitRange::from_bit_count_and_len(&mut bit_count, heap.durations.len());
         #[cfg(feature = "temporal")]
         let plain_times = BitRange::from_bit_count_and_len(&mut bit_count, heap.plain_times.len());
+        #[cfg(feature = "temporal")]
+        let plain_dates = BitRange::from_bit_count_and_len(&mut bit_count, heap.plain_dates.len());
+        #[cfg(feature = "temporal")]
+        let plain_date_times =
+            BitRange::from_bit_count_and_len(&mut bit_count, heap.plain_date_times.len());
+        #[cfg(feature = "temporal")]
+        let plain_month_days =
+            BitRange::from_bit_count_and_len(&mut bit_count, heap.plain_month_days.len());
+        #[cfg(feature = "temporal")]
+        let plain_year_months =
+            BitRange::from_bit_count_and_len(&mut bit_count, heap.plain_year_months.len());
+        #[cfg(feature = "temporal")]
+        let zoned_date_times =
+            BitRange::from_bit_count_and_len(&mut bit_count, heap.zoned_date_times.len());
         let declarative_environments =
             BitRange::from_bit_count_and_len(&mut bit_count, heap.environments.declarative.len());
         let ecmascript_functions =
@@ -788,6 +825,16 @@ impl HeapBits {
             durations,
             #[cfg(feature = "temporal")]
             plain_times,
+            #[cfg(feature = "temporal")]
+            plain_dates,
+            #[cfg(feature = "temporal")]
+            plain_date_times,
+            #[cfg(feature = "temporal")]
+            plain_month_days,
+            #[cfg(feature = "temporal")]
+            plain_year_months,
+            #[cfg(feature = "temporal")]
+            zoned_date_times,
             declarative_environments,
             e_2_1,
             e_2_2,
@@ -909,6 +956,16 @@ impl HeapBits {
             WeakKey::Duration(d) => self.durations.get_bit(d.get_index(), &self.bits),
             #[cfg(feature = "temporal")]
             WeakKey::PlainTime(d) => self.plain_times.get_bit(d.get_index(), &self.bits),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainDate(d) => self.plain_dates.get_bit(d.get_index(), &self.bits),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainDateTime(d) => self.plain_date_times.get_bit(d.get_index(), &self.bits),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainMonthDay(d) => self.plain_month_days.get_bit(d.get_index(), &self.bits),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainYearMonth(d) => self.plain_year_months.get_bit(d.get_index(), &self.bits),
+            #[cfg(feature = "temporal")]
+            WeakKey::ZonedDateTime(d) => self.zoned_date_times.get_bit(d.get_index(), &self.bits),
             WeakKey::Error(d) => self.errors.get_bit(d.get_index(), &self.bits),
             WeakKey::FinalizationRegistry(d) => self
                 .finalization_registries
@@ -1056,6 +1113,16 @@ impl<'a> WorkQueues<'a> {
             durations: Vec::with_capacity(heap.durations.len() / 4),
             #[cfg(feature = "temporal")]
             plain_times: Vec::with_capacity(heap.plain_times.len() / 4),
+            #[cfg(feature = "temporal")]
+            plain_dates: Vec::with_capacity(heap.plain_dates.len() / 4),
+            #[cfg(feature = "temporal")]
+            plain_date_times: Vec::with_capacity(heap.plain_date_times.len() / 4),
+            #[cfg(feature = "temporal")]
+            plain_month_days: Vec::with_capacity(heap.plain_month_days.len() / 4),
+            #[cfg(feature = "temporal")]
+            plain_year_months: Vec::with_capacity(heap.plain_year_months.len() / 4),
+            #[cfg(feature = "temporal")]
+            zoned_date_times: Vec::with_capacity(heap.zoned_date_times.len() / 4),
             declarative_environments: Vec::with_capacity(heap.environments.declarative.len() / 4),
             e_2_1: Vec::with_capacity(heap.elements.e2pow1.values.len() / 4),
             e_2_2: Vec::with_capacity(heap.elements.e2pow2.values.len() / 4),
@@ -1183,6 +1250,16 @@ impl<'a> WorkQueues<'a> {
             durations,
             #[cfg(feature = "temporal")]
             plain_times,
+            #[cfg(feature = "temporal")]
+            plain_dates,
+            #[cfg(feature = "temporal")]
+            plain_date_times,
+            #[cfg(feature = "temporal")]
+            plain_month_days,
+            #[cfg(feature = "temporal")]
+            plain_year_months,
+            #[cfg(feature = "temporal")]
+            zoned_date_times,
             declarative_environments,
             e_2_1,
             e_2_2,
@@ -1271,6 +1348,16 @@ impl<'a> WorkQueues<'a> {
         let durations: &[bool; 0] = &[];
         #[cfg(not(feature = "temporal"))]
         let plain_times: &[bool; 0] = &[];
+        #[cfg(not(feature = "temporal"))]
+        let plain_dates: &[bool; 0] = &[];
+        #[cfg(not(feature = "temporal"))]
+        let plain_date_times: &[bool; 0] = &[];
+        #[cfg(not(feature = "temporal"))]
+        let plain_month_days: &[bool; 0] = &[];
+        #[cfg(not(feature = "temporal"))]
+        let plain_year_months: &[bool; 0] = &[];
+        #[cfg(not(feature = "temporal"))]
+        let zoned_date_times: &[bool; 0] = &[];
         #[cfg(not(feature = "date"))]
         let dates: &[bool; 0] = &[];
         #[cfg(not(feature = "array-buffer"))]
@@ -1314,6 +1401,11 @@ impl<'a> WorkQueues<'a> {
             && instants.is_empty()
             && durations.is_empty()
             && plain_times.is_empty()
+            && plain_dates.is_empty()
+            && plain_date_times.is_empty()
+            && plain_month_days.is_empty()
+            && plain_year_months.is_empty()
+            && zoned_date_times.is_empty()
             && declarative_environments.is_empty()
             && e_2_1.is_empty()
             && e_2_2.is_empty()
@@ -1683,6 +1775,16 @@ pub(crate) struct CompactionLists {
     pub(crate) durations: CompactionList,
     #[cfg(feature = "temporal")]
     pub(crate) plain_times: CompactionList,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_dates: CompactionList,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_date_times: CompactionList,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_month_days: CompactionList,
+    #[cfg(feature = "temporal")]
+    pub(crate) plain_year_months: CompactionList,
+    #[cfg(feature = "temporal")]
+    pub(crate) zoned_date_times: CompactionList,
     pub(crate) declarative_environments: CompactionList,
     pub(crate) e_2_1: CompactionList,
     pub(crate) e_2_2: CompactionList,
@@ -1850,6 +1952,16 @@ impl CompactionLists {
             durations: CompactionList::from_mark_bits(&bits.durations, &bits.bits),
             #[cfg(feature = "temporal")]
             plain_times: CompactionList::from_mark_bits(&bits.plain_times, &bits.bits),
+            #[cfg(feature = "temporal")]
+            plain_dates: CompactionList::from_mark_bits(&bits.plain_dates, &bits.bits),
+            #[cfg(feature = "temporal")]
+            plain_date_times: CompactionList::from_mark_bits(&bits.plain_date_times, &bits.bits),
+            #[cfg(feature = "temporal")]
+            plain_month_days: CompactionList::from_mark_bits(&bits.plain_month_days, &bits.bits),
+            #[cfg(feature = "temporal")]
+            plain_year_months: CompactionList::from_mark_bits(&bits.plain_year_months, &bits.bits),
+            #[cfg(feature = "temporal")]
+            zoned_date_times: CompactionList::from_mark_bits(&bits.zoned_date_times, &bits.bits),
             errors: CompactionList::from_mark_bits(&bits.errors, &bits.bits),
             executables: CompactionList::from_mark_bits(&bits.executables, &bits.bits),
             maps: CompactionList::from_mark_bits(&bits.maps, &bits.bits),

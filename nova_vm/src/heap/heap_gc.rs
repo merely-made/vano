@@ -90,6 +90,16 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
             durations,
             #[cfg(feature = "temporal")]
             plain_times,
+            #[cfg(feature = "temporal")]
+            plain_dates,
+            #[cfg(feature = "temporal")]
+            plain_date_times,
+            #[cfg(feature = "temporal")]
+            plain_month_days,
+            #[cfg(feature = "temporal")]
+            plain_year_months,
+            #[cfg(feature = "temporal")]
+            zoned_date_times,
             ecmascript_functions,
             elements,
             embedder_objects,
@@ -521,7 +531,10 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
         }
         #[cfg(feature = "temporal")]
         {
-            use crate::ecmascript::TemporalPlainTime;
+            use crate::ecmascript::{
+                TemporalPlainDate, TemporalPlainDateTime, TemporalPlainMonthDay, TemporalPlainTime,
+                TemporalPlainYearMonth, TemporalZonedDateTime,
+            };
 
             let mut instant_marks: Box<[TemporalInstant]> = queues.instants.drain(..).collect();
             instant_marks.sort();
@@ -549,6 +562,56 @@ pub(crate) fn heap_gc(agent: &mut Agent, root_realms: &mut [Option<Realm<'static
                 if bits.plain_times.set_bit(index, &bits.bits) {
                     // Did mark.
                     plain_times.get(index).mark_values(&mut queues);
+                }
+            });
+            let mut plain_date_marks: Box<[TemporalPlainDate]> =
+                queues.plain_dates.drain(..).collect();
+            plain_date_marks.sort();
+            plain_date_marks.iter().for_each(|&idx| {
+                let index = idx.get_index();
+                if bits.plain_dates.set_bit(index, &bits.bits) {
+                    // Did mark.
+                    plain_dates.get(index).mark_values(&mut queues);
+                }
+            });
+            let mut plain_date_time_marks: Box<[TemporalPlainDateTime]> =
+                queues.plain_date_times.drain(..).collect();
+            plain_date_time_marks.sort();
+            plain_date_time_marks.iter().for_each(|&idx| {
+                let index = idx.get_index();
+                if bits.plain_date_times.set_bit(index, &bits.bits) {
+                    // Did mark.
+                    plain_date_times.get(index).mark_values(&mut queues);
+                }
+            });
+            let mut plain_month_day_marks: Box<[TemporalPlainMonthDay]> =
+                queues.plain_month_days.drain(..).collect();
+            plain_month_day_marks.sort();
+            plain_month_day_marks.iter().for_each(|&idx| {
+                let index = idx.get_index();
+                if bits.plain_month_days.set_bit(index, &bits.bits) {
+                    // Did mark.
+                    plain_month_days.get(index).mark_values(&mut queues);
+                }
+            });
+            let mut plain_year_month_marks: Box<[TemporalPlainYearMonth]> =
+                queues.plain_year_months.drain(..).collect();
+            plain_year_month_marks.sort();
+            plain_year_month_marks.iter().for_each(|&idx| {
+                let index = idx.get_index();
+                if bits.plain_year_months.set_bit(index, &bits.bits) {
+                    // Did mark.
+                    plain_year_months.get(index).mark_values(&mut queues);
+                }
+            });
+            let mut zoned_date_time_marks: Box<[TemporalZonedDateTime]> =
+                queues.zoned_date_times.drain(..).collect();
+            zoned_date_time_marks.sort();
+            zoned_date_time_marks.iter().for_each(|&idx| {
+                let index = idx.get_index();
+                if bits.zoned_date_times.set_bit(index, &bits.bits) {
+                    // Did mark.
+                    zoned_date_times.get(index).mark_values(&mut queues);
                 }
             });
         }
@@ -1316,6 +1379,16 @@ fn sweep(
         durations,
         #[cfg(feature = "temporal")]
         plain_times,
+        #[cfg(feature = "temporal")]
+        plain_dates,
+        #[cfg(feature = "temporal")]
+        plain_date_times,
+        #[cfg(feature = "temporal")]
+        plain_month_days,
+        #[cfg(feature = "temporal")]
+        plain_year_months,
+        #[cfg(feature = "temporal")]
+        zoned_date_times,
         ecmascript_functions,
         elements,
         embedder_objects,
@@ -1794,6 +1867,56 @@ fn sweep(
         if !plain_times.is_empty() {
             s.spawn(|| {
                 sweep_heap_vector_values(plain_times, &compactions, &bits.plain_times, &bits.bits);
+            });
+        }
+        #[cfg(feature = "temporal")]
+        if !plain_dates.is_empty() {
+            s.spawn(|| {
+                sweep_heap_vector_values(plain_dates, &compactions, &bits.plain_dates, &bits.bits);
+            });
+        }
+        #[cfg(feature = "temporal")]
+        if !plain_date_times.is_empty() {
+            s.spawn(|| {
+                sweep_heap_vector_values(
+                    plain_date_times,
+                    &compactions,
+                    &bits.plain_date_times,
+                    &bits.bits,
+                );
+            });
+        }
+        #[cfg(feature = "temporal")]
+        if !plain_month_days.is_empty() {
+            s.spawn(|| {
+                sweep_heap_vector_values(
+                    plain_month_days,
+                    &compactions,
+                    &bits.plain_month_days,
+                    &bits.bits,
+                );
+            });
+        }
+        #[cfg(feature = "temporal")]
+        if !plain_year_months.is_empty() {
+            s.spawn(|| {
+                sweep_heap_vector_values(
+                    plain_year_months,
+                    &compactions,
+                    &bits.plain_year_months,
+                    &bits.bits,
+                );
+            });
+        }
+        #[cfg(feature = "temporal")]
+        if !zoned_date_times.is_empty() {
+            s.spawn(|| {
+                sweep_heap_vector_values(
+                    zoned_date_times,
+                    &compactions,
+                    &bits.zoned_date_times,
+                    &bits.bits,
+                );
             });
         }
         if !declarative.is_empty() {

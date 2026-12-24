@@ -16,10 +16,6 @@ pub(crate) use private::{HeapRootCollection, Rootable, RootableCollection};
 use crate::ecmascript::DATE_DISCRIMINANT;
 #[cfg(feature = "date")]
 use crate::ecmascript::Date;
-#[cfg(feature = "temporal")]
-use crate::ecmascript::PLAIN_TIME_DISCRIMINANT;
-#[cfg(feature = "temporal")]
-use crate::ecmascript::TemporalPlainTime;
 #[cfg(feature = "array-buffer")]
 use crate::ecmascript::{
     ARRAY_BUFFER_DISCRIMINANT, ArrayBuffer, BIGINT_64_ARRAY_DISCRIMINANT,
@@ -37,6 +33,13 @@ use crate::ecmascript::{FLOAT_16_ARRAY_DISCRIMINANT, Float16Array};
 #[cfg(feature = "temporal")]
 use crate::ecmascript::{INSTANT_DISCRIMINANT, TemporalInstant};
 use crate::ecmascript::{MAPPED_ARGUMENTS_DISCRIMINANT, MappedArguments, UnmappedArguments};
+#[cfg(feature = "temporal")]
+use crate::ecmascript::{
+    PLAIN_DATE_DISCRIMINANT, PLAIN_DATE_TIME_DISCRIMINANT, PLAIN_MONTH_DAY_DISCRIMINANT,
+    PLAIN_TIME_DISCRIMINANT, PLAIN_YEAR_MONTH_DISCRIMINANT, TemporalPlainDate,
+    TemporalPlainDateTime, TemporalPlainMonthDay, TemporalPlainTime, TemporalPlainYearMonth,
+    TemporalZonedDateTime, ZONED_DATE_TIME_DISCRIMINANT,
+};
 #[cfg(feature = "regexp")]
 use crate::ecmascript::{
     REGEXP_DISCRIMINANT, REGEXP_STRING_ITERATOR_DISCRIMINANT, RegExp, RegExpStringIterator,
@@ -332,6 +335,16 @@ pub(crate) enum HeapRootData {
     Duration(TemporalDuration<'static>) = DURATION_DISCRIMINANT,
     #[cfg(feature = "temporal")]
     PlainTime(TemporalPlainTime<'static>) = PLAIN_TIME_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    PlainDate(TemporalPlainDate<'static>) = PLAIN_DATE_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    PlainDateTime(TemporalPlainDateTime<'static>) = PLAIN_DATE_TIME_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    PlainMonthDay(TemporalPlainMonthDay<'static>) = PLAIN_MONTH_DAY_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    PlainYearMonth(TemporalPlainYearMonth<'static>) = PLAIN_YEAR_MONTH_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    ZonedDateTime(TemporalZonedDateTime<'static>) = ZONED_DATE_TIME_DISCRIMINANT,
     Error(Error<'static>) = ERROR_DISCRIMINANT,
     FinalizationRegistry(FinalizationRegistry<'static>) = FINALIZATION_REGISTRY_DISCRIMINANT,
     Map(Map<'static>) = MAP_DISCRIMINANT,
@@ -518,6 +531,16 @@ impl HeapMarkAndSweep for HeapRootData {
             Self::Duration(duration) => duration.mark_values(queues),
             #[cfg(feature = "temporal")]
             Self::PlainTime(plaintime) => plaintime.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainDate(plaindate) => plaindate.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainDateTime(plaindatetime) => plaindatetime.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainMonthDay(plainmonthday) => plainmonthday.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainYearMonth(plainyearmonth) => plainyearmonth.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::ZonedDateTime(zoneddatetime) => zoneddatetime.mark_values(queues),
             Self::Error(error) => error.mark_values(queues),
             Self::FinalizationRegistry(finalization_registry) => {
                 finalization_registry.mark_values(queues)
@@ -678,6 +701,16 @@ impl HeapMarkAndSweep for HeapRootData {
             Self::Duration(duration) => duration.sweep_values(compactions),
             #[cfg(feature = "temporal")]
             Self::PlainTime(o) => o.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainDate(o) => o.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainDateTime(o) => o.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainMonthDay(o) => o.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainYearMonth(o) => o.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::ZonedDateTime(o) => o.sweep_values(compactions),
             Self::Error(error) => error.sweep_values(compactions),
             Self::FinalizationRegistry(finalization_registry) => {
                 finalization_registry.sweep_values(compactions)

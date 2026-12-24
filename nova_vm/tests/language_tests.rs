@@ -210,6 +210,12 @@ fn array_from_async_tests() {
 }
 
 #[test]
+#[cfg(feature = "temporal")]
+fn temporal_tests() {
+    run_test_file("temporal.test.js");
+}
+
+#[test]
 fn array_method_tests() {
     run_test_file("arrayMethods.test.js");
 }

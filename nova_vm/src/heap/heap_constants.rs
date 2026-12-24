@@ -41,6 +41,18 @@ pub(crate) enum IntrinsicObjectIndexes {
     TemporalDurationPrototype,
     #[cfg(feature = "temporal")]
     TemporalPlainTimePrototype,
+    #[cfg(feature = "temporal")]
+    TemporalPlainDatePrototype,
+    #[cfg(feature = "temporal")]
+    TemporalPlainDateTimePrototype,
+    #[cfg(feature = "temporal")]
+    TemporalPlainMonthDayPrototype,
+    #[cfg(feature = "temporal")]
+    TemporalPlainYearMonthPrototype,
+    #[cfg(feature = "temporal")]
+    TemporalZonedDateTimePrototype,
+    #[cfg(feature = "temporal")]
+    TemporalNow,
 
     // Text processing
     #[cfg(feature = "regexp")]
@@ -190,6 +202,16 @@ pub(crate) enum IntrinsicConstructorIndexes {
     TemporalDuration,
     #[cfg(feature = "temporal")]
     TemporalPlainTime,
+    #[cfg(feature = "temporal")]
+    TemporalPlainDate,
+    #[cfg(feature = "temporal")]
+    TemporalPlainDateTime,
+    #[cfg(feature = "temporal")]
+    TemporalPlainMonthDay,
+    #[cfg(feature = "temporal")]
+    TemporalPlainYearMonth,
+    #[cfg(feature = "temporal")]
+    TemporalZonedDateTime,
 
     // Text processing
     String,

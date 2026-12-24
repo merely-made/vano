@@ -69,6 +69,7 @@ BigInt
 #[cfg(feature = "array-buffer")]BigInt64Array
 #[cfg(feature = "array-buffer")]BigUint64Array
 bind
+#[cfg(feature = "temporal")]blank
 #[cfg(feature = "annex-b-string")]blink
 #[cfg(feature = "annex-b-string")]bold
 boolean
@@ -77,6 +78,9 @@ Boolean
 #[cfg(feature = "array-buffer")]byteLength
 #[cfg(feature = "array-buffer")]byteOffset
 #[cfg(feature = "array-buffer")]BYTES_PER_ELEMENT
+#[cfg(feature = "temporal")]calendar
+#[cfg(feature = "temporal")]calendarId
+#[cfg(feature = "temporal")]calendarName
 call
 callee
 caller
@@ -104,7 +108,13 @@ copyWithin
 create
 #[cfg(feature = "array-buffer")]DataView
 #[cfg(feature = "date")]Date
+#[cfg(feature = "temporal")]day
+#[cfg(feature = "temporal")]dayOfWeek
+#[cfg(feature = "temporal")]dayOfYear
 #[cfg(feature = "temporal")]days
+#[cfg(feature = "temporal")]daysInMonth
+#[cfg(feature = "temporal")]daysInWeek
+#[cfg(feature = "temporal")]daysInYear
 decodeURI
 decodeURIComponent
 default
@@ -117,6 +127,8 @@ deleteProperty
 description
 #[cfg(feature = "array-buffer")]detached
 #[cfg(feature = "set")]difference
+#[cfg(feature = "temporal")]direction
+#[cfg(feature = "temporal")]disambiguation
 DisposableStack
 dispose
 disposeAsync
@@ -135,6 +147,8 @@ enumerable
 #[cfg(feature = "temporal")]epochNanoseconds
 EPSILON
 #[cfg(feature = "temporal")]equals
+#[cfg(feature = "temporal")]era
+#[cfg(feature = "temporal")]eraYear
 Error
 error
 errors
@@ -188,20 +202,34 @@ GeneratorFunction
 get
 get [Symbol.species]
 get [Symbol.toStringTag]
+#[cfg(feature = "temporal")]get blank
 #[cfg(feature = "array-buffer")]get buffer
 #[cfg(feature = "array-buffer")]get byteLength
 #[cfg(feature = "array-buffer")]get byteOffset
+#[cfg(feature = "temporal")]get calendarId
 get constructor
+#[cfg(feature = "temporal")]get day
+#[cfg(feature = "temporal")]get dayOfWeek
+#[cfg(feature = "temporal")]get dayOfYear
+#[cfg(feature = "temporal")]get days
+#[cfg(feature = "temporal")]get daysInMonth
+#[cfg(feature = "temporal")]get daysInWeek
+#[cfg(feature = "temporal")]get daysInYear
 get description
 #[cfg(feature = "array-buffer")]get detached
 get disposed
 #[cfg(feature = "regexp")]get dotAll
+#[cfg(feature = "temporal")]get era
+#[cfg(feature = "temporal")]get eraYear
 #[cfg(feature = "regexp")]get flags
 #[cfg(feature = "regexp")]get global
 #[cfg(feature = "shared-array-buffer")]get growable
 #[cfg(feature = "regexp")]get hasIndices
 #[cfg(feature = "temporal")]get hour
+#[cfg(feature = "temporal")]get hours
+#[cfg(feature = "temporal")]get hoursInDay
 #[cfg(feature = "regexp")]get ignoreCase
+#[cfg(feature = "temporal")]get inLeapYear
 #[cfg(feature = "annex-b-regexp")]get input
 #[cfg(feature = "annex-b-regexp")]get lastMatch
 #[cfg(feature = "annex-b-regexp")]get lastParen
@@ -209,19 +237,37 @@ get disposed
 #[cfg(feature = "array-buffer")]get length
 #[cfg(feature = "array-buffer")]get maxByteLength
 #[cfg(feature = "temporal")]get microsecond
+#[cfg(feature = "temporal")]get microseconds
 #[cfg(feature = "temporal")]get millisecond
+#[cfg(feature = "temporal")]get milliseconds
 #[cfg(feature = "temporal")]get minute
+#[cfg(feature = "temporal")]get minutes
+#[cfg(feature = "temporal")]get month
+#[cfg(feature = "temporal")]get monthCode
+#[cfg(feature = "temporal")]get months
+#[cfg(feature = "temporal")]get monthsInYear
 #[cfg(feature = "regexp")]get multiline
 #[cfg(feature = "regexp")]get nanosecond
+#[cfg(feature = "temporal")]get nanoseconds
+#[cfg(feature = "temporal")]get offset
+#[cfg(feature = "temporal")]get offsetNanoseconds
 #[cfg(feature = "array-buffer")]get resizable
 #[cfg(feature = "annex-b-regexp")]get rightContext
 #[cfg(feature = "temporal")]get second
+#[cfg(feature = "temporal")]get seconds
+#[cfg(feature = "temporal")]get sign
 get size
 #[cfg(feature = "regexp")]get source
 get stack
 #[cfg(feature = "regexp")]get sticky
+#[cfg(feature = "temporal")]get timeZoneId
 #[cfg(feature = "regexp")]get unicode
 #[cfg(feature = "regexp")]get unicodeSets
+#[cfg(feature = "temporal")]get weekOfYear
+#[cfg(feature = "temporal")]get weeks
+#[cfg(feature = "temporal")]get year
+#[cfg(feature = "temporal")]get yearOfWeek
+#[cfg(feature = "temporal")]get years
 #[cfg(feature = "array-buffer")]getBigInt64
 #[cfg(feature = "array-buffer")]getBigUint64
 #[cfg(feature = "date")]getDate
@@ -249,6 +295,7 @@ getPrototypeOf
 #[cfg(feature = "date")]getSeconds
 #[cfg(feature = "date")]getTime
 #[cfg(feature = "date")]getTimezoneOffset
+#[cfg(feature = "temporal")]getTimeZoneTransition
 #[cfg(feature = "array-buffer")]getUint16
 #[cfg(feature = "array-buffer")]getUint32
 #[cfg(feature = "array-buffer")]getUint8
@@ -272,6 +319,7 @@ has
 hasInstance
 hasOwn
 hasOwnProperty
+#[cfg(feature = "temporal")]hoursInDay
 #[cfg(feature = "math")]hypot
 #[cfg(feature = "temporal")]hour
 #[cfg(feature = "temporal")]hours
@@ -281,6 +329,8 @@ includes
 #[cfg(feature = "regexp")]index
 indexOf
 Infinity
+#[cfg(feature = "temporal")]inLeapYear
+#[cfg(feature = "temporal")]instant
 #[cfg(feature = "array-buffer")]Int16Array
 #[cfg(feature = "array-buffer")]Int32Array
 #[cfg(feature = "array-buffer")]Int8Array
@@ -350,32 +400,40 @@ message
 #[cfg(feature = "temporal")]minute
 #[cfg(feature = "temporal")]minutes
 mode
+#[cfg(feature = "temporal")]month
+#[cfg(feature = "temporal")]monthCode
 #[cfg(feature = "temporal")]months
 #[cfg(feature = "math")]min
 MIN_SAFE_INTEGER
 MIN_VALUE
 Module
+#[cfg(feature = "temporal")]monthsInYear
 move
 #[cfg(feature = "regexp")]multiline
 name
 NaN
 #[cfg(feature = "temporal")]nanosecond
 #[cfg(feature = "temporal")]nanoseconds
+#[cfg(feature = "temporal")]negated
 NEGATIVE_INFINITY
 next
 normalize
 #[cfg(feature = "atomics")]not-equal
 #[cfg(feature = "atomics")]notify
 #[cfg(feature = "date")]now
+#[cfg(feature = "temporal")]Now
 null
 number
 Number
 object
 Object
 of
+#[cfg(feature = "temporal")]offset
+#[cfg(feature = "temporal")]offsetNanoseconds
 #[cfg(feature = "atomics")]ok
 #[cfg(feature = "array-buffer")]omitPadding
 #[cfg(feature = "atomics")]or
+#[cfg(feature = "temporal")]overflow
 ownKeys
 padding
 padEnd
@@ -385,7 +443,15 @@ parseFloat
 parseInt
 #[cfg(feature = "proposal-atomics-microwait")]pause
 #[cfg(feature = "math")]PI
+#[cfg(feature = "temporal")]PlainDate
+#[cfg(feature = "temporal")]plainDateISO
+#[cfg(feature = "temporal")]PlainDateTime
+#[cfg(feature = "temporal")]plainDateTimeISO
+#[cfg(feature = "temporal")]PlainMonthDay
 #[cfg(feature = "temporal")]PlainTime
+#[cfg(feature = "temporal")]plainTime
+#[cfg(feature = "temporal")]plainTimeISO
+#[cfg(feature = "temporal")]PlainYearMonth
 pop
 POSITIVE_INFINITY
 #[cfg(feature = "math")]pow
@@ -412,6 +478,7 @@ Reflect
 register
 reject
 rejected
+#[cfg(feature = "temporal")]relativeTo
 repeat
 replace
 replaceAll
@@ -487,6 +554,7 @@ split
 #[cfg(feature = "math")]SQRT1_2
 #[cfg(feature = "math")]SQRT2
 stack
+#[cfg(feature = "temporal")]startOfDay
 startsWith
 status
 #[cfg(feature = "regexp")]sticky
@@ -529,14 +597,22 @@ take
 #[cfg(feature = "temporal")]Temporal
 #[cfg(feature = "temporal")]Temporal.Duration
 #[cfg(feature = "temporal")]Temporal.Instant
+#[cfg(feature = "temporal")]Temporal.Now
+#[cfg(feature = "temporal")]Temporal.PlainDate
+#[cfg(feature = "temporal")]Temporal.PlainDateTime
+#[cfg(feature = "temporal")]Temporal.PlainMonthDay
 #[cfg(feature = "temporal")]Temporal.PlainTime
 #[cfg(feature = "math")]tan
 #[cfg(feature = "math")]tanh
+#[cfg(feature = "temporal")]Temporal.PlainYearMonth
+#[cfg(feature = "temporal")]Temporal.ZonedDateTime
 #[cfg(feature = "regexp")]test
 then
 throw
 #[cfg(feature = "atomics")]timed-out
 #[cfg(feature = "temporal")]timeZone
+#[cfg(feature = "temporal")]timeZoneId
+#[cfg(feature = "temporal")]timeZoneName
 toArray
 #[cfg(feature = "array-buffer")]toBase64
 #[cfg(feature = "date")]toDateString
@@ -544,6 +620,7 @@ toExponential
 toFixed
 #[cfg(feature = "annex-b-date")]toGMTString
 #[cfg(feature = "array-buffer")]toHex
+#[cfg(feature = "temporal")]toInstant
 #[cfg(feature = "date")]toISOString
 #[cfg(any(feature = "json", feature = "date"))]toJSON
 #[cfg(feature = "date")]toLocaleDateString
@@ -552,6 +629,11 @@ toLocaleString
 #[cfg(feature = "date")]toLocaleTimeString
 toLocaleUpperCase
 toLowerCase
+#[cfg(feature = "temporal")]toPlainDate
+#[cfg(feature = "temporal")]toPlainDateTime
+#[cfg(feature = "temporal")]toPlainMonthDay
+#[cfg(feature = "temporal")]toPlainTime
+#[cfg(feature = "temporal")]toPlainYearMonth
 toPrecision
 toPrimitive
 toReversed
@@ -559,9 +641,12 @@ toSorted
 toSpliced
 toString
 toStringTag
+#[cfg(feature = "temporal")]total
+#[cfg(feature = "temporal")]toTemporalInstant
 #[cfg(feature = "date")]toTimeString
 toUpperCase
 #[cfg(feature = "date")]toUTCString
+#[cfg(feature = "temporal")]toZonedDateTime
 #[cfg(feature = "temporal")]toZonedDateTimeISO
 toWellFormed
 #[cfg(feature = "array-buffer")]transfer
@@ -585,6 +670,7 @@ undefined
 #[cfg(feature = "regexp")]unicode
 #[cfg(feature = "regexp")]unicodeSets
 #[cfg(feature = "set")]union
+#[cfg(feature = "temporal")]unit
 unregister
 unscopables
 unshift
@@ -600,12 +686,20 @@ values
 #[cfg(feature = "weak-refs")]WeakMap
 #[cfg(feature = "weak-refs")]WeakRef
 #[cfg(feature = "weak-refs")]WeakSet
+#[cfg(feature = "temporal")]weekOfYear
 #[cfg(feature = "temporal")]weeks
 windows
 with
+#[cfg(feature = "temporal")]withCalendar
+#[cfg(feature = "temporal")]withPlainTime
 withResolvers
+#[cfg(feature = "temporal")]withTimeZone
 writable
 #[cfg(feature = "atomics")]xor
+#[cfg(feature = "temporal")]year
+#[cfg(feature = "temporal")]yearOfWeek
 #[cfg(feature = "temporal")]years
 zip
 zipKeyed
+#[cfg(feature = "temporal")]ZonedDateTime
+#[cfg(feature = "temporal")]zonedDateTimeISO

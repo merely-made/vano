@@ -8,10 +8,6 @@
 use crate::ecmascript::DATE_DISCRIMINANT;
 #[cfg(feature = "date")]
 use crate::ecmascript::Date;
-#[cfg(feature = "temporal")]
-use crate::ecmascript::PLAIN_TIME_DISCRIMINANT;
-#[cfg(feature = "temporal")]
-use crate::ecmascript::TemporalPlainTime;
 #[cfg(feature = "array-buffer")]
 use crate::ecmascript::{
     ARRAY_BUFFER_DISCRIMINANT, ArrayBuffer, BIGINT_64_ARRAY_DISCRIMINANT,
@@ -29,6 +25,13 @@ use crate::ecmascript::{
 #[cfg(feature = "proposal-float16array")]
 use crate::ecmascript::{FLOAT_16_ARRAY_DISCRIMINANT, Float16Array};
 use crate::ecmascript::{MAPPED_ARGUMENTS_DISCRIMINANT, MappedArguments, UnmappedArguments};
+#[cfg(feature = "temporal")]
+use crate::ecmascript::{
+    PLAIN_DATE_DISCRIMINANT, PLAIN_DATE_TIME_DISCRIMINANT, PLAIN_MONTH_DAY_DISCRIMINANT,
+    PLAIN_TIME_DISCRIMINANT, PLAIN_YEAR_MONTH_DISCRIMINANT, TemporalPlainDate,
+    TemporalPlainDateTime, TemporalPlainMonthDay, TemporalPlainTime, TemporalPlainYearMonth,
+    TemporalZonedDateTime, ZONED_DATE_TIME_DISCRIMINANT,
+};
 #[cfg(feature = "regexp")]
 use crate::ecmascript::{
     REGEXP_DISCRIMINANT, REGEXP_STRING_ITERATOR_DISCRIMINANT, RegExp, RegExpStringIterator,
@@ -113,6 +116,16 @@ pub(crate) enum WeakKey<'a> {
     Duration(TemporalDuration<'a>) = DURATION_DISCRIMINANT,
     #[cfg(feature = "temporal")]
     PlainTime(TemporalPlainTime<'a>) = PLAIN_TIME_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    PlainDate(TemporalPlainDate<'a>) = PLAIN_DATE_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    PlainDateTime(TemporalPlainDateTime<'a>) = PLAIN_DATE_TIME_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    PlainMonthDay(TemporalPlainMonthDay<'a>) = PLAIN_MONTH_DAY_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    PlainYearMonth(TemporalPlainYearMonth<'a>) = PLAIN_YEAR_MONTH_DISCRIMINANT,
+    #[cfg(feature = "temporal")]
+    ZonedDateTime(TemporalZonedDateTime<'a>) = ZONED_DATE_TIME_DISCRIMINANT,
     Error(Error<'a>) = ERROR_DISCRIMINANT,
     FinalizationRegistry(FinalizationRegistry<'a>) = FINALIZATION_REGISTRY_DISCRIMINANT,
     Map(Map<'a>) = MAP_DISCRIMINANT,
@@ -235,6 +248,16 @@ impl<'a> From<WeakKey<'a>> for Value<'a> {
             WeakKey::Duration(d) => Self::Duration(d),
             #[cfg(feature = "temporal")]
             WeakKey::PlainTime(d) => Self::PlainTime(d),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainDate(d) => Self::PlainDate(d),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainDateTime(d) => Self::PlainDateTime(d),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainMonthDay(d) => Self::PlainMonthDay(d),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainYearMonth(d) => Self::PlainYearMonth(d),
+            #[cfg(feature = "temporal")]
+            WeakKey::ZonedDateTime(d) => Self::ZonedDateTime(d),
             WeakKey::Error(d) => Self::Error(d),
             WeakKey::FinalizationRegistry(d) => Self::FinalizationRegistry(d),
             WeakKey::Map(d) => Self::Map(d),
@@ -350,6 +373,16 @@ impl<'a> From<Object<'a>> for WeakKey<'a> {
             Object::Duration(d) => Self::Duration(d),
             #[cfg(feature = "temporal")]
             Object::PlainTime(d) => Self::PlainTime(d),
+            #[cfg(feature = "temporal")]
+            Object::PlainDate(d) => Self::PlainDate(d),
+            #[cfg(feature = "temporal")]
+            Object::PlainDateTime(d) => Self::PlainDateTime(d),
+            #[cfg(feature = "temporal")]
+            Object::PlainMonthDay(d) => Self::PlainMonthDay(d),
+            #[cfg(feature = "temporal")]
+            Object::PlainYearMonth(d) => Self::PlainYearMonth(d),
+            #[cfg(feature = "temporal")]
+            Object::ZonedDateTime(d) => Self::ZonedDateTime(d),
             Object::Error(d) => Self::Error(d),
             Object::FinalizationRegistry(d) => Self::FinalizationRegistry(d),
             Object::Map(d) => Self::Map(d),
@@ -469,6 +502,16 @@ impl<'a> TryFrom<WeakKey<'a>> for Object<'a> {
             WeakKey::Duration(d) => Ok(Self::Duration(d)),
             #[cfg(feature = "temporal")]
             WeakKey::PlainTime(d) => Ok(Self::PlainTime(d)),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainDate(d) => Ok(Self::PlainDate(d)),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainDateTime(d) => Ok(Self::PlainDateTime(d)),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainMonthDay(d) => Ok(Self::PlainMonthDay(d)),
+            #[cfg(feature = "temporal")]
+            WeakKey::PlainYearMonth(d) => Ok(Self::PlainYearMonth(d)),
+            #[cfg(feature = "temporal")]
+            WeakKey::ZonedDateTime(d) => Ok(Self::ZonedDateTime(d)),
             WeakKey::Error(d) => Ok(Self::Error(d)),
             WeakKey::FinalizationRegistry(d) => Ok(Self::FinalizationRegistry(d)),
             WeakKey::Map(d) => Ok(Self::Map(d)),
@@ -635,6 +678,16 @@ impl HeapMarkAndSweep for WeakKey<'static> {
             Self::Duration(d) => d.mark_values(queues),
             #[cfg(feature = "temporal")]
             Self::PlainTime(d) => d.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainDate(d) => d.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainDateTime(d) => d.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainMonthDay(d) => d.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::PlainYearMonth(d) => d.mark_values(queues),
+            #[cfg(feature = "temporal")]
+            Self::ZonedDateTime(d) => d.mark_values(queues),
             Self::Error(d) => d.mark_values(queues),
             Self::FinalizationRegistry(d) => d.mark_values(queues),
             Self::Map(d) => d.mark_values(queues),
@@ -748,6 +801,16 @@ impl HeapMarkAndSweep for WeakKey<'static> {
             Self::Duration(d) => d.sweep_values(compactions),
             #[cfg(feature = "temporal")]
             Self::PlainTime(d) => d.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainDate(d) => d.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainDateTime(d) => d.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainMonthDay(d) => d.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::PlainYearMonth(d) => d.sweep_values(compactions),
+            #[cfg(feature = "temporal")]
+            Self::ZonedDateTime(d) => d.sweep_values(compactions),
             Self::Error(d) => d.sweep_values(compactions),
             Self::FinalizationRegistry(d) => d.sweep_values(compactions),
             Self::Map(d) => d.sweep_values(compactions),
@@ -881,6 +944,24 @@ impl HeapSweepWeakReference for WeakKey<'static> {
             Self::Duration(data) => data.sweep_weak_reference(compactions).map(Self::Duration),
             #[cfg(feature = "temporal")]
             Self::PlainTime(data) => data.sweep_weak_reference(compactions).map(Self::PlainTime),
+            #[cfg(feature = "temporal")]
+            Self::PlainDate(data) => data.sweep_weak_reference(compactions).map(Self::PlainDate),
+            #[cfg(feature = "temporal")]
+            Self::PlainDateTime(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::PlainDateTime),
+            #[cfg(feature = "temporal")]
+            Self::PlainMonthDay(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::PlainMonthDay),
+            #[cfg(feature = "temporal")]
+            Self::PlainYearMonth(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::PlainYearMonth),
+            #[cfg(feature = "temporal")]
+            Self::ZonedDateTime(data) => data
+                .sweep_weak_reference(compactions)
+                .map(Self::ZonedDateTime),
             Self::Error(data) => data.sweep_weak_reference(compactions).map(Self::Error),
             Self::FinalizationRegistry(data) => data
                 .sweep_weak_reference(compactions)

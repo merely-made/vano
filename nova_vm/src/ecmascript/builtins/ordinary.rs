@@ -18,8 +18,6 @@ use std::{
 use crate::ecmascript::SharedDataViewRecord;
 #[cfg(feature = "array-buffer")]
 use crate::ecmascript::try_get_result_into_value;
-#[cfg(feature = "temporal")]
-use crate::ecmascript::{DurationRecord, InstantRecord, PlainTimeRecord};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, ExceptionType, Function, InternalMethods,
@@ -1673,12 +1671,16 @@ pub(crate) fn ordinary_object_create_with_intrinsics<'a>(
                 ErrorStack::capture(agent),
             ))
             .into(),
+        // An object of one of these types is always made from its value.
         #[cfg(feature = "temporal")]
-        ProtoIntrinsics::TemporalInstant => agent.heap.create(InstantRecord::default()).into(),
-        #[cfg(feature = "temporal")]
-        ProtoIntrinsics::TemporalDuration => agent.heap.create(DurationRecord::default()).into(),
-        #[cfg(feature = "temporal")]
-        ProtoIntrinsics::TemporalPlainTime => agent.heap.create(PlainTimeRecord::default()).into(),
+        ProtoIntrinsics::TemporalInstant
+        | ProtoIntrinsics::TemporalDuration
+        | ProtoIntrinsics::TemporalPlainTime
+        | ProtoIntrinsics::TemporalPlainDate
+        | ProtoIntrinsics::TemporalPlainDateTime
+        | ProtoIntrinsics::TemporalPlainMonthDay
+        | ProtoIntrinsics::TemporalPlainYearMonth
+        | ProtoIntrinsics::TemporalZonedDateTime => unreachable!(),
         ProtoIntrinsics::TypeError => agent
             .heap
             .create(ErrorHeapData::new(
@@ -1876,7 +1878,7 @@ pub(crate) fn ordinary_create_from_constructor<'a>(
     ))
 }
 
-fn ordinary_object_populate_with_intrinsics<'a>(
+pub(crate) fn ordinary_object_populate_with_intrinsics<'a>(
     agent: &mut Agent,
     object: Object<'a>,
     prototype: Option<Object<'a>>,
@@ -2166,6 +2168,24 @@ fn get_intrinsic_constructor<'a>(
         ProtoIntrinsics::TemporalDuration => Some(intrinsics.temporal_duration().into()),
         #[cfg(feature = "temporal")]
         ProtoIntrinsics::TemporalPlainTime => Some(intrinsics.temporal_plain_time().into()),
+        #[cfg(feature = "temporal")]
+        ProtoIntrinsics::TemporalPlainDate => Some(intrinsics.temporal_plain_date().into()),
+        #[cfg(feature = "temporal")]
+        ProtoIntrinsics::TemporalPlainDateTime => {
+            Some(intrinsics.temporal_plain_date_time().into())
+        }
+        #[cfg(feature = "temporal")]
+        ProtoIntrinsics::TemporalPlainMonthDay => {
+            Some(intrinsics.temporal_plain_month_day().into())
+        }
+        #[cfg(feature = "temporal")]
+        ProtoIntrinsics::TemporalPlainYearMonth => {
+            Some(intrinsics.temporal_plain_year_month().into())
+        }
+        #[cfg(feature = "temporal")]
+        ProtoIntrinsics::TemporalZonedDateTime => {
+            Some(intrinsics.temporal_zoned_date_time().into())
+        }
     }
 }
 
