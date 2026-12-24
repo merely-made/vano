@@ -36,6 +36,7 @@ adopt
 AggregateError
 all
 allSettled
+#[cfg(feature = "array-buffer")]alphabet
 #[cfg(feature = "annex-b-string")]anchor
 #[cfg(feature = "atomics")]and
 anonymous
@@ -169,6 +170,7 @@ for
 forEach
 freeze
 from
+#[cfg(feature = "array-buffer")]fromBase64
 #[cfg(feature = "temporal")]fromEpochNanoseconds
 #[cfg(feature = "temporal")]fromEpochMilliseconds
 fromCharCode
@@ -304,6 +306,7 @@ join
 #[cfg(feature = "json")]JSON
 keyFor
 keys
+#[cfg(feature = "array-buffer")]lastChunkHandling
 #[cfg(feature = "regexp")]lastIndex
 lastIndexOf
 length
@@ -360,6 +363,7 @@ object
 Object
 of
 #[cfg(feature = "atomics")]ok
+#[cfg(feature = "array-buffer")]omitPadding
 #[cfg(feature = "atomics")]or
 ownKeys
 padding
@@ -425,6 +429,8 @@ set stack
 #[cfg(feature = "proposal-float16array")]setFloat16
 #[cfg(feature = "array-buffer")]setFloat32
 #[cfg(feature = "array-buffer")]setFloat64
+#[cfg(feature = "array-buffer")]setFromBase64
+#[cfg(feature = "array-buffer")]setFromHex
 #[cfg(feature = "date")]setFullYear
 #[cfg(feature = "date")]setHours
 #[cfg(feature = "array-buffer")]setInt16
@@ -518,10 +524,12 @@ throw
 #[cfg(feature = "atomics")]timed-out
 #[cfg(feature = "temporal")]timeZone
 toArray
+#[cfg(feature = "array-buffer")]toBase64
 #[cfg(feature = "date")]toDateString
 toExponential
 toFixed
 #[cfg(feature = "annex-b-date")]toGMTString
+#[cfg(feature = "array-buffer")]toHex
 #[cfg(feature = "date")]toISOString
 #[cfg(any(feature = "json", feature = "date"))]toJSON
 #[cfg(feature = "date")]toLocaleDateString

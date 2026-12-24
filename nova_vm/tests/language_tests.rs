@@ -230,6 +230,12 @@ fn typed_array_tests() {
 }
 
 #[test]
+#[cfg(feature = "array-buffer")]
+fn uint8_array_text_tests() {
+    run_test_file("uint8ArrayText.test.js");
+}
+
+#[test]
 fn number_text_tests() {
     run_test_file("numberTexts.test.js");
 }

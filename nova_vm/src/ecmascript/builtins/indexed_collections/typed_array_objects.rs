@@ -5,6 +5,7 @@
 mod abstract_operations;
 mod typed_array_constructors;
 mod typed_array_intrinsic_object;
+mod uint8_array_objects;
 
 pub(crate) use abstract_operations::*;
 pub(crate) use typed_array_constructors::*;
