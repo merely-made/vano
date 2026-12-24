@@ -53,6 +53,9 @@ pub(super) enum ControlFlowStackEntry<'a> {
     StackValue,
     /// A result variable was pushed onto the stack.
     StackResultValue,
+    /// The value of the statements before the current one was pushed onto the
+    /// stack. It becomes the result on exit.
+    KeptResult,
     /// A try-catch block was entered.
     CatchBlock,
     /// An if-statement was entered.
@@ -238,6 +241,7 @@ impl<'a> ControlFlowStackEntry<'a> {
             | ControlFlowStackEntry::ClassScope
             | ControlFlowStackEntry::StackValue
             | ControlFlowStackEntry::StackResultValue
+            | ControlFlowStackEntry::KeptResult
             | ControlFlowStackEntry::CatchBlock
             | ControlFlowStackEntry::IfStatement
             | ControlFlowStackEntry::FinallyBlock
@@ -274,6 +278,7 @@ impl<'a> ControlFlowStackEntry<'a> {
             | ControlFlowStackEntry::ClassScope
             | ControlFlowStackEntry::StackValue
             | ControlFlowStackEntry::StackResultValue
+            | ControlFlowStackEntry::KeptResult
             | ControlFlowStackEntry::FinallyBlock
             | ControlFlowStackEntry::DisposalScope { .. }
             | ControlFlowStackEntry::IfStatement
@@ -319,6 +324,7 @@ impl<'a> ControlFlowStackEntry<'a> {
             // on return.
             ControlFlowStackEntry::StackValue
             | ControlFlowStackEntry::StackResultValue
+            | ControlFlowStackEntry::KeptResult
             | ControlFlowStackEntry::IfStatement
             | ControlFlowStackEntry::FinallyBlock
             | ControlFlowStackEntry::DisposalScope { .. }
@@ -342,7 +348,8 @@ impl<'a> ControlFlowStackEntry<'a> {
     pub(super) fn sets_result_during_exit(&self) -> bool {
         matches!(
             self,
-            ControlFlowStackEntry::IfStatement
+            ControlFlowStackEntry::KeptResult
+                | ControlFlowStackEntry::IfStatement
                 | ControlFlowStackEntry::Loop { .. }
                 | ControlFlowStackEntry::Iterator { .. }
                 | ControlFlowStackEntry::AsyncIterator { .. }
@@ -364,6 +371,9 @@ impl<'a> ControlFlowStackEntry<'a> {
                 compile_stack_variable_exit(executable);
             }
             ControlFlowStackEntry::StackResultValue => {}
+            ControlFlowStackEntry::KeptResult => {
+                executable.add_instruction(Instruction::Store);
+            }
             ControlFlowStackEntry::IfStatement => {
                 if has_result {
                     // OPTIMISATION: if we statically know we have a result,

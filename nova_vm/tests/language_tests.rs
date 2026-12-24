@@ -296,6 +296,11 @@ fn removed_global_tests() {
 }
 
 #[test]
+fn statement_value_tests() {
+    run_test_file("statementValues.test.js");
+}
+
+#[test]
 fn with_statement_tests() {
     run_test_file("withStatement.test.js");
 }

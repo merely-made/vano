@@ -12,6 +12,7 @@ mod finaliser_stack;
 mod for_in_of_statement;
 mod function_declaration_instantiation;
 mod labelled_statement;
+mod statement_list;
 mod template_literals;
 mod with_statement;
 
@@ -3841,13 +3842,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::BlockS
         }
         block_declaration_instantiation::instantiation(ctx, self, |ctx| {
             let disposal_scope = ctx.enter_disposal_scope_of(&self.body);
-            let mut result = ControlFlow::Continue(StatementContinue::Empty);
-            for ele in &self.body {
-                result = ele.compile(ctx);
-                if result.is_break() {
-                    break;
-                }
-            }
+            let result = ctx.compile_statement_list(&self.body);
             if let Some(disposal_scope) = disposal_scope {
                 disposal_scope.exit(ctx);
             }
@@ -4252,14 +4247,12 @@ impl<'a, 's, 'gc, 'scope> CompileLabelledEvaluation<'a, 's, 'gc, 'scope>
                 v.read(ctx);
                 let v_copy = ctx.load_to_stack();
 
-                for ele in &case.consequent {
-                    prev_result = ele.compile(ctx);
-                    if prev_result.is_break() {
-                        // Continue to next case if the rest of the current case
-                        // becomes unreachable.
-                        v_copy.forget(ctx);
-                        continue 'cases;
-                    }
+                prev_result = ctx.compile_statement_list(&case.consequent);
+                if prev_result.is_break() {
+                    // Continue to next case if the rest of the current case
+                    // becomes unreachable.
+                    v_copy.forget(ctx);
+                    continue 'cases;
                 }
                 // ii. If R.[[Value]] is not empty, set V to R.[[Value]].
                 // iii. If R is an abrupt completion, return ? UpdateEmpty(R, V).
@@ -4628,7 +4621,8 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Statem
                 if let Err(err) = x.compile(ctx) {
                     ControlFlow::Break(err.into())
                 } else {
-                    ControlFlow::Continue(StatementContinue::Value)
+                    // 2. Return EMPTY.
+                    ControlFlow::Continue(StatementContinue::Empty)
                 }
             }
             Self::ImportDeclaration(_) => {

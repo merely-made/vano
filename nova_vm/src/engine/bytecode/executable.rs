@@ -187,7 +187,7 @@ impl<'gc> Executable<'gc> {
         let mut ctx = CompileContext::new(agent, source_code, gc);
 
         ctx.set_block_level_functions(block_level_functions);
-        ctx.compile_statements(body);
+        ctx.compile_program(body);
         ctx.do_implicit_return();
         ctx.finish()
     }
@@ -251,7 +251,7 @@ impl<'gc> Executable<'gc> {
         let mut ctx = CompileContext::new(agent, source_code, gc);
 
         ctx.set_block_level_functions(block_level_functions);
-        ctx.compile_statements(body);
+        ctx.compile_program(body);
         ctx.do_implicit_return();
         ctx.finish()
     }

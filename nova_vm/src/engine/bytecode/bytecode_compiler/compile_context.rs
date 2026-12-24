@@ -36,7 +36,7 @@ use super::{
         ControlFlowFinallyEntry, ControlFlowStackEntry, compile_async_iterator_close,
         compile_async_iterator_exit, compile_iterator_pop,
     },
-    function_declaration_instantiation,
+    function_declaration_instantiation, string_literal_to_wtf8,
 };
 
 /// Type of an instruction's operand.
@@ -110,6 +110,8 @@ pub(crate) struct CompileContext<'agent, 'script, 'gc, 'scope> {
     generator_kind: Option<GeneratorKind>,
     /// Functions that blocks of the currently compiled code declare.
     block_level_functions: BlockLevelFunctions<'script>,
+    /// The currently compiled code evaluates to the value of its statements.
+    keeps_statement_values: bool,
 }
 
 /// Functions that need the semantics of section [B.3.2](https://tc39.es/ecma262/#sec-block-level-function-declarations-web-legacy-compatibility-semantics):
@@ -141,7 +143,28 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
             stack_variables: Vec::new(),
             generator_kind: None,
             block_level_functions: BlockLevelFunctions::default(),
+            keeps_statement_values: false,
         }
+    }
+
+    /// Tell that the currently compiled code is a script or eval code: its
+    /// completion value is the value of its statements.
+    pub(super) fn keep_statement_values(&mut self) {
+        self.keeps_statement_values = true;
+    }
+
+    /// Get the value of the last directive in front of the script or eval
+    /// code.
+    pub(super) fn get_last_directive(&mut self) -> Option<String<'gc>> {
+        let program = self.source_code.get_nodes(self.get_agent()).program();
+        let directive = program.directives.last()?;
+        let (agent, gc) = self.get_agent_and_gc();
+        Some(string_literal_to_wtf8(agent, &directive.expression, gc))
+    }
+
+    /// Returns true if the currently compiled code is a script or eval code.
+    pub(super) fn keeps_statement_values(&self) -> bool {
+        self.keeps_statement_values
     }
 
     /// Set the functions that blocks of the compiled code declare.
@@ -354,6 +377,17 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
         let entry = self.control_flow_stack.pop();
         debug_assert!(matches!(entry, Some(ControlFlowStackEntry::StackValue)));
         self.executable.pop_stack();
+    }
+
+    /// Move the current result onto the stack until it is restored. A break or
+    /// continue statement in between restores it too.
+    pub(super) fn keep_result(&mut self) -> KeptResult {
+        self.add_instruction_with_constant(Instruction::LoadConstant, Value::Undefined);
+        self.add_instruction(Instruction::LoadReplace);
+        let _ = self.executable.push_stack();
+        self.control_flow_stack
+            .push(ControlFlowStackEntry::KeptResult);
+        KeptResult
     }
 
     /// Load the current result onto the stack as a StackValue.
@@ -1179,12 +1213,7 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
     pub(crate) fn compile_statements(&mut self, body: &'script [Statement<'script>]) {
         let disposal_scope = self.enter_disposal_scope_of(body);
 
-        for stmt in body {
-            let result = stmt.compile(self);
-            if result.is_break() {
-                break;
-            }
-        }
+        let _ = self.compile_statement_list(body);
 
         if let Some(disposal_scope) = disposal_scope {
             disposal_scope.exit(self);
@@ -1520,6 +1549,32 @@ impl StackValue {
 
 #[cfg(debug_assertions)]
 impl Drop for StackValue {
+    fn drop(&mut self) {
+        Self::on_drop();
+    }
+}
+
+/// A result that waits on the stack while statements without a value are
+/// evaluated.
+pub(super) struct KeptResult;
+#[cfg(debug_assertions)]
+impl Undroppable for KeptResult {}
+
+impl KeptResult {
+    /// Move the result back from the stack into the result register.
+    pub(super) fn restore(self, ctx: &mut CompileContext) {
+        core::mem::forget(self);
+        let entry = ctx.control_flow_stack.pop();
+        debug_assert!(matches!(entry, Some(ControlFlowStackEntry::KeptResult)));
+        ctx.executable.pop_stack();
+        if !ctx.is_unreachable() {
+            ctx.add_instruction(Instruction::Store);
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for KeptResult {
     fn drop(&mut self) {
         Self::on_drop();
     }
