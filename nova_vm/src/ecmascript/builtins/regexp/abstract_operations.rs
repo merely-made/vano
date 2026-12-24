@@ -12,12 +12,12 @@ use super::legacy_features::{RegExpOrigin, update_legacy_static_properties};
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, ExceptionType, Function, InternalSlots,
-        JsResult, Number, Object, PropertyKey, PropertyLookupCache, ProtoIntrinsics, RegExp,
-        RegExpHeapData, RegExpLastIndex, String, TryError, TryGetResult, Value, array_create,
-        call_function, handle_try_get_result, is_callable, ordinary_create_from_constructor,
-        ordinary_object_create_null, throw_set_error, to_length, to_string,
-        try_create_data_property_or_throw, try_get, try_result_into_js, try_to_length, unwrap_try,
-        unwrap_try_get_value,
+        JsResult, Matcher, Number, Object, PropertyKey, PropertyLookupCache, ProtoIntrinsics,
+        RegExp, RegExpHeapData, RegExpLastIndex, String, TryError, TryGetResult, Value,
+        array_create, call_function, handle_try_get_result, is_callable,
+        ordinary_create_from_constructor, ordinary_object_create_null, throw_set_error, to_length,
+        to_string, try_create_data_property_or_throw, try_get, try_result_into_js, try_to_length,
+        unwrap_try, unwrap_try_get_value,
     },
     engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped, bindable_handle},
     heap::{ArenaAccess, ArenaAccessMut, CreateHeapData},
@@ -620,7 +620,14 @@ pub(crate) fn reg_exp_builtin_exec<'a>(
     let Some(m) = reg_exp_match(agent, &base, gc)? else {
         return Ok(None);
     };
-    let RegExpExecBase { s, has_indices, .. } = base;
+    let RegExpExecBase {
+        r, s, has_indices, ..
+    } = base;
+    let matcher = r
+        .get(agent)
+        .reg_exp_matcher
+        .clone()
+        .expect("a pattern that matched has a matcher");
     // match start/end are UTF-16 code-unit indices (GetStringIndex is implicit).
     let match_start = m.start();
     let e = m.end();
@@ -628,12 +635,10 @@ pub(crate) fn reg_exp_builtin_exec<'a>(
     let n = m.captures.len();
     // 19. Assert: n < 2**32 - 1.
     debug_assert!(n < 2usize.pow(32) - 1);
-    // Named groups, owned so the borrow on `m` ends before we touch the heap.
-    let named_groups: Vec<(std::string::String, Option<core::ops::Range<usize>>)> = m
-        .named_groups()
-        .map(|(name, range)| (name.to_string(), range))
-        .collect();
-    let has_group_name = !named_groups.is_empty();
+    // The whole match comes first, then the capture groups.
+    let ranges = core::iter::once(Some(match_start..e))
+        .chain(m.captures.iter().cloned())
+        .collect::<Vec<_>>();
     // 20. Let A be ! ArrayCreate(n + 1) (slot 0 is the whole match).
     let a = array_create(agent, n + 1, n + 1, None, gc).unwrap();
     // 21. A has n + 1 elements: the whole match plus n capture groups.
@@ -657,116 +662,31 @@ pub(crate) fn reg_exp_builtin_exec<'a>(
         None,
         gc,
     ));
-    // 30/31. groups is a null-proto object iff any capture group is named.
-    let groups = if has_group_name {
-        Some(ordinary_object_create_null(agent, gc))
-    } else {
-        None
-    };
-    // 28/29. A[0] is the matched substring (rebuilt from the code-unit range,
-    // so a split surrogate survives as a lone surrogate).
-    let matched = s.substring_(agent, match_start..e, gc);
-    unwrap_try(try_create_data_property_or_throw(
-        agent,
-        a,
-        PropertyKey::from(0u32),
-        matched.into(),
-        None,
-        gc,
-    ));
-    // 34. For each 1 ≤ i ≤ n, A[i] is the ith capture (a substring or undefined).
-    for i in 1..=n {
-        let captured_value = match m.captures[i - 1].clone() {
-            Some(range) => s.substring_(agent, range, gc).into(),
+    // 28. to 34. A[0] is the matched substring and A[i] is the ith capture (a
+    // substring or undefined), rebuilt from the code-unit ranges, so a split
+    // surrogate survives as a lone surrogate.
+    let substrings = ranges
+        .iter()
+        .map(|range| match range {
+            Some(range) => s.substring_(agent, range.clone(), gc).into(),
             None => Value::Undefined,
-        };
-        unwrap_try(try_create_data_property_or_throw(
-            agent,
-            a,
-            PropertyKey::try_from(i).unwrap(),
-            captured_value,
-            None,
-            gc,
-        ));
-    }
-    // 30.e. Populate the groups object from the named captures.
-    if let Some(groups) = groups {
-        for (name, range) in &named_groups {
-            let value = match range.clone() {
-                Some(range) => s.substring_(agent, range, gc).into(),
-                None => Value::Undefined,
-            };
-            let key = String::from_str(agent, name, gc).to_property_key();
-            unwrap_try(try_create_data_property_or_throw(
-                agent, groups, key, value, None, gc,
-            ));
-        }
-    }
-    // 32. CreateDataPropertyOrThrow(A, "groups", groups).
-    let groups_key = String::from_static_str(agent, "groups", gc).to_property_key();
-    unwrap_try(try_create_data_property_or_throw(
-        agent,
-        a,
-        groups_key,
-        groups.map_or(Value::Undefined, |g| g.into()),
-        None,
-        gc,
-    ));
+        })
+        .collect::<Vec<_>>();
+    add_groups(agent, a, &substrings, &matcher, &m, gc);
     // 35. If hasIndices (the `d` flag) is set, attach the "indices" array
     // (MakeMatchIndicesIndexPairArray). Each element is a [start, end] code-unit
     // pair (or undefined for an unmatched group); .groups mirrors the named
     // captures. regress gives the ranges directly, so no byte conversion.
     if has_indices {
         let indices = array_create(agent, n + 1, n + 1, None, gc).unwrap();
-        let whole = index_pair(agent, match_start, e, gc);
-        unwrap_try(try_create_data_property_or_throw(
-            agent,
-            indices,
-            PropertyKey::from(0u32),
-            whole.into(),
-            None,
-            gc,
-        ));
-        for i in 1..=n {
-            let value = match m.captures[i - 1].clone() {
+        let pairs = ranges
+            .iter()
+            .map(|range| match range {
                 Some(range) => index_pair(agent, range.start, range.end, gc).into(),
                 None => Value::Undefined,
-            };
-            unwrap_try(try_create_data_property_or_throw(
-                agent,
-                indices,
-                PropertyKey::try_from(i).unwrap(),
-                value,
-                None,
-                gc,
-            ));
-        }
-        let idx_groups = if has_group_name {
-            Some(ordinary_object_create_null(agent, gc))
-        } else {
-            None
-        };
-        if let Some(idx_groups) = idx_groups {
-            for (name, range) in &named_groups {
-                let value = match range.clone() {
-                    Some(range) => index_pair(agent, range.start, range.end, gc).into(),
-                    None => Value::Undefined,
-                };
-                let key = String::from_str(agent, name, gc).to_property_key();
-                unwrap_try(try_create_data_property_or_throw(
-                    agent, idx_groups, key, value, None, gc,
-                ));
-            }
-        }
-        let idx_groups_key = String::from_static_str(agent, "groups", gc).to_property_key();
-        unwrap_try(try_create_data_property_or_throw(
-            agent,
-            indices,
-            idx_groups_key,
-            idx_groups.map_or(Value::Undefined, |g| g.into()),
-            None,
-            gc,
-        ));
+            })
+            .collect::<Vec<_>>();
+        add_groups(agent, indices, &pairs, &matcher, &m, gc);
         let indices_key = String::from_static_str(agent, "indices", gc).to_property_key();
         unwrap_try(try_create_data_property_or_throw(
             agent,
@@ -779,6 +699,50 @@ pub(crate) fn reg_exp_builtin_exec<'a>(
     }
     // 36. Return A.
     Ok(Some(a))
+}
+
+/// Adds the elements and the "groups" property to the result of a match, or to
+/// its "indices". The groups are an object without a prototype if any group of
+/// the pattern has a name.
+fn add_groups<'gc>(
+    agent: &mut Agent,
+    array: Array<'gc>,
+    elements: &[Value<'gc>],
+    matcher: &Matcher,
+    found: &regress::Match,
+    gc: NoGcScope<'gc, '_>,
+) {
+    for (i, element) in elements.iter().enumerate() {
+        unwrap_try(try_create_data_property_or_throw(
+            agent,
+            array,
+            PropertyKey::try_from(i).unwrap(),
+            *element,
+            None,
+            gc,
+        ));
+    }
+    let groups = if matcher.named_groups().is_empty() {
+        Value::Undefined
+    } else {
+        let groups = ordinary_object_create_null(agent, gc);
+        for group in matcher.named_groups() {
+            let key = String::from_str(agent, &group.name, gc).to_property_key();
+            unwrap_try(try_create_data_property_or_throw(
+                agent,
+                groups,
+                key,
+                elements[group.place_in(found) + 1],
+                None,
+                gc,
+            ));
+        }
+        groups.into()
+    };
+    let groups_key = String::from_static_str(agent, "groups", gc).to_property_key();
+    unwrap_try(try_create_data_property_or_throw(
+        agent, array, groups_key, groups, None, gc,
+    ));
 }
 
 /// A `[start, end]` two-element index pair (code units) for the `d` flag's

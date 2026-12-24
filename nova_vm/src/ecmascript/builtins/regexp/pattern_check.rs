@@ -85,7 +85,7 @@ fn decode_for_parser<'a>(pattern: &'a str, flags: &str) -> Result<Cow<'a, str>, 
 
 /// Decodes the name of a group. Returns None if it has no escapes, or one that
 /// can't be part of a name, which the parser refuses.
-fn decode_name(name: &str) -> Option<String> {
+pub(super) fn decode_name(name: &str) -> Option<String> {
     let mut decoded = String::with_capacity(name.len());
     let mut parts = name.split("\\u");
     decoded.push_str(parts.next()?);

@@ -7,6 +7,8 @@ use wtf8::{Wtf8, Wtf8Buf};
 
 use crate::ecmascript::CodeUnits;
 
+use super::pattern_check::decode_name;
+
 const COMPILED_FLAGS: RegExpFlags = RegExpFlags::I
     .union(RegExpFlags::M)
     .union(RegExpFlags::S)
@@ -20,6 +22,27 @@ pub(crate) struct Matcher {
     ascii_text_as: Encoding,
     search: Regex,
     at_index: OnceLock<Option<Regex>>,
+    named_groups: Vec<NamedGroup>,
+}
+
+/// A name in a pattern, with the places in the list of captures of the groups
+/// that have it.
+#[derive(Debug)]
+pub(crate) struct NamedGroup {
+    pub(crate) name: String,
+    places: Vec<usize>,
+}
+
+impl NamedGroup {
+    /// The place of the group with this name that took part in a match, or of
+    /// the first one. No two of them take part in the same match.
+    pub(crate) fn place_in(&self, found: &Match) -> usize {
+        self.places
+            .iter()
+            .copied()
+            .find(|&place| found.captures[place].is_some())
+            .unwrap_or(self.places[0])
+    }
 }
 
 /// An encoding in which `regress` searches a text.
@@ -34,6 +57,7 @@ impl Matcher {
     fn new(source: &Wtf8, flags: RegExpFlags) -> Result<Self, Error> {
         let characters = characters(source, flags);
         let ascii_text_as = encoding_for_ascii_text(&characters);
+        let named_groups = named_groups(&characters, flags.contains(RegExpFlags::V));
         let search = compile(characters, flags)?;
         let mut owned = Wtf8Buf::with_capacity(source.len());
         owned.push_wtf8(source);
@@ -43,7 +67,13 @@ impl Matcher {
             ascii_text_as,
             search,
             at_index: OnceLock::new(),
+            named_groups,
         })
+    }
+
+    /// The names of the groups in the order of the pattern.
+    pub(crate) fn named_groups(&self) -> &[NamedGroup] {
+        &self.named_groups
     }
 
     pub(crate) fn find(&self, text: CodeUnits<'_>, from: usize, sticky: bool) -> Option<Match> {
@@ -284,6 +314,52 @@ fn escaped_code_point(digits: &[u32]) -> u32 {
         })
 }
 
+/// Finds the names of the groups in a pattern. `regress` 0.12 gives them to the
+/// wrong groups in a lookbehind, whose parts it matches from right to left.
+fn named_groups(pattern: &[u32], nested_classes: bool) -> Vec<NamedGroup> {
+    let start_of_name = ['(', '?', '<'].map(u32::from);
+    if !pattern.windows(3).any(|part| part == start_of_name) {
+        return Vec::new();
+    }
+    let characters = pattern
+        .iter()
+        .map(|&character| char::from_u32(character).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect::<Vec<_>>();
+    let mut names: Vec<NamedGroup> = Vec::new();
+    let mut groups = 0;
+    let mut class_depth = 0_usize;
+    let mut rest = characters.as_slice();
+    while let Some((&first, mut after)) = rest.split_first() {
+        match first {
+            '\\' => after = after.get(1..).unwrap_or_default(),
+            '[' => class_depth = if nested_classes { class_depth + 1 } else { 1 },
+            ']' => class_depth = class_depth.saturating_sub(1),
+            '(' if class_depth == 0 => match after {
+                ['?', '<', next, ..] if !matches!(next, '=' | '!') => {
+                    after = &after[2..];
+                    let length = after.iter().take_while(|&&next| next != '>').count();
+                    let name = after[..length].iter().collect::<String>();
+                    let name = decode_name(&name).unwrap_or(name);
+                    after = &after[length..];
+                    match names.iter_mut().find(|known| known.name == name) {
+                        Some(known) => known.places.push(groups),
+                        None => names.push(NamedGroup {
+                            name,
+                            places: vec![groups],
+                        }),
+                    }
+                    groups += 1;
+                }
+                ['?', ..] => {}
+                _ => groups += 1,
+            },
+            _ => {}
+        }
+        rest = after;
+    }
+    names
+}
+
 fn has_decimal_escape(source: &[u32]) -> bool {
     source
         .windows(2)
@@ -472,6 +548,33 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn names_belong_to_their_groups() {
+        for (source, names, expected) in [
+            ("(?<=(?<a>x)(?<b>y))(?<c>z)", "", "a0 b1 c2"),
+            ("(?<z>w)(?<=(?<a>x)(q)(?<b>w))(?<d>z)", "u", "z0 a1 b3 d4"),
+            ("(?:(?<b>1)|(?<a>2)|(?<b>3))", "", "b02 a1"),
+            (
+                "[(?<x>](?<y>[)])(?:a)(?=b)(?!c)(?<!d)(\\()(?<x>.)",
+                "",
+                "y0 x2",
+            ),
+            ("[[a][?<x>\\(]](?<y>a)", "v", "y0"),
+            ("(?<\\u{61}b>.)(?<\\ud835\\udc9c>.)", "", "ab0 \u{1d49c}1"),
+            ("(?<\u{1d49c}>.)\\k<\u{1d49c}>", "u", "\u{1d49c}0"),
+        ] {
+            let found = matcher(source, names)
+                .named_groups()
+                .iter()
+                .map(|group| {
+                    let places = group.places.iter().map(usize::to_string);
+                    group.name.clone() + &places.collect::<String>()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(found.join(" "), expected, "/{source}/{names}");
         }
     }
 

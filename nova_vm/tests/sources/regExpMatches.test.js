@@ -82,4 +82,20 @@ for (const [pattern, text, lastIndex, expected, end] of [
   if (found !== `${expected} ${end}`) failures.push(`${pattern} from ${lastIndex}: ${found}, expected ${expected} ${end}`);
 }
 
+// Each name belongs to its own group, also in a lookbehind, whose parts are
+// matched from right to left.
+for (const [pattern, text, expected] of [
+  [/(?<=(?<a>x)(?<b>y))z/, "xyz", "a=x,b=y"],
+  [/(?<=(?<a>x)(?<b>y))(?<c>z)/, "xyz", "a=x,b=y,c=z"],
+  [/(?<c>w)(?<=(?<a>x)(?<b>w))(?<d>z)/, "xwz", "c=w,a=x,b=w,d=z"],
+  [/(?<=((?<b>.)(?<a>.)))$/u, "ab", "b=a,a=b"],
+  [/(?<!(?<b>q)(?<a>.))$/u, "ab", "b=undefined,a=undefined"],
+  [/(?:(?<b>.)|(?<a>.))/u, "ab", "b=a,a=undefined"],
+  [/[(?<a>](?<b>x)/, "ax", "b=x"],
+]) {
+  const { groups } = pattern.exec(text);
+  const found = Object.entries(groups).map(([name, value]) => `${name}=${value}`).join();
+  if (found !== expected) failures.push(`names of ${pattern}: ${found}, expected ${expected}`);
+}
+
 if (failures.length !== 0) throw new Error(failures.join("\n"));
