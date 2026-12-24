@@ -1695,118 +1695,126 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::ArrayE
     }
 }
 
-const MAX_STATIC_ARG_COUNT: usize = (DYNAMIC_ARGUMENT_COUNT - 1) as usize;
-fn prep_arguments<'s>(
-    ctx: &mut CompileContext<'_, 's, '_, '_>,
-    arguments: &'s [ast::Argument<'s>],
-) -> Option<StackResultValue> {
-    let total_arg_count = arguments.len();
-    let has_spread = arguments.iter().any(|arg| arg.is_spread());
-    let static_arg_count = if has_spread {
-        arguments.iter().filter(|arg| !arg.is_spread()).count()
-    } else {
-        total_arg_count
-    };
-    if static_arg_count > MAX_STATIC_ARG_COUNT || has_spread {
-        Some(ctx.push_stack_result_value(Some(static_arg_count as u32)))
-    } else {
-        None
-    }
-}
-
+/// Evaluates the arguments of a call onto the stack, and returns the operand of
+/// the call's instruction, which consumes them.
 fn compile_arguments<'s>(
     ctx: &mut CompileContext<'_, 's, '_, '_>,
     arguments: &'s [ast::Argument<'s>],
-    dynamic_arg_count: &Option<StackResultValue>,
 ) -> Result<usize, ExpressionError> {
-    let mut spread_iterator_throw_handlers = if dynamic_arg_count.is_some() {
-        Vec::with_capacity(1)
-    } else {
-        vec![]
-    };
+    let first_spread = arguments.iter().position(|argument| argument.is_spread());
+    if first_spread.is_some_and(|index| index + 1 < arguments.len())
+        || arguments.len() >= DYNAMIC_ARGUMENT_COUNT as usize
+    {
+        return compile_arguments_through_array(ctx, arguments);
+    }
 
     let mut stack_values: Vec<StackValue> = Vec::with_capacity(arguments.len());
-
+    let mut jumps_to_pop_iterator = vec![];
+    let mut result = Ok(arguments.len());
     for argument in arguments {
-        // If known_num_arguments is None, the stack contains the number of
-        // arguments, followed by the arguments.
-        if let ast::Argument::SpreadElement(spread) = argument {
-            // If the spread evaluation unconditionally fails, the spread
-            // iteration and the function call itself becomes unreachable.
-            if let Err(err) = spread.argument.compile(ctx).and_then(|s| s.get_value(ctx)) {
-                for v in stack_values {
-                    v.forget(ctx);
-                }
-                return Err(err);
-            }
-            let dynamic_arg_count = dynamic_arg_count.as_ref().unwrap();
-
+        // If a parameter evaluation unconditionally fails, the rest of the
+        // parameters and the call itself become unreachable.
+        if let Err(err) = compile_argument(ctx, argument) {
+            result = Err(err);
+            break;
+        }
+        if argument.is_spread() {
+            // Note: the number of values that this loads onto the stack isn't
+            // known here. That is fine, because no argument follows.
             let iterator = ctx.push_sync_iterator();
-
-            let iteration_start = ctx.get_jump_index_to_here();
-            let iteration_end = ctx.add_instruction_with_jump_slot(Instruction::IteratorStepValue);
-            // result: value; stack: [...args, num]
-
-            // Note: no load_to_stack here as this Load gets performed between 0
-            // and N times and we cannot know the true stack depth.
-            // Unfortunately this means that stack depth tracking after an
-            // arguments spread is invalid...
-            ctx.add_instruction(Instruction::Load);
-            // result: EMPTY; stack: [value, ...args, num]
-            dynamic_arg_count.read(ctx);
-            // result: num; stack: [value, ...args, num]
-            ctx.add_instruction(Instruction::Increment);
-            // result: num + 1; stack: [value, ...args, num]
-            dynamic_arg_count.write(ctx);
-            // result: EMPTY; stack: [value, ...args, num + 1]
-            ctx.add_jump_instruction_to_index(Instruction::Jump, iteration_start);
-            ctx.set_jump_target_here(iteration_end);
-            spread_iterator_throw_handlers.push(iterator.exit(ctx));
+            ctx.add_instruction_with_immediate(Instruction::LoadIteratorValues, stack_values.len());
+            jumps_to_pop_iterator.push(iterator.exit(ctx));
+            result = Ok(DYNAMIC_ARGUMENT_COUNT as usize);
         } else {
-            let expression = argument.to_expression();
-
-            // If a parameter evaluation unconditionally fails, the rest of the
-            // parameters and the call itself become unreachable.
-            if let Err(err) = expression.compile(ctx).and_then(|s| s.get_value(ctx)) {
-                for v in stack_values {
-                    v.forget(ctx);
-                }
-                return Err(err);
-            }
             stack_values.push(ctx.load_to_stack());
             // stack: [value, ...args]
         }
     }
-
-    let result = if let Some(num_arguments) = dynamic_arg_count.as_ref() {
-        // stack: [...args, num]
-        num_arguments.read(ctx);
-        // result: num; stack: [...args, num]
-        DYNAMIC_ARGUMENT_COUNT as usize
-    } else {
-        debug_assert!(stack_values.len() <= MAX_STATIC_ARG_COUNT);
-        stack_values.len()
-    };
 
     // All values pushed onto the stack either get forgotten and cleaned up in
     // try-catch, or are consumed by EvaluateCall / EvaluateNew.
     for v in stack_values {
         v.forget(ctx);
     }
+    compile_spread_errors(ctx, jumps_to_pop_iterator);
+    result
+}
 
-    if !spread_iterator_throw_handlers.is_empty() {
-        // Create a spread iterator try-catch block.
-        let jump_over_catch = ctx.add_instruction_with_jump_slot(Instruction::Jump);
-        for jump_to_throw_handler in spread_iterator_throw_handlers {
-            ctx.set_jump_target_here(jump_to_throw_handler);
+/// Evaluates the arguments of a call with a spread argument that isn't the last
+/// argument.
+///
+/// Were its values to wait on the stack, then the places of all values that the
+/// next arguments keep on the stack would be unknown. An Array takes one place.
+fn compile_arguments_through_array<'s>(
+    ctx: &mut CompileContext<'_, 's, '_, '_>,
+    arguments: &'s [ast::Argument<'s>],
+) -> Result<usize, ExpressionError> {
+    ctx.add_instruction_with_immediate(Instruction::ArrayCreate, arguments.len());
+    let array_on_stack = ctx.load_to_stack();
+    let mut jumps_to_pop_iterator = vec![];
+    let mut result = Ok(DYNAMIC_ARGUMENT_COUNT as usize);
+    for argument in arguments {
+        // If a parameter evaluation unconditionally fails, the rest of the
+        // parameters and the call itself become unreachable.
+        if let Err(err) = compile_argument(ctx, argument) {
+            result = Err(err);
+            break;
         }
-        // Arguments spread threw an error: we need to pop the iterator stack
-        // and rethrow.
-        ctx.add_instruction(Instruction::IteratorPop);
-        ctx.add_instruction(Instruction::Throw);
+        if argument.is_spread() {
+            let iterator = ctx.push_sync_iterator();
+            let iteration_start = ctx.get_jump_index_to_here();
+            let iteration_end = ctx.add_instruction_with_jump_slot(Instruction::IteratorStepValue);
+            ctx.add_instruction(Instruction::ArrayPush);
+            ctx.add_jump_instruction_to_index(Instruction::Jump, iteration_start);
+            ctx.set_jump_target_here(iteration_end);
+            jumps_to_pop_iterator.push(iterator.exit(ctx));
+        } else {
+            ctx.add_instruction(Instruction::ArrayPush);
+        }
+    }
+
+    // The Array either gets cleaned up in try-catch, or is replaced by its
+    // elements, which EvaluateCall / EvaluateNew consume.
+    array_on_stack.forget(ctx);
+    if result.is_ok() {
+        ctx.add_instruction(Instruction::LoadArrayElements);
+    }
+    compile_spread_errors(ctx, jumps_to_pop_iterator);
+    result
+}
+
+/// Evaluates an argument, or the iterable of a spread argument.
+fn compile_argument<'s>(
+    ctx: &mut CompileContext<'_, 's, '_, '_>,
+    argument: &'s ast::Argument<'s>,
+) -> Result<(), ExpressionError> {
+    let expression = match argument {
+        ast::Argument::SpreadElement(spread) => &spread.argument,
+        _ => argument.to_expression(),
+    };
+    expression.compile(ctx)?.get_value(ctx)?;
+    Ok(())
+}
+
+/// If the iterator of a spread argument throws, then it has to be popped from
+/// the iterator stack before the error is rethrown.
+fn compile_spread_errors(ctx: &mut CompileContext, jumps_to_pop_iterator: Vec<JumpIndex>) {
+    if jumps_to_pop_iterator.is_empty() {
+        return;
+    }
+    let jump_over_catch = if ctx.is_unreachable() {
+        None
+    } else {
+        Some(ctx.add_instruction_with_jump_slot(Instruction::Jump))
+    };
+    for jump in jumps_to_pop_iterator {
+        ctx.set_jump_target_here(jump);
+    }
+    ctx.add_instruction(Instruction::IteratorPop);
+    ctx.add_instruction(Instruction::Throw);
+    if let Some(jump_over_catch) = jump_over_catch {
         ctx.set_jump_target_here(jump_over_catch);
     }
-    Ok(result)
 }
 
 impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::CallExpression<'s> {
@@ -1818,21 +1826,13 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::CallEx
             && ident.name == "eval"
         {
             // Direct eval(...)
-            let dynamic_arg_count = prep_arguments(ctx, &self.arguments);
-            let num_arguments = compile_arguments(ctx, &self.arguments, &dynamic_arg_count);
-            if let Some(v) = dynamic_arg_count {
-                v.forget(ctx);
-            }
-            ctx.add_instruction_with_immediate(Instruction::DirectEvalCall, num_arguments?);
+            let num_arguments = compile_arguments(ctx, &self.arguments)?;
+            ctx.add_instruction_with_immediate(Instruction::DirectEvalCall, num_arguments);
             return Ok(ValueOutput::Value);
         } else if matches!(self.callee, ast::Expression::Super(_)) {
             // super(...)
-            let dynamic_arg_count = prep_arguments(ctx, &self.arguments);
-            let num_arguments = compile_arguments(ctx, &self.arguments, &dynamic_arg_count);
-            if let Some(v) = dynamic_arg_count {
-                v.forget(ctx);
-            }
-            ctx.add_instruction_with_immediate(Instruction::EvaluateSuper, num_arguments?);
+            let num_arguments = compile_arguments(ctx, &self.arguments)?;
+            ctx.add_instruction_with_immediate(Instruction::EvaluateSuper, num_arguments);
             return Ok(ValueOutput::Value);
         }
         // 1. Let ref be ? Evaluation of CallExpression.
@@ -1883,18 +1883,13 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::CallEx
         // If we're in an optional chain, we need to pluck it out while we're
         // compiling the parameters: They do not join our chain.
         let optional_chain = ctx.optional_chains.take();
-        let dynamic_arg_count = prep_arguments(ctx, &self.arguments);
-        let result = compile_arguments(ctx, &self.arguments, &dynamic_arg_count);
+        let result = compile_arguments(ctx, &self.arguments);
         // After we're done with compiling parameters we go back into the chain.
         if let Some(optional_chain) = optional_chain {
             ctx.optional_chains.replace(optional_chain);
         }
 
-        // Note: func on stack and the possible dynamic arg count are consumed
-        // by EvaluateCall.
-        if let Some(v) = dynamic_arg_count {
-            v.forget(ctx);
-        }
+        // Note: func on stack is consumed by EvaluateCall.
         func_on_stack.forget(ctx);
 
         let num_arguments = result?;
@@ -1913,14 +1908,9 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::NewExp
         self.callee.compile(ctx)?.get_value(ctx)?;
         let func_on_stack = ctx.load_to_stack();
 
-        let dynamic_arg_count = prep_arguments(ctx, &self.arguments);
-        let num_arguments = compile_arguments(ctx, &self.arguments, &dynamic_arg_count);
+        let num_arguments = compile_arguments(ctx, &self.arguments);
 
-        // Note: func and possible dynamic arg count on stack are consumed by
-        // EvaluateNew.
-        if let Some(v) = dynamic_arg_count {
-            v.forget(ctx);
-        }
+        // Note: func on stack is consumed by EvaluateNew.
         func_on_stack.forget(ctx);
 
         ctx.add_instruction_with_immediate(Instruction::EvaluateNew, num_arguments?);

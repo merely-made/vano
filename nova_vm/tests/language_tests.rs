@@ -247,6 +247,11 @@ fn date_tests() {
 }
 
 #[test]
+fn spread_argument_tests() {
+    run_test_file("spreadArguments.test.js");
+}
+
+#[test]
 fn large_program_tests() {
     run_test_file("largePrograms.test.js");
 }

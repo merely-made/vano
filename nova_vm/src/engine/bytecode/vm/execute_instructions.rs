@@ -8,13 +8,14 @@ use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, BigInt, BuiltinConstructorArgs,
         ConstructorStatus, ECMAScriptCodeEvaluationState, Environment, ExceptionType, Function,
-        FunctionAstRef, ImportPhase, InternalMethods, InternalSlots, JsResult, Number, Numeric,
-        Object, OrdinaryFunctionCreateParams, OrdinaryObject, Primitive, PrivateMethod, Promise,
-        PropertyDescriptor, PropertyKey, PropertyKeySet, PropertyLookupCache, ProtoIntrinsics,
-        Reference, ScriptOrModule, SetFunctionNamePrefix, SetResult, String, TryError,
-        TryGetValueContinue, TryHasResult, TryResult, Value, array_create, call, call_function,
-        call_proxy_set, construct, copy_data_properties, copy_data_properties_into_object,
-        create_builtin_constructor, create_data_property_or_throw, create_mapped_arguments_object,
+        FunctionAstRef, ImportPhase, InternalMethods, InternalSlots, JsResult, MAX_ARGUMENTS,
+        Number, Numeric, Object, OrdinaryFunctionCreateParams, OrdinaryObject, Primitive,
+        PrivateMethod, Promise, PropertyDescriptor, PropertyKey, PropertyKeySet,
+        PropertyLookupCache, ProtoIntrinsics, Reference, ScriptOrModule, SetFunctionNamePrefix,
+        SetResult, SmallInteger, String, TryError, TryGetValueContinue, TryHasResult, TryResult,
+        Value, array_create, call, call_function, call_proxy_set, construct, copy_data_properties,
+        copy_data_properties_into_object, create_builtin_constructor,
+        create_data_property_or_throw, create_mapped_arguments_object,
         create_unmapped_arguments_object, define_property_or_throw, evaluate_import_call,
         get_this_environment, get_this_value, get_value, has_property,
         initialize_ecmascript_class_instance_elements, is_callable, is_constructor, is_less_than,
@@ -25,10 +26,10 @@ use crate::{
         ordinary_function_create, ordinary_object_create_with_intrinsics, perform_eval,
         private_element_find, put_value, resolve_binding, resolve_private_identifier,
         resolve_this_binding, set, set_function_name, throw_callee_not_callable,
-        throw_read_undefined_or_null_error, to_boolean, to_number, to_number_primitive, to_numeric,
-        to_numeric_primitive, to_object, to_property_key, to_property_key_complex,
-        to_property_key_primitive, to_property_key_simple, to_string, to_string_primitive,
-        try_copy_data_properties_into_object, try_create_data_property,
+        throw_read_undefined_or_null_error, throw_too_many_arguments, to_boolean, to_number,
+        to_number_primitive, to_numeric, to_numeric_primitive, to_object, to_property_key,
+        to_property_key_complex, to_property_key_primitive, to_property_key_simple, to_string,
+        to_string_primitive, try_copy_data_properties_into_object, try_create_data_property,
         try_define_property_or_throw, try_get_value, try_has_property,
         try_initialize_referenced_binding, try_put_value, try_resolve_binding, try_result_into_js,
         try_result_into_option_js, unwrap_try,
@@ -87,24 +88,17 @@ pub(super) fn execute_array_create<'gc>(
 pub(super) fn execute_array_push<'gc>(
     agent: &mut Agent,
     vm: &mut Vm,
-    gc: GcScope<'gc, '_>,
+    gc: NoGcScope<'gc, '_>,
 ) -> JsResult<'gc, ()> {
-    let value = vm.result.take().unwrap().bind(gc.nogc());
-    let array = vm.stack.last().unwrap().bind(gc.nogc());
+    let value = vm.result.take().unwrap().bind(gc);
+    let array = vm.stack.last().unwrap().bind(gc);
     let Ok(array) = Array::try_from(array) else {
         unreachable!();
     };
-    let len = array.len(agent);
-    let key = PropertyKey::Integer(len.into());
-    let array = array.unbind();
-    let value = value.unbind();
-    with_vm_gc(
-        agent,
-        vm,
-        |agent, gc| create_data_property_or_throw(agent, array, key, value, gc),
-        gc,
-    )?;
-    Ok(())
+    // Note: no one else has seen this Array yet.
+    array
+        .push(agent, value)
+        .map_err(|err| agent.throw_allocation_exception(err, gc))
 }
 
 pub(super) fn execute_array_elision<'gc>(
@@ -2868,6 +2862,50 @@ pub(super) fn execute_iterator_rest_into_array<'gc>(
     // Store the array as the result.
     // SAFETY: not shared.
     vm.result = Some(unsafe { array.take(agent).into() });
+    Ok(())
+}
+
+pub(super) fn execute_load_iterator_values<'gc>(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    instr: Instr,
+    mut gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
+    let mut count = instr.get_first_arg() as i64;
+    while let Some(value) = with_vm_gc(
+        agent,
+        vm,
+        |agent, gc| ActiveIterator::new(agent, gc.nogc()).step_value(agent, gc),
+        gc.reborrow(),
+    )
+    .unbind()?
+    {
+        if count == MAX_ARGUMENTS {
+            return Err(throw_too_many_arguments(agent, gc.into_nogc()));
+        }
+        vm.stack.push(value);
+        count += 1;
+    }
+    vm.result = Some(SmallInteger::try_from(count).unwrap().into());
+    Ok(())
+}
+
+pub(super) fn execute_load_array_elements<'gc>(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    gc: NoGcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
+    let Some(Value::Array(array)) = vm.stack.pop() else {
+        unreachable!();
+    };
+    let count = array.len(agent);
+    if count as i64 > MAX_ARGUMENTS {
+        return Err(throw_too_many_arguments(agent, gc));
+    }
+    let elements = array.as_slice(agent).iter();
+    vm.stack
+        .extend(elements.map(|value| value.unwrap_or(Value::Undefined)));
+    vm.result = Some(count.into());
     Ok(())
 }
 

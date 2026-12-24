@@ -501,6 +501,12 @@ pub(crate) enum Instruction {
     /// those elements. This replaces the iterator with a special exhausted
     /// iterator after use.
     IteratorRestIntoArray,
+    /// Load all remaining values of the current iterator onto the stack. The
+    /// result is their number plus the immediate.
+    LoadIteratorValues,
+    /// Replace the array at the top of the stack with its elements. The result
+    /// is their number.
+    LoadArrayElements,
     /// Perform CloseIterator on the current iterator
     IteratorClose,
     /// Perform AsyncCloseIterator on the current iterator. If there is nothing
@@ -616,6 +622,7 @@ impl Instruction {
             | Self::InstantiateArrowFunctionExpression
             | Self::InstantiateOrdinaryFunctionExpression
             | Self::LoadConstant
+            | Self::LoadIteratorValues
             | Self::MakePrivateReference
             | Self::MakeSuperPropertyReferenceWithIdentifierKey
             | Self::ObjectCreateWithShape
@@ -1391,6 +1398,8 @@ impl TryFrom<u8> for Instruction {
         const ITERATORTHROW: u8 = Instruction::IteratorThrow.as_u8();
         const ITERATORRETURN: u8 = Instruction::IteratorReturn.as_u8();
         const ITERATORRESTINTOARRAY: u8 = Instruction::IteratorRestIntoArray.as_u8();
+        const LOADITERATORVALUES: u8 = Instruction::LoadIteratorValues.as_u8();
+        const LOADARRAYELEMENTS: u8 = Instruction::LoadArrayElements.as_u8();
         const ITERATORCLOSE: u8 = Instruction::IteratorClose.as_u8();
         const ASYNCITERATORCLOSE: u8 = Instruction::AsyncIteratorClose.as_u8();
         const ITERATORCLOSEWITHERROR: u8 = Instruction::IteratorCloseWithError.as_u8();
@@ -1558,6 +1567,8 @@ impl TryFrom<u8> for Instruction {
             ITERATORTHROW => Ok(Instruction::IteratorThrow),
             ITERATORRETURN => Ok(Instruction::IteratorReturn),
             ITERATORRESTINTOARRAY => Ok(Instruction::IteratorRestIntoArray),
+            LOADITERATORVALUES => Ok(Instruction::LoadIteratorValues),
+            LOADARRAYELEMENTS => Ok(Instruction::LoadArrayElements),
             ITERATORCLOSE => Ok(Instruction::IteratorClose),
             ASYNCITERATORCLOSE => Ok(Instruction::AsyncIteratorClose),
             ITERATORCLOSEWITHERROR => Ok(Instruction::IteratorCloseWithError),

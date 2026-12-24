@@ -637,7 +637,7 @@ impl Vm {
                 execute_apply_binary_operator(agent, vm, instr.kind, gc)?
             }
             Instruction::ArrayCreate => execute_array_create(agent, vm, instr, gc.into_nogc())?,
-            Instruction::ArrayPush => execute_array_push(agent, vm, gc)?,
+            Instruction::ArrayPush => execute_array_push(agent, vm, gc.into_nogc())?,
             Instruction::ArrayElision => execute_array_elision(agent, vm, gc)?,
             Instruction::BitwiseNot => execute_bitwise_not(agent, vm, gc.into_nogc())?,
             Instruction::CreateMappedArgumentsObject => {
@@ -800,6 +800,10 @@ impl Vm {
             Instruction::IteratorThrow => execute_iterator_throw(agent, vm, instr, gc)?,
             Instruction::IteratorReturn => execute_iterator_return(agent, vm, instr, gc)?,
             Instruction::IteratorRestIntoArray => execute_iterator_rest_into_array(agent, vm, gc)?,
+            Instruction::LoadIteratorValues => execute_load_iterator_values(agent, vm, instr, gc)?,
+            Instruction::LoadArrayElements => {
+                execute_load_array_elements(agent, vm, gc.into_nogc())?
+            }
             Instruction::IteratorClose => execute_iterator_close(agent, vm, gc)?,
             Instruction::AsyncIteratorClose => {
                 if execute_async_iterator_close(agent, vm, instr, gc)? {
@@ -826,28 +830,19 @@ impl Vm {
         Ok(ContinuationKind::Normal)
     }
 
+    /// Takes the arguments of a call off the stack.
     fn get_call_args<'gc>(&mut self, instr: Instr, _gc: NoGcScope<'gc, '_>) -> Vec<Value<'gc>> {
         let instr_arg0 = instr.get_first_arg();
-        if instr_arg0 != DYNAMIC_ARGUMENT_COUNT {
-            // Static number of arguments less than DYNAMIC_ARGUMENT_COUNT.
-            let arg_count = instr_arg0 as usize;
-            debug_assert!(self.stack.len() >= arg_count);
-            self.stack.split_off(self.stack.len() - arg_count)
+        let arg_count = if instr_arg0 != DYNAMIC_ARGUMENT_COUNT {
+            instr_arg0 as usize
         } else {
-            // Dynamic number of arguments, or exactly DYNAMIC_ARGUMENT_COUNT or more
-            // arguments. In this case the number of arguments is stored in the
-            // result register for us. Additionally, an extra accumulator value
-            // is stored on the stack before the arguments.
-            let Value::Integer(integer) = self.result.take().unwrap() else {
+            let Some(Value::Integer(count)) = self.result.take() else {
                 panic!("Expected the number of function arguments to be an integer")
             };
-            let arg_count = usize::try_from(integer.into_i64()).unwrap();
-            debug_assert!(self.stack.len() > arg_count);
-            let args = self.stack.split_off(self.stack.len() - arg_count);
-            let integer_copy = self.stack.pop().unwrap();
-            debug_assert_eq!(Value::Integer(integer), integer_copy);
-            args
-        }
+            usize::try_from(count.into_i64()).unwrap()
+        };
+        debug_assert!(self.stack.len() >= arg_count);
+        self.stack.split_off(self.stack.len() - arg_count)
     }
 
     /// Pop the active (top-most) iterator from the iterator stack.

@@ -1077,8 +1077,20 @@ pub(crate) fn try_length_of_array_like<'a>(
 }
 
 /// The most arguments that a list of arguments can have. A list with a longer
-/// claimed length would take up all memory before it reaches a function.
-const MAX_ARGUMENTS: i64 = 1 << 24;
+/// claimed length, or an iterator without an end, would take up all memory
+/// before it reaches a function.
+pub(crate) const MAX_ARGUMENTS: i64 = 1 << 24;
+
+pub(crate) fn throw_too_many_arguments<'a>(
+    agent: &mut Agent,
+    gc: NoGcScope<'a, '_>,
+) -> JsError<'a> {
+    agent.throw_exception_with_static_message(
+        ExceptionType::RangeError,
+        "Too many arguments in function call",
+        gc,
+    )
+}
 
 /// ### [7.3.19 CreateListFromArrayLike ( obj [ , elementTypes ] )](https://tc39.es/ecma262/#sec-createlistfromarraylike)
 ///
@@ -1110,11 +1122,7 @@ pub(crate) fn create_list_from_array_like<'gc>(
             // 3. Let len be ? LengthOfArrayLike(obj).
             let len = length_of_array_like(agent, object.get(agent), gc.reborrow()).unbind()?;
             if len > MAX_ARGUMENTS {
-                return Err(agent.throw_exception_with_static_message(
-                    ExceptionType::RangeError,
-                    "Too many arguments in function call",
-                    gc.into_nogc(),
-                ));
+                return Err(throw_too_many_arguments(agent, gc.into_nogc()));
             }
             let len = usize::try_from(len).unwrap();
             // 4. Let list be a new empty list.
