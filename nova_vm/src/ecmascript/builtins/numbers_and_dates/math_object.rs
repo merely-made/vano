@@ -614,13 +614,15 @@ impl MathObject {
 
         // 10. If ny < -0𝔽, then
         if ny < 0.0 {
-            // a. If nx is +∞𝔽, return -0𝔽.
-            if nx.is_sign_positive() {
-                return Ok(Value::neg_zero());
-            }
-            // b. If nx is -∞𝔽, return an implementation-approximated Number value representing -π.
-            if nx.is_sign_negative() {
-                return Ok(Value::from_f64(agent, -consts::PI, gc.into_nogc()));
+            if nx.is_infinite() {
+                // a. If nx is +∞𝔽, return -0𝔽.
+                if nx.is_sign_positive() {
+                    return Ok(Value::neg_zero());
+                }
+                // b. If nx is -∞𝔽, return an implementation-approximated Number value representing -π.
+                if nx.is_sign_negative() {
+                    return Ok(Value::from_f64(agent, -consts::PI, gc.into_nogc()));
+                }
             }
             // c. If nx is either +0𝔽 or -0𝔽, return an implementation-approximated Number value representing -π / 2.
             if nx == 0.0 {
@@ -632,28 +634,13 @@ impl MathObject {
         assert!(nx.is_finite() && nx != 0.0);
 
         // 12. Let r be the inverse tangent of abs(ℝ(ny) / ℝ(nx)).
-        let mut r = (ny / nx).atan();
-
         // 13. If nx < -0𝔽, then
-        if nx < 0.0 {
-            // a. If ny > +0𝔽, set r to π - r.
-            if ny > 0.0 {
-                r = consts::PI - r;
-            } else {
-                // b. Else, set r to -π + r.
-                r += -consts::PI;
-            }
-        }
+        //     a. If ny > +0𝔽, set r to π - r.
+        //     b. Else, set r to -π + r.
         // 14. Else,
-        else {
-            // a. If ny < -0𝔽, set r to -r.
-            if ny < 0.0 {
-                r = -r;
-            }
-        }
-
+        //     a. If ny < -0𝔽, set r to -r.
         // 15. Return an implementation-approximated Number value representing r.
-        Ok(Value::from_f64(agent, r, gc.into_nogc()))
+        Ok(Value::from_f64(agent, ny.atan2(nx), gc.into_nogc()))
     }
 
     fn cbrt<'gc>(
@@ -1818,7 +1805,11 @@ impl MathObject {
         // 10. If state is minus-infinity, return -∞𝔽.
         // 11. If state is minus-zero, return -0𝔽.
         // 12. Return 𝔽(sum).
-        Ok(Value::from_f64(agent, sum.sum(), gc.into_nogc()))
+        Ok(Value::from_f64(
+            agent,
+            round_precise_sum(&mut sum),
+            gc.into_nogc(),
+        ))
     }
 
     /// ### [1 Math.clamp ( value, min, max )](https://tc39.es/proposal-math-clamp/#sec-math.clamp)
@@ -2063,6 +2054,34 @@ impl MathObject {
 
         builder.build();
     }
+}
+
+/// Rounds the exact total of the numbers added to `total`.
+///
+/// `xsum` 0.1.6 rounds some negative totals one unit too far away from zero,
+/// exact ones among them: -1 becomes -1.0000000000000002. A negative result is
+/// therefore compared with its neighbour. The total is the neighbour if it lies
+/// on that side of the middle between the two.
+fn round_precise_sum(total: &mut XsumVariant) -> f64 {
+    let sum = total.sum();
+    if sum < 0.0 {
+        let nearer = f64::from_bits(sum.to_bits() - 1);
+        // Next to an infinity the distance is that of the largest numbers. It
+        // is zero where all totals are exact.
+        let half_distance = if sum.is_finite() {
+            (nearer - sum) / 2.0
+        } else {
+            f64::from_bits((970 + 1023) << 52)
+        };
+        total.add(-nearer);
+        total.add(half_distance);
+        let from_middle = total.sum();
+        let sum_is_even = sum.to_bits() & 1 == 0;
+        if from_middle > 0.0 || from_middle == 0.0 && (half_distance == 0.0 || !sum_is_even) {
+            return nearer;
+        }
+    }
+    sum
 }
 
 /// Separate slow path for Number.prototype.max to take the heap allocation out
