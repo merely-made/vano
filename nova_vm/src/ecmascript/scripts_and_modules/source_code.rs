@@ -11,7 +11,7 @@ use core::fmt::Debug;
 use std::sync::Arc;
 
 use oxc_allocator::Allocator;
-use oxc_ast::{AstKind, ast};
+use oxc_ast::{AstBuilder, AstKind, ast};
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_parser::{Parser, ParserReturn};
 use oxc_semantic::{AstNodes, NodeId, Scoping, SemanticBuilder, SemanticBuilderReturn};
@@ -222,80 +222,40 @@ impl<'a> SourceCode<'a> {
         };
 
         let source_text: Arc<str> = Arc::from(source_text);
-        let mut allocator = Allocator::new();
+        let allocator = Allocator::new();
         let is_direct_eval = matches!(source_type, SourceCodeType::Eval { direct: true, .. });
 
-        let parser_result = match source_type {
-            SourceCodeType::Script { strict } | SourceCodeType::Eval { strict, .. } => {
-                // Potentially strict script! We first parse and syntax check
-                // this as a normal script, which checks that the code contains
-                // no module declarations or TLA. If that passes and we're
-                // strict, then we parse the script as a module which sets
-                // strict mode on.
-                let source_type = SourceType::script().with_typescript(typescript);
-                let sloppy_result = Parser::new(&allocator, &source_text, source_type).parse();
-                if strict {
-                    let ParserReturn {
-                        errors: sloppy_errors,
-                        program: sloppy_program,
-                        panicked,
-                        ..
-                    } = sloppy_result;
-                    if panicked || !sloppy_errors.is_empty() {
-                        return Err(sloppy_errors);
-                    }
-                    let SemanticBuilderReturn {
-                        errors: mut sloppy_errors,
-                        semantic,
-                    } = SemanticBuilder::new()
-                        .with_check_syntax_error(true)
-                        .build(&sloppy_program);
-                    if is_direct_eval {
-                        retain_eval_errors(agent, &mut sloppy_errors, semantic.nodes(), gc);
-                    }
-
-                    if !sloppy_errors.is_empty() {
-                        return Err(sloppy_errors);
-                    }
-
-                    let old_capacity = allocator.capacity();
-                    // Reset the allocator; we don't need the sloppy program
-                    // anymore.
-                    allocator.reset();
-                    if (old_capacity / 2) > allocator.capacity() {
-                        // If we more than halved the capacity of the allocator
-                        // by resetting it, we'll reallocate the whole thing to
-                        // old capacity.
-                        let _ = core::mem::replace(
-                            &mut allocator,
-                            Allocator::with_capacity(old_capacity),
-                        );
-                    }
-
-                    let source_type = SourceType::mjs().with_typescript(typescript);
-                    let strict_result = Parser::new(&allocator, &source_text, source_type).parse();
-                    if strict_result.panicked {
-                        let errors = strict_result.errors;
-                        return Err(errors);
-                    }
-
-                    strict_result
-                } else {
-                    sloppy_result
-                }
-            }
-            SourceCodeType::Module => {
-                let source_type = SourceType::mjs().with_typescript(typescript);
-                Parser::new(&allocator, &source_text, source_type).parse()
-            }
+        let parser_source_type = if source_type == SourceCodeType::Module {
+            SourceType::mjs()
+        } else {
+            SourceType::script()
         };
-
         let ParserReturn {
-            errors, program, ..
-        } = parser_result;
+            errors,
+            mut program,
+            ..
+        } = Parser::new(
+            &allocator,
+            &source_text,
+            parser_source_type.with_typescript(typescript),
+        )
+        .parse();
 
         if !errors.is_empty() {
             return Err(errors);
+        }
+
+        // Note: the parser knows strict mode only from a directive or from
+        // module code, and module code differs from strict script code in more
+        // than its strictness. So a script that has to be strict gets the
+        // directive here.
+        let added_directives =
+            usize::from(source_type.is_strict() && source_type != SourceCodeType::Module);
+        if added_directives == 1 {
+            let builder = AstBuilder::new(&allocator);
+            let text = builder.string_literal(Span::default(), "use strict", None);
+            let directive = builder.directive(Span::default(), text, "use strict");
+            program.directives.insert(0, directive);
         }
 
         // Note: AstNodes refers to the Program itself too, so it must live as
@@ -329,7 +289,7 @@ impl<'a> SourceCode<'a> {
                     program.body.as_slice(),
                 ),
                 core::mem::transmute::<&[oxc_ast::ast::Directive], &'a [oxc_ast::ast::Directive<'a>]>(
-                    program.directives.as_slice(),
+                    &program.directives[added_directives..],
                 ),
             )
         };

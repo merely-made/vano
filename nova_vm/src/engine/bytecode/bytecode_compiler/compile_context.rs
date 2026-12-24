@@ -157,7 +157,12 @@ impl<'agent, 'script, 'gc, 'scope> CompileContext<'agent, 'script, 'gc, 'scope> 
     /// code.
     pub(super) fn get_last_directive(&mut self) -> Option<String<'gc>> {
         let program = self.source_code.get_nodes(self.get_agent()).program();
-        let directive = program.directives.last()?;
+        // Note: a directive without a place in the source text was added to
+        // make the code strict.
+        let directive = program
+            .directives
+            .last()
+            .filter(|directive| !directive.span.is_unspanned())?;
         let (agent, gc) = self.get_agent_and_gc();
         Some(string_literal_to_wtf8(agent, &directive.expression, gc))
     }

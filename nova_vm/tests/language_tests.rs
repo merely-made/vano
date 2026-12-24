@@ -371,3 +371,8 @@ fn later_scripts_can_replace_variables_made_by_eval() {
         }
     });
 }
+
+#[test]
+fn strict_script_tests() {
+    run_test_file("strictScripts.test.js");
+}
