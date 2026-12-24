@@ -4,8 +4,6 @@
 
 use std::ops::ControlFlow;
 
-use ahash::AHashSet;
-
 use crate::{
     ecmascript::{
         Agent, DeclarativeEnvironment, ExceptionType, GlobalEnvironment, InternalMethods, JsResult,
@@ -50,15 +48,6 @@ pub(crate) struct GlobalEnvironmentRecord {
     /// GeneratorDeclaration, AsyncFunctionDeclaration,
     /// AsyncGeneratorDeclaration, and VariableDeclaration bindings.
     declarative_record: DeclarativeEnvironment<'static>,
-
-    /// ### \[\[VarNames\]\]
-    ///
-    /// The string names bound by FunctionDeclaration, GeneratorDeclaration,
-    /// AsyncFunctionDeclaration, AsyncGeneratorDeclaration, and
-    /// VariableDeclaration declarations in global code for the associated
-    /// realm.
-    // TODO: Use the Heap to set this.
-    var_names: AHashSet<String<'static>>,
 }
 
 impl HeapMarkAndSweep for GlobalEnvironmentRecord {
@@ -67,14 +56,10 @@ impl HeapMarkAndSweep for GlobalEnvironmentRecord {
             object_record,
             global_this_value,
             declarative_record,
-            var_names,
         } = self;
         declarative_record.mark_values(queues);
         global_this_value.mark_values(queues);
         object_record.mark_values(queues);
-        for ele in var_names {
-            ele.mark_values(queues);
-        }
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
@@ -82,19 +67,10 @@ impl HeapMarkAndSweep for GlobalEnvironmentRecord {
             object_record,
             global_this_value,
             declarative_record,
-            var_names,
         } = self;
         declarative_record.sweep_values(compactions);
         global_this_value.sweep_values(compactions);
         object_record.sweep_values(compactions);
-        for key in var_names.clone() {
-            let mut new_key = key;
-            new_key.sweep_values(compactions);
-            if key != new_key {
-                self.var_names.remove(&key);
-                self.var_names.insert(new_key);
-            }
-        }
     }
 }
 
@@ -126,10 +102,7 @@ pub(crate) fn new_global_environment<'a>(
 
             // 6. Set env.[[DeclarativeRecord]] to dclRec.
             declarative_record: declarative_record.unbind(),
-
-            // 7. Set env.[[VarNames]] to a new empty List.
-            var_names: AHashSet::default(),
-            // 8. Set env.[[OuterEnv]] to null.
+            // 7. Set env.[[OuterEnv]] to null.
             // NOTE: We do not expose an outer environment, so this is implicit.
         },
         gc,
@@ -525,18 +498,8 @@ impl<'e> GlobalEnvironment<'e> {
         let existing_prop = try_has_own_property(agent, global_object, n, None, gc)?;
         // 6. If existingProp is true, then
         if existing_prop {
-            // a. Let status be ? ObjRec.DeleteBinding(N).
-            let status = obj_rec.try_delete_binding(agent, name, gc)?;
-            // b. If status is true and envRec.[[VarNames]] contains N, then
-            if status {
-                let env_rec = env.get_mut(agent);
-                if env_rec.var_names.contains(&name) {
-                    // i. Remove N from envRec.[[VarNames]].
-                    env_rec.var_names.remove(&name.unbind());
-                }
-            }
-            // c. Return status.
-            TryResult::Continue(status)
+            // a. Return ? ObjRec.DeleteBinding(N).
+            obj_rec.try_delete_binding(agent, name, gc)
         } else {
             // 7. Return true.
             TryResult::Continue(true)
@@ -572,7 +535,6 @@ impl<'e> GlobalEnvironment<'e> {
         // 5. Let existingProp be ? HasOwnProperty(globalObject, N).
         let n = PropertyKey::from(name);
         let scoped_name = name.scope(agent, gc.nogc());
-        let env = env.scope(agent, gc.nogc());
         let obj_rec = obj_rec.scope(agent, gc.nogc());
         let existing_prop =
             has_own_property(agent, global_object.unbind(), n.unbind(), gc.reborrow()).unbind()?;
@@ -580,24 +542,10 @@ impl<'e> GlobalEnvironment<'e> {
         let obj_rec = unsafe { obj_rec.take(agent).bind(gc.nogc()) };
         // 6. If existingProp is true, then
         if existing_prop {
-            // a. Let status be ? ObjRec.DeleteBinding(N).
-            let status = obj_rec
+            // a. Return ? ObjRec.DeleteBinding(N).
+            obj_rec
                 .unbind()
-                .delete_binding(agent, scoped_name.get(agent), gc.reborrow())
-                .unbind()?;
-            let gc = gc.into_nogc();
-            let env = unsafe { env.take(agent) }.bind(gc);
-            // b. If status is true and envRec.[[VarNames]] contains N, then
-            if status {
-                let name = scoped_name.get(agent).bind(gc);
-                let env_rec = env.get_mut(agent);
-                if env_rec.var_names.contains(&name) {
-                    // i. Remove N from envRec.[[VarNames]].
-                    env_rec.var_names.remove(&name.unbind());
-                }
-            }
-            // c. Return status.
-            Ok(status)
+                .delete_binding(agent, scoped_name.get(agent), gc)
         } else {
             // 7. Return true.
             Ok(true)
@@ -624,22 +572,6 @@ impl<'e> GlobalEnvironment<'e> {
     /// and which is what restricts when this may be called.
     pub(crate) fn set_this_binding(self, agent: &mut Agent, value: Object) {
         self.get_mut(agent).global_this_value = value.unbind();
-    }
-
-    /// ### [9.1.1.4.12 HasVarDeclaration ( N )](https://tc39.es/ecma262/#sec-hasvardeclaration)
-    ///
-    /// The HasVarDeclaration concrete method of a Global Environment Record
-    /// envRec takes argument N (a String) and returns a Boolean. It determines
-    /// if the argument identifier has a binding in this record that was
-    /// created
-    /// using a VariableStatement or a FunctionDeclaration.
-    pub(crate) fn has_var_declaration(self, agent: &Agent, name: String) -> bool {
-        let env_rec = &self.get(agent);
-        // 1. Let varDeclaredNames be envRec.[[VarNames]].
-        let var_declared_names = &env_rec.var_names;
-        // 2. If varDeclaredNames contains N, return true.
-        // 3. Return false.
-        var_declared_names.contains(&name)
     }
 
     /// ### [9.1.1.4.13 HasLexicalDeclaration ( N )](https://tc39.es/ecma262/#sec-haslexicaldeclaration)
@@ -779,8 +711,7 @@ impl<'e> GlobalEnvironment<'e> {
     /// Record envRec takes arguments N (a String) and D (a Boolean) and
     /// returns either a normal completion containing UNUSED or a throw
     /// completion. It creates and initializes a mutable binding in the
-    /// associated Object Environment Record and records the bound name in the
-    /// associated \[\[VarNames]] List. If a binding already exists, it is
+    /// associated Object Environment Record. If a binding already exists, it is
     /// reused and assumed to be initialized.
     pub(crate) fn create_global_var_binding<'a>(
         self,
@@ -802,7 +733,6 @@ impl<'e> GlobalEnvironment<'e> {
         let scoped_global_object = global_object.scope(agent, nogc);
         let n = PropertyKey::from(name);
         let name = name.scope(agent, nogc);
-        let env = env.scope(agent, nogc);
         let cache = cache.scope(agent, nogc);
         let obj_rec = obj_rec.scope(agent, nogc);
         // 3. Let hasProperty be ? HasOwnProperty(globalObject, N).
@@ -810,7 +740,7 @@ impl<'e> GlobalEnvironment<'e> {
             has_own_property(agent, global_object.unbind(), n.unbind(), gc.reborrow()).unbind()?;
         // 4. Let extensible be ? IsExtensible(globalObject).
         let extensible =
-            is_extensible(agent, scoped_global_object.get(agent), gc.reborrow()).unwrap();
+            is_extensible(agent, scoped_global_object.get(agent), gc.reborrow()).unbind()?;
         // 5. If hasProperty is false and extensible is true, then
         if !has_property && extensible {
             // a. Perform ? ObjRec.CreateMutableBinding(N, D).
@@ -828,22 +758,9 @@ impl<'e> GlobalEnvironment<'e> {
                 Value::Undefined,
                 gc,
             )?;
-        } else {
-            // SAFETY: obj_rec is not shared
-            let _ = unsafe { obj_rec.take(agent) };
         }
 
-        // SAFETY: cache is not shared.
-        let _ = unsafe { cache.take(agent) };
-        // SAFETY: env is not shared.
-        let env = unsafe { env.take(agent) };
-        // SAFETY: name is not shared.
-        let name = unsafe { name.take(agent) };
-        // 6. If envRec.[[VarNames]] does not contain N, then
-        //    a. Append N to envRec.[[VarNames]].
-        env.get_mut(agent).var_names.insert(name);
-
-        // 7. Return UNUSED.
+        // 6. Return UNUSED.
         Ok(())
     }
 
@@ -853,9 +770,8 @@ impl<'e> GlobalEnvironment<'e> {
     /// Record envRec takes arguments N (a String), V (an ECMAScript language
     /// value), and D (a Boolean) and returns either a normal completion
     /// containing UNUSED or a throw completion. It creates and initializes a
-    /// mutable binding in the associated Object Environment Record and records
-    /// the bound name in the associated [[VarNames]] List. If a binding
-    /// already exists, it is replaced.
+    /// mutable binding in the associated Object Environment Record. If a
+    /// binding already exists, it is replaced.
     pub(crate) fn create_global_function_binding<'a>(
         self,
         agent: &mut Agent,
@@ -876,7 +792,6 @@ impl<'e> GlobalEnvironment<'e> {
         let scoped_global_object = global_object.scope(agent, nogc);
         let n = PropertyKey::from(name);
         let scoped_n = n.scope(agent, nogc);
-        let env = env.scope(agent, nogc);
         // 3. Let existingProp be ? globalObject.[[GetOwnProperty]](N).
         let existing_prop = global_object
             .unbind()
@@ -924,16 +839,7 @@ impl<'e> GlobalEnvironment<'e> {
             false,
             gc,
         )?;
-        // SAFETY: env is not shared.
-        let env = unsafe { env.take(agent) };
-        // SAFETY: scoped_n is not shared.
-        let name = unsafe { scoped_n.take(agent) };
-        // 8. If envRec.[[VarNames]] does not contain N, then
-        // a. Append N to envRec.[[VarNames]].
-        // SAFETY: Name of a global function cannot be a numeric string.
-        let n = unsafe { String::try_from(name.into_value_unchecked()).unwrap() };
-        env.get_mut(agent).var_names.insert(n);
-        // 9. Return UNUSED.
+        // 8. Return UNUSED.
         Ok(())
         // NOTE
         // Global function declarations are always represented as own

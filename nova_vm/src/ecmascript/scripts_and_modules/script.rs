@@ -457,11 +457,10 @@ unsafe fn global_declaration_instantiation<'a>(
         let name_atom = name;
         let name = String::from_str(agent, name.as_str(), gc.nogc());
         if
-        // a. If env.HasVarDeclaration(name) is true, throw a SyntaxError exception.
-        env.has_var_declaration(agent, name)
-            // b. If env.HasLexicalDeclaration(name) is true, throw a SyntaxError exception.
-            || env.has_lexical_declaration(agent, name)
-            // c. Let hasRestrictedGlobal be ? env.HasRestrictedGlobalProperty(name).
+        // a. If env.HasLexicalDeclaration(name) is true, throw a SyntaxError exception.
+        env.has_lexical_declaration(agent, name)
+            // b. Let hasRestrictedGlobal be ? env.HasRestrictedGlobalProperty(name).
+            // c. NOTE: Global var and function bindings (except those that are introduced by non-strict direct eval) are non-configurable and are therefore restricted global properties.
             // d. If hasRestrictedGlobal is true, throw a SyntaxError exception.
             || env.unbind().has_restricted_global_property(agent, name.unbind(), gc.reborrow()).unbind()?.bind(gc.nogc())
         {

@@ -332,3 +332,31 @@ fn large_program_tests() {
 fn memory_limit_tests() {
     run_test_file("memoryLimits.test.js");
 }
+
+#[test]
+fn later_scripts_can_replace_variables_made_by_eval() {
+    let host: &'static JobQueue = Box::leak(Box::default());
+    let mut agent = GcAgent::new(AgentOptions::default(), host);
+    let realm = agent.create_default_realm();
+    agent.run_in_realm(&realm, |agent, mut gc| {
+        for (source, accepted) in [
+            (
+                "eval('var made; function called() {}'); var kept = 1;",
+                true,
+            ),
+            ("let made = 2; const called = 3;", true),
+            (
+                "if (made + called !== 5 || made in this) throw 'wrong';",
+                true,
+            ),
+            ("let kept = 4;", false),
+            ("let made = 5;", false),
+            ("var made;", false),
+            ("var kept;", true),
+        ] {
+            let source_text = String::from_static_str(agent, source, gc.nogc());
+            let result = agent.run_script(source_text.unbind(), gc.reborrow());
+            assert_eq!(result.is_ok(), accepted, "{source}");
+        }
+    });
+}
