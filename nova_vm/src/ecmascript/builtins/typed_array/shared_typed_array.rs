@@ -181,7 +181,7 @@ impl<'ta, T: Viewable> GenericSharedTypedArray<'ta, T> {
         let data = self.into_void_array().get(agent);
         let buffer = data.viewed_array_buffer;
         let byte_offset = data.get_byte_offset(key, &agent.heap.shared_typed_array_byte_offsets);
-        let byte_length = data.get_byte_length(key, &agent.heap.shared_typed_array_byte_offsets);
+        let byte_length = data.get_byte_length(key, &agent.heap.shared_typed_array_byte_lengths);
         let mut slice = buffer.as_slice(agent).slice_from(byte_offset);
         if let Some(byte_length) = byte_length {
             slice = slice.slice_to(byte_length);
