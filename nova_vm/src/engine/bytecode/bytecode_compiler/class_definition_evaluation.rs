@@ -834,11 +834,9 @@ fn compile_computed_field_name<'s, 'gc>(
     // ### ComputedPropertyName : [ AssignmentExpression ]
     // 1. Let exprValue be ? Evaluation of AssignmentExpression.
     // 2. Let propName be ? GetValue(exprValue).
-    key.compile(ctx)?.get_value(ctx)?;
-
-    // TODO: To be fully compliant, we need to perform ToPropertyKey here as
-    // otherwise we change the order of errors thrown.
+    let name = key.compile(ctx)?.get_value(ctx)?;
     // 3. Return ? ToPropertyKey(propName).
+    name.convert_to_property_key(ctx);
     ctx.add_instruction_with_identifier(
         Instruction::ResolveBinding,
         computed_key_id.to_property_key(),

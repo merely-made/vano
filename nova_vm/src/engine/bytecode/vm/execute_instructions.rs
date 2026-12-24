@@ -367,6 +367,27 @@ pub(super) fn execute_to_object<'gc>(
     Ok(())
 }
 
+pub(super) fn execute_to_property_key<'gc>(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    mut gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
+    let value = vm.result.unwrap();
+    if value.is_string() || value.is_symbol() || matches!(value, Value::Integer(_)) {
+        return Ok(());
+    }
+    let key = with_vm_gc(
+        agent,
+        vm,
+        |agent, gc| to_property_key(agent, value, gc),
+        gc.reborrow(),
+    )
+    .unbind()?
+    .bind(gc.nogc());
+    vm.result = Some(key.convert_to_value(agent, gc.nogc()).unbind().into());
+    Ok(())
+}
+
 pub(super) fn execute_apply_addition_binary_operator<'gc>(
     agent: &mut Agent,
     vm: &mut Vm,
@@ -1741,6 +1762,22 @@ pub(super) fn execute_evaluate_new<'gc>(
     Ok(())
 }
 
+/// ### [13.3.7.2 GetSuperConstructor ( )](https://tc39.es/ecma262/#sec-getsuperconstructor)
+pub(super) fn execute_get_super_constructor(agent: &mut Agent, vm: &mut Vm, gc: NoGcScope) {
+    // 1. Let envRec be GetThisEnvironment().
+    // 2. Assert: envRec is a Function Environment Record.
+    let Environment::Function(env) = get_this_environment(agent, gc) else {
+        unreachable!();
+    };
+    // 3. Let activeFunction be envRec.[[FunctionObject]].
+    // 4. Assert: activeFunction is an ECMAScript function object.
+    let active_function = env.get_function_object(agent);
+    // 5. Let superConstructor be ! activeFunction.[[GetPrototypeOf]]().
+    let super_constructor = unwrap_try(active_function.try_get_prototype_of(agent, gc));
+    // 6. Return superConstructor.
+    vm.result = Some(super_constructor.map_or(Value::Null, |object| object.unbind().into()));
+}
+
 pub(super) fn execute_evaluate_super<'gc>(
     agent: &mut Agent,
     vm: &mut Vm,
@@ -1752,17 +1789,15 @@ pub(super) fn execute_evaluate_super<'gc>(
     };
     // 1. Let newTarget be GetNewTarget().
     // 2. Assert: newTarget is an Object.
-    // 3. Let func be GetSuperConstructor().
-    let (new_target, func) = {
-        let new_target = this_env.get_new_target(agent);
-        let function_object = this_env.get_function_object(agent);
-        (
-            Function::from_new_target(new_target.unwrap()).bind(gc.nogc()),
-            unwrap_try(function_object.try_get_prototype_of(agent, gc.nogc())),
-        )
-    };
+    let new_target =
+        Function::from_new_target(this_env.get_new_target(agent).unwrap()).bind(gc.nogc());
     // 4. Let argList be ? ArgumentListEvaluation of Arguments.
     let arg_list = vm.get_call_args(instr, gc.nogc());
+    // 3. Let func be GetSuperConstructor().
+    // NOTE: this was done before the arguments were evaluated.
+    let func = Object::try_from(vm.stack.pop().unwrap())
+        .ok()
+        .bind(gc.nogc());
     // 5. If IsConstructor(func) is false, throw a TypeError exception.
     let Some(func) = func.and_then(|func| is_constructor(agent, func)) else {
         let constructor = func.map_or(Value::Null, |f| f.unbind().into());

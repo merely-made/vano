@@ -676,6 +676,9 @@ impl Vm {
                 execute_evaluate_call_with_reference(agent, vm, instr, gc)?
             }
             Instruction::EvaluateNew => execute_evaluate_new(agent, vm, instr, gc)?,
+            Instruction::GetSuperConstructor => {
+                execute_get_super_constructor(agent, vm, gc.into_nogc())
+            }
             Instruction::EvaluateSuper => execute_evaluate_super(agent, vm, instr, gc)?,
             Instruction::MakePrivateReference => {
                 execute_make_private_reference(agent, vm, executable, instr, gc.into_nogc())
@@ -773,6 +776,7 @@ impl Vm {
             Instruction::ThrowError => execute_throw_error(agent, vm, instr, gc.into_nogc())?,
             Instruction::ToNumber => execute_to_number(agent, vm, gc)?,
             Instruction::ToObject => execute_to_object(agent, vm, gc.into_nogc())?,
+            Instruction::ToPropertyKey => execute_to_property_key(agent, vm, gc)?,
             Instruction::Typeof => execute_typeof(agent, vm, gc.into_nogc()),
             Instruction::TypeofReference => execute_typeof_reference(agent, vm, gc)?,
             Instruction::UnaryMinus => execute_unary_minus(agent, vm, gc.into_nogc()),

@@ -396,3 +396,8 @@ fn generator_prototype_tests() {
 fn template_object_tests() {
     run_test_file("templateObjects.test.js");
 }
+
+#[test]
+fn property_name_tests() {
+    run_test_file("propertyNames.test.js");
+}

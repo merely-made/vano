@@ -917,6 +917,7 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Proper
                 source_on_stack.forget(ctx);
 
                 let expr_result = expr_result?;
+                expr_result.convert_to_property_key(ctx);
 
                 // result: expr
                 // stack: [source]

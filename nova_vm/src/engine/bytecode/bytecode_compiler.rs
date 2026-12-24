@@ -364,6 +364,15 @@ pub(crate) enum ValueOutput<'gc> {
 }
 
 impl<'gc> ValueOutput<'gc> {
+    /// Turn the value into a property key now, instead of when it is used as
+    /// one. Code that runs in between can tell the difference.
+    fn convert_to_property_key(&self, ctx: &mut CompileContext) {
+        // Note: converting a literal has no effects.
+        if matches!(self, Self::Value) {
+            ctx.add_instruction(Instruction::ToPropertyKey);
+        }
+    }
+
     fn to_expression_key(self) -> Place<'static, 'gc> {
         match self {
             Self::Value => Place::Member { name: None },
@@ -695,16 +704,6 @@ fn is_in_instance_field(nodes: &AstNodes, mut node: NodeId, class_node: NodeId) 
         node = parent;
     }
     false
-}
-
-pub(crate) fn is_reference(expression: &ast::Expression) -> bool {
-    matches!(
-        expression.get_inner_expression(),
-        ast::Expression::Identifier(_)
-            | ast::Expression::ComputedMemberExpression(_)
-            | ast::Expression::StaticMemberExpression(_)
-            | ast::Expression::PrivateFieldExpression(_)
-    )
 }
 
 pub(crate) fn is_boolean_literal_true(expression: &ast::Expression) -> bool {
@@ -1481,40 +1480,34 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Object
         for property in self.properties.iter() {
             match property {
                 ast::ObjectPropertyKind::ObjectProperty(prop) => {
-                    let mut is_proto_setter = false;
+                    // `__proto__: value` sets the prototype, also with quotes.
+                    let is_proto_setter = prop.kind == ast::PropertyKind::Init
+                        && !prop.computed
+                        && !prop.method
+                        && !prop.shorthand
+                        && prop.key.is_specific_static_name("__proto__");
+                    let mut key = ValueOutput::Literal(Primitive::Undefined);
                     match &prop.key {
                         // It shouldn't be possible for objects to be created
                         // with private identifiers as keys.
                         ast::PropertyKey::PrivateIdentifier(_) => unreachable!(),
+                        _ if is_proto_setter => {}
                         ast::PropertyKey::StaticIdentifier(id) => {
-                            if id.name == "__proto__" {
-                                if prop.kind == ast::PropertyKind::Init && !prop.shorthand {
-                                    // If property key is "__proto__" then we
-                                    // should dispatch a SetPrototype instruction.
-                                    is_proto_setter = true;
-                                } else {
-                                    ctx.add_instruction_with_constant(
-                                        Instruction::StoreConstant,
-                                        BUILTIN_STRING_MEMORY.__proto__,
-                                    );
-                                }
-                            } else {
-                                let identifier = ctx.create_property_key(&id.name);
-                                ctx.add_instruction_with_constant(
-                                    Instruction::StoreConstant,
-                                    identifier,
-                                );
-                            }
+                            let identifier = ctx.create_property_key(&id.name);
+                            ctx.add_instruction_with_constant(
+                                Instruction::StoreConstant,
+                                identifier,
+                            );
                         }
                         _ => {
                             let prop_key = prop.key.as_expression().unwrap();
-                            if is_reference(prop_key) {
-                                assert!(!is_proto_setter);
-                            }
-                            if let Err(err) = prop_key.compile(ctx).and_then(|r| r.get_value(ctx)) {
-                                obj.forget(ctx);
-                                return Err(err);
-                            }
+                            key = match prop_key.compile(ctx).and_then(|r| r.get_value(ctx)) {
+                                Ok(key) => key,
+                                Err(err) => {
+                                    obj.forget(ctx);
+                                    return Err(err);
+                                }
+                            };
                         }
                     }
                     match prop.kind {
@@ -1562,6 +1555,9 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::Object
                             } else {
                                 if is_anonymous_function_definition(&prop.value) {
                                     ctx.name_identifier = Some(NamedEvaluationParameter::Stack);
+                                }
+                                if !prop.value.is_literal() {
+                                    key.convert_to_property_key(ctx);
                                 }
                                 let key_copy = ctx.load_to_stack();
                                 let result = prop.value.compile(ctx).and_then(|r| r.get_value(ctx));
@@ -1849,8 +1845,12 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope> for ast::CallEx
             return Ok(ValueOutput::Value);
         } else if matches!(self.callee, ast::Expression::Super(_)) {
             // super(...)
-            let num_arguments = compile_arguments(ctx, &self.arguments)?;
-            ctx.add_instruction_with_immediate(Instruction::EvaluateSuper, num_arguments);
+            ctx.add_instruction(Instruction::GetSuperConstructor);
+            let constructor_on_stack = ctx.load_to_stack();
+            let result = compile_arguments(ctx, &self.arguments);
+            // Note: the constructor is consumed by EvaluateSuper.
+            constructor_on_stack.forget(ctx);
+            ctx.add_instruction_with_immediate(Instruction::EvaluateSuper, result?);
             return Ok(ValueOutput::Value);
         }
         // 1. Let ref be ? Evaluation of CallExpression.
@@ -1988,6 +1988,12 @@ impl<'a, 's, 'gc, 'scope> CompileEvaluation<'a, 's, 'gc, 'scope>
     fn compile(&'s self, ctx: &mut CompileContext<'a, 's, 'gc, 'scope>) -> Self::Output {
         if self.object.is_super() {
             // super[expression]
+            if !self.expression.is_literal() {
+                // 2. Let actualThis be ? env.GetThisBinding().
+                // Note: the value is read again when the reference is made.
+                // Here it only has to throw before the expression runs.
+                ctx.add_instruction(Instruction::ResolveThisBinding);
+            }
             let output = self.expression.compile(ctx)?.get_value(ctx)?;
             if let ValueOutput::Literal(literal) = output {
                 let (agent, gc) = ctx.get_agent_and_gc();

@@ -225,10 +225,13 @@ pub(crate) enum Instruction {
     /// popped from the stack (last to first) as an argument, the value on the
     /// stack afterwards is the constructor to call.
     EvaluateNew,
+    /// Store GetSuperConstructor() as the result value.
+    GetSuperConstructor,
     /// Store SuperCall() as the result value.
     ///
     /// This instruction has the number of argument values that need to be
-    /// popped from the stack (last to first) as an argument.
+    /// popped from the stack (last to first) as an argument, the value on the
+    /// stack afterwards is the super constructor or null.
     EvaluateSuper,
     /// Perform MakePrivateReference with the `baseValue` in the result
     /// register and the `privateIdentifier` given as the first immediate
@@ -368,6 +371,9 @@ pub(crate) enum Instruction {
     ToNumber,
     /// Store ToObject() as the result value.
     ToObject,
+    /// Turn the result value into one that converts to the same property key
+    /// without calling any JavaScript code: a string, a symbol or an integer.
+    ToPropertyKey,
     /// Apply the typeof operation to the result value and set it as the result
     /// value.
     Typeof,
@@ -1319,6 +1325,7 @@ impl TryFrom<u8> for Instruction {
         const EVALUATECALL: u8 = Instruction::EvaluateCall.as_u8();
         const EVALUATECALLWITHREFERENCE: u8 = Instruction::EvaluateCallWithReference.as_u8();
         const EVALUATENEW: u8 = Instruction::EvaluateNew.as_u8();
+        const GETSUPERCONSTRUCTOR: u8 = Instruction::GetSuperConstructor.as_u8();
         const EVALUATESUPER: u8 = Instruction::EvaluateSuper.as_u8();
         const EVALUATEPROPERTYACCESSWITHEXPRESSIONKEY: u8 =
             Instruction::EvaluatePropertyAccessWithExpressionKey.as_u8();
@@ -1405,6 +1412,7 @@ impl TryFrom<u8> for Instruction {
         const TONUMBER: u8 = Instruction::ToNumber.as_u8();
         const TONUMERIC: u8 = Instruction::ToNumeric.as_u8();
         const TOOBJECT: u8 = Instruction::ToObject.as_u8();
+        const TOPROPERTYKEY: u8 = Instruction::ToPropertyKey.as_u8();
         const ENTERDISPOSALSCOPE: u8 = Instruction::EnterDisposalScope.as_u8();
         const ADDDISPOSABLERESOURCE: u8 = Instruction::AddDisposableResource.as_u8();
         const BEGINDISPOSAL: u8 = Instruction::BeginDisposal.as_u8();
@@ -1498,6 +1506,7 @@ impl TryFrom<u8> for Instruction {
             EVALUATECALL => Ok(Instruction::EvaluateCall),
             EVALUATECALLWITHREFERENCE => Ok(Instruction::EvaluateCallWithReference),
             EVALUATENEW => Ok(Instruction::EvaluateNew),
+            GETSUPERCONSTRUCTOR => Ok(Instruction::GetSuperConstructor),
             EVALUATESUPER => Ok(Instruction::EvaluateSuper),
             EVALUATEPROPERTYACCESSWITHEXPRESSIONKEY => {
                 Ok(Instruction::EvaluatePropertyAccessWithExpressionKey)
@@ -1587,6 +1596,7 @@ impl TryFrom<u8> for Instruction {
             TONUMBER => Ok(Instruction::ToNumber),
             TONUMERIC => Ok(Instruction::ToNumeric),
             TOOBJECT => Ok(Instruction::ToObject),
+            TOPROPERTYKEY => Ok(Instruction::ToPropertyKey),
             ENTERDISPOSALSCOPE => Ok(Instruction::EnterDisposalScope),
             ADDDISPOSABLERESOURCE => Ok(Instruction::AddDisposableResource),
             BEGINDISPOSAL => Ok(Instruction::BeginDisposal),
