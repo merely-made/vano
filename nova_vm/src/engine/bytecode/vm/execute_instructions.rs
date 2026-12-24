@@ -4,6 +4,8 @@
 
 use core::ops::ControlFlow;
 
+#[cfg(feature = "regexp")]
+use crate::ecmascript::reg_exp_evaluate_literal;
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, Array, BUILTIN_STRING_MEMORY, BigInt, BuiltinConstructorArgs,
@@ -267,6 +269,31 @@ pub(super) fn execute_store_constant(
 ) {
     let constant = executable.fetch_constant(agent, instr.get_first_index(), gc);
     vm.result = Some(constant.unbind());
+}
+
+#[cfg(feature = "regexp")]
+pub(super) fn execute_create_regexp(
+    agent: &mut Agent,
+    vm: &mut Vm,
+    executable: Scoped<Executable>,
+    instr: Instr,
+    gc: NoGcScope,
+) {
+    let literal = executable.fetch_constant(agent, instr.get_first_index(), gc);
+    let Value::RegExp(literal) = literal else {
+        unreachable!();
+    };
+    vm.result = Some(reg_exp_evaluate_literal(agent, literal, gc).unbind().into());
+}
+#[cfg(not(feature = "regexp"))]
+pub(super) fn execute_create_regexp(
+    _: &mut Agent,
+    _: &mut Vm,
+    _: Scoped<Executable>,
+    _: Instr,
+    _: NoGcScope,
+) {
+    unreachable!();
 }
 
 pub(super) fn execute_unary_minus(agent: &mut Agent, vm: &mut Vm, gc: NoGcScope) {

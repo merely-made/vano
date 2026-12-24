@@ -31,6 +31,9 @@ pub(crate) enum Instruction {
     GetValueFromIndex,
     /// Store a constant as the result value.
     StoreConstant,
+    /// Store a new RegExp object with the pattern and the flags of a constant
+    /// RegExp as the result value.
+    CreateRegExp,
     /// Pop a value from the stack without storing it anywhere.
     PopStack,
     /// Jump to another instruction by setting the instruction pointer.
@@ -622,6 +625,7 @@ impl Instruction {
             | Self::CreateImmutableBinding
             | Self::CreateMappedArgumentsObject
             | Self::CreateMutableBinding
+            | Self::CreateRegExp
             | Self::DirectEvalCall
             | Self::EnterPrivateEnvironment
             | Self::EvaluateBlockLevelFunction
@@ -672,6 +676,7 @@ impl Instruction {
             Self::BindingPatternBindNamed
                 | Self::BindingPatternBindToIndex
                 | Self::BindingPatternGetValueNamed
+                | Self::CreateRegExp
                 | Self::LoadConstant
                 | Self::StoreConstant
         )
@@ -1376,6 +1381,7 @@ impl TryFrom<u8> for Instruction {
         const YIELD: u8 = Instruction::Yield.as_u8();
         const CREATEIMMUTABLEBINDING: u8 = Instruction::CreateImmutableBinding.as_u8();
         const CREATEMUTABLEBINDING: u8 = Instruction::CreateMutableBinding.as_u8();
+        const CREATEREGEXP: u8 = Instruction::CreateRegExp.as_u8();
         const INITIALIZEREFERENCEDBINDING: u8 = Instruction::InitializeReferencedBinding.as_u8();
         const INITIALIZEVARIABLEENVIRONMENT: u8 =
             Instruction::InitializeVariableEnvironment.as_u8();
@@ -1550,6 +1556,7 @@ impl TryFrom<u8> for Instruction {
             YIELD => Ok(Instruction::Yield),
             CREATEIMMUTABLEBINDING => Ok(Instruction::CreateImmutableBinding),
             CREATEMUTABLEBINDING => Ok(Instruction::CreateMutableBinding),
+            CREATEREGEXP => Ok(Instruction::CreateRegExp),
             INITIALIZEREFERENCEDBINDING => Ok(Instruction::InitializeReferencedBinding),
             INITIALIZEVARIABLEENVIRONMENT => Ok(Instruction::InitializeVariableEnvironment),
             ENTERDECLARATIVEENVIRONMENT => Ok(Instruction::EnterDeclarativeEnvironment),

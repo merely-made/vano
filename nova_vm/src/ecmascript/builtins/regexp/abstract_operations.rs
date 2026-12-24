@@ -49,18 +49,38 @@ pub(crate) fn reg_exp_create<'a>(
 /// language value) and F (a String or undefined) and returns either a normal
 /// completion containing an Object or a throw completion.
 ///
-/// This is a variant for RegExp literal creation that cannot fail and skips
-/// all of the abstract operation busy-work.
+/// This is a variant for the compilation of a RegExp literal that cannot fail
+/// and skips all of the abstract operation busy-work. The result keeps the
+/// pattern and the flags for [reg_exp_evaluate_literal] and is not given to
+/// JavaScript itself.
 pub(crate) fn reg_exp_create_literal<'a>(
     agent: &mut Agent,
     p: String,
     f: Option<RegExpFlags>,
     gc: NoGcScope<'a, '_>,
 ) -> RegExp<'a> {
-    // 1. Let obj be ! RegExpAlloc(%RegExp%).
-    // 2. Return ? RegExpInitialize(obj, P, F).
     let f = f.unwrap_or(RegExpFlags::empty());
     let data = RegExpHeapData::new(agent, p, f);
+    agent.heap.create(data).bind(gc)
+}
+
+/// ### [22.2.3.1 RegExpCreate ( P, F )](https://tc39.es/ecma262/#sec-regexpcreate)
+///
+/// The abstract operation RegExpCreate takes arguments P (an ECMAScript
+/// language value) and F (a String or undefined) and returns either a normal
+/// completion containing an Object or a throw completion.
+///
+/// This is a variant for the evaluation of a RegExp literal, which gives a new
+/// object each time.
+pub(crate) fn reg_exp_evaluate_literal<'a>(
+    agent: &mut Agent,
+    literal: RegExp,
+    gc: NoGcScope<'a, '_>,
+) -> RegExp<'a> {
+    // 1. Let obj be ! RegExpAlloc(%RegExp%).
+    // 2. Return ? RegExpInitialize(obj, P, F).
+    let data = literal.get(agent).clone();
+    debug_assert!(data.object_index.is_none());
     let obj: RegExp = agent.heap.create(data);
     obj.create_backing_object(agent);
     obj.bind(gc)
