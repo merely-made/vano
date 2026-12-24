@@ -2,27 +2,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use core::hash::Hasher;
 use core::ops::ControlFlow;
-
-use ahash::AHasher;
 
 use crate::{
     ecmascript::{
-        Agent, ArgumentsList, ArrayHeap, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
+        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
         BuiltinIntrinsicConstructor, ExceptionType, Function, IteratorRecord, JsResult, Map,
         MapHeapData, MapPrototypeSet, Object, PropertyKey, ProtoIntrinsics, Realm, String,
-        TryError, TryGetResult, Value, builders::BuiltinFunctionBuilder, call_function,
-        canonicalize_keyed_collection_key, create_array_from_list, get, get_iterator, get_method,
-        group_by_collection, handle_try_get_result, if_abrupt_close_iterator,
-        is_array_values_method, is_callable, iterator_close_with_error, iterator_step_value,
-        ordinary_create_from_constructor, same_value, throw_not_callable, try_get,
+        TryError, TryGetResult, Value, builders::BuiltinFunctionBuilder,
+        builtins::keyed_collections::KeyedEntries, call_function, create_array_from_list, get,
+        get_iterator, get_method, group_by_collection, handle_try_get_result,
+        if_abrupt_close_iterator, is_array_values_method, is_callable, iterator_close_with_error,
+        iterator_step_value, ordinary_create_from_constructor, throw_not_callable, try_get,
     },
     engine::{Bindable, GcScope, Scopable},
-    heap::{
-        ArenaAccess, CreateHeapData, Heap, IntrinsicConstructorIndexes, PrimitiveHeap,
-        WellKnownSymbols,
-    },
+    heap::{ArenaAccess, CreateHeapData, IntrinsicConstructorIndexes, WellKnownSymbols},
 };
 
 pub(crate) struct MapConstructor;
@@ -171,61 +165,21 @@ impl MapConstructor {
         // 2. Let map be ! Construct(%Map%).
         let gc = gc.into_nogc();
         let groups = groups.bind(gc);
-        let map_data = MapHeapData::with_capacity(groups.len());
-        let map = agent.heap.create(map_data).bind(gc);
+        let map = agent
+            .heap
+            .create(MapHeapData {
+                entries: KeyedEntries::with_capacity(groups.len()),
+                object_index: None,
+            })
+            .bind(gc);
 
         // 3. For each Record { [[Key]], [[Elements]] } g of groups, do
-        let keys_and_elements = groups
-            .into_collection_keyed_iter()
-            .map(|(key, elements)| {
-                // a. Let elements be CreateArrayFromList(g.[[Elements]]).
-                let elements = create_array_from_list(agent, &elements, gc);
-                (key, elements)
-            })
-            .collect::<Vec<_>>();
-
-        let Heap {
-            maps,
-            bigints,
-            numbers,
-            strings,
-            alloc_counter,
-            ..
-        } = &mut agent.heap;
-        let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
-
-        let (map_data, keys, values) = map.get_map_data_mut(maps, &primitive_heap);
-        let hasher = |value: Value| {
-            let mut hasher = AHasher::default();
-            value.hash(&primitive_heap, &mut hasher);
-            hasher.finish()
-        };
-
-        for (key, elements) in keys_and_elements {
-            let key_hash = hasher(key);
-            let entry = map_data.entry(
-                key_hash,
-                |hash_equal_index| {
-                    let found_key = keys[*hash_equal_index as usize].unwrap();
-                    found_key == key || same_value(&primitive_heap, found_key, key)
-                },
-                |index_to_hash| hasher(keys[*index_to_hash as usize].unwrap()),
-            );
-            match entry {
-                hashbrown::hash_table::Entry::Occupied(occupied) => {
-                    let index = *occupied.get();
-                    values[index as usize] = Some(elements.unbind().into());
-                }
-                hashbrown::hash_table::Entry::Vacant(vacant) => {
-                    // b. Let entry be the Record { [[Key]]: g.[[Key]], [[Value]]: elements }.
-                    // c. Append entry to map.[[MapData]].
-                    let index = u32::try_from(values.len()).unwrap();
-                    vacant.insert(index);
-                    keys.push(Some(key.unbind()));
-                    values.push(Some(elements.unbind().into()));
-                    *alloc_counter += MapHeapData::ENTRY_BYTES;
-                }
-            }
+        for (key, elements) in groups.into_collection_keyed_iter() {
+            // a. Let elements be CreateArrayFromList(g.[[Elements]]).
+            let elements = create_array_from_list(agent, &elements, gc);
+            // b. Let entry be the Record { [[Key]]: g.[[Key]], [[Value]]: elements }.
+            // c. Append entry to map.[[MapData]].
+            map.insert(agent, key, elements.into(), gc)?;
         }
         // 4. Return map
         Ok(map.into())
@@ -289,88 +243,30 @@ pub(crate) fn add_entries_from_iterable_map_constructor<'a>(
             if using_iterator.is_some_and(|method| is_array_values_method(agent, method, gc.nogc()))
             {
                 let arr_iterable = scoped_iterable.get(agent).bind(gc.nogc());
-                let Heap {
-                    elements,
-                    arrays,
-                    bigints,
-                    numbers,
-                    strings,
-                    maps,
-                    alloc_counter,
-                    ..
-                } = &mut agent.heap;
-                let array_heap = ArrayHeap::new(elements, arrays);
-
-                let arr_elements = arr_iterable.get_elements(&array_heap);
                 // Iterable uses the normal Array iterator of this realm.
-                if arr_elements.is_empty() {
-                    // Array iterator does not iterate empty arrays.
-                    return Ok(scoped_target.get(agent).bind(gc.into_nogc()));
-                }
-                if arr_elements.is_trivial(&array_heap)
-                    && arr_elements
-                        .get_storage(&array_heap)
-                        .values
-                        .iter()
-                        .all(|entry| {
-                            if let Some(Value::Array(entry)) = *entry {
-                                entry.get_elements(&array_heap).len() == 2
-                                    && entry.is_trivial(&array_heap)
-                                    && entry.is_dense(&array_heap)
-                            } else {
-                                false
-                            }
-                        })
+                let is_plain_entry = |entry: &Option<Value>| {
+                    matches!(
+                        entry,
+                        Some(Value::Array(entry))
+                            if entry.len(agent) == 2
+                                && entry.is_trivial(agent)
+                                && entry.is_dense(agent)
+                    )
+                };
+                if arr_iterable.is_trivial(agent)
+                    && arr_iterable.as_slice(agent).iter().all(is_plain_entry)
                 {
                     // Trivial, dense array of trivial, dense arrays of two elements.
-                    let gc = gc.nogc();
-                    let length = arr_elements.len();
-                    let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
-                    let (map_data, keys, values) = target.get_map_data_mut(maps, &primitive_heap);
-
-                    let length = length as usize;
-                    keys.reserve(length);
-                    values.reserve(length);
-                    // Note: The Map is empty at this point, we don't need the hasher function.
-                    assert!(map_data.is_empty());
-                    map_data.reserve(length, |_| 0);
-                    let hasher = |value: Value| {
-                        let mut hasher = AHasher::default();
-                        value.hash(&primitive_heap, &mut hasher);
-                        hasher.finish()
-                    };
-                    for entry in arr_iterable.as_slice(&array_heap).iter() {
-                        let Some(Value::Array(entry)) = *entry else {
+                    let length = arr_iterable.len(agent) as usize;
+                    target.entries_mut(agent).reserve(length);
+                    for index in 0..length {
+                        let Some(Value::Array(entry)) = arr_iterable.as_slice(agent)[index] else {
                             unreachable!()
                         };
-                        let slice = entry.as_slice(&array_heap);
-                        let key =
-                            canonicalize_keyed_collection_key(numbers, slice[0].unwrap().bind(gc));
-                        let key_hash = hasher(key);
-                        let value = slice[1].unwrap().bind(gc);
-                        let next_index = keys.len() as u32;
-                        let entry = map_data.entry(
-                            key_hash,
-                            |hash_equal_index| {
-                                let found_key = keys[*hash_equal_index as usize].unwrap();
-                                found_key == key || same_value(&primitive_heap, found_key, key)
-                            },
-                            |index_to_hash| hasher(keys[*index_to_hash as usize].unwrap()),
-                        );
-                        match entry {
-                            hashbrown::hash_table::Entry::Occupied(occupied) => {
-                                // We have duplicates in the array. Latter
-                                // ones overwrite earlier ones.
-                                let index = *occupied.get();
-                                values[index as usize] = Some(value.unbind());
-                            }
-                            hashbrown::hash_table::Entry::Vacant(vacant) => {
-                                vacant.insert(next_index);
-                                keys.push(Some(key.unbind()));
-                                values.push(Some(value.unbind()));
-                                *alloc_counter += MapHeapData::ENTRY_BYTES;
-                            }
-                        }
+                        let &[Some(key), Some(value)] = entry.as_slice(agent) else {
+                            unreachable!()
+                        };
+                        target.insert(agent, key, value, gc.nogc()).unbind()?;
                     }
                     return Ok(scoped_target.get(agent));
                 }

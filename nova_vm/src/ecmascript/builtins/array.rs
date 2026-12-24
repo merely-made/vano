@@ -1184,50 +1184,6 @@ fn insert_element_descriptor(
     }
 }
 
-/// A partial view to the Agent's Heap that allows accessing array heap data.
-pub(crate) struct ArrayHeap<'a> {
-    elements: &'a mut ElementArrays,
-    arrays: &'a mut SoAVec<ArrayHeapData<'static>>,
-}
-
-impl ArrayHeap<'_> {
-    #[inline(always)]
-    pub(crate) fn new<'a>(
-        elements: &'a mut ElementArrays,
-        arrays: &'a mut SoAVec<ArrayHeapData<'static>>,
-    ) -> ArrayHeap<'a> {
-        ArrayHeap { elements, arrays }
-    }
-}
-
-impl AsRef<SoAVec<ArrayHeapData<'static>>> for ArrayHeap<'_> {
-    #[inline(always)]
-    fn as_ref(&self) -> &SoAVec<ArrayHeapData<'static>> {
-        self.arrays
-    }
-}
-
-impl AsRef<ElementArrays> for ArrayHeap<'_> {
-    #[inline(always)]
-    fn as_ref(&self) -> &ElementArrays {
-        self.elements
-    }
-}
-
-impl AsMut<SoAVec<ArrayHeapData<'static>>> for ArrayHeap<'_> {
-    #[inline(always)]
-    fn as_mut(&mut self) -> &mut SoAVec<ArrayHeapData<'static>> {
-        self.arrays
-    }
-}
-
-impl AsMut<ElementArrays> for ArrayHeap<'_> {
-    #[inline(always)]
-    fn as_mut(&mut self) -> &mut ElementArrays {
-        self.elements
-    }
-}
-
 /// Helper trait for array indexing.
 pub(crate) trait ArrayHeapAccess<'a>:
     AsRef<SoAVec<ArrayHeapData<'static>>>
@@ -1236,5 +1192,4 @@ pub(crate) trait ArrayHeapAccess<'a>:
     + AsMut<ElementArrays>
 {
 }
-impl ArrayHeapAccess<'_> for ArrayHeap<'_> {}
 impl ArrayHeapAccess<'_> for Agent {}

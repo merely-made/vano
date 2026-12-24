@@ -9,12 +9,12 @@ use crate::{
         create_array_from_list, create_iter_result_object,
     },
     engine::{Bindable, GcScope},
-    heap::{ArenaAccess, ArenaAccessMut, ArenaAccessSoA, WellKnownSymbols},
+    heap::{ArenaAccess, ArenaAccessMut, WellKnownSymbols},
 };
 
 pub(crate) struct SetIteratorPrototype;
 
-struct SetIteratorPrototypeNext;
+pub(crate) struct SetIteratorPrototypeNext;
 impl Builtin for SetIteratorPrototypeNext {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.next;
 
@@ -52,42 +52,33 @@ impl SetIteratorPrototype {
         // b. Let entries be set.[[SetData]].
         // c. Let numEntries be the number of elements in entries.
         // d. Repeat, while index < numEntries,
-        while iterator.get(agent).next_index < set.get(agent).values.len() {
-            // i. Let e be entries[index].
-            // ii. Set index to index + 1.
-            let index = iterator.get(agent).next_index;
-            iterator.get_mut(agent).next_index += 1;
+        // i. Let e be entries[index].
+        // ii. Set index to index + 1.
+        // iii. if e is not EMPTY, then
+        let position = iterator.get(agent).position;
+        let Some((e, position)) = set.entries(agent).next(position) else {
+            // e. Return undefined.
+            iterator.get_mut(agent).set = None;
+            return create_iter_result_object(agent, Value::Undefined, true, gc).map(|o| o.into());
+        };
+        iterator.get_mut(agent).position = position;
 
-            // iii. if e is not EMPTY, then
-            let Some(e) = set.get(agent).values[index] else {
-                continue;
-            };
-
-            let result = match iterator.get(agent).kind {
-                CollectionIteratorKind::Key => unreachable!(),
-                CollectionIteratorKind::KeyAndValue => {
-                    // 1. If kind is KEY+VALUE, then
-                    //   a. Let result be CreateArrayFromList(« e, e »).
-                    //   b. Perform ? GeneratorYield(CreateIteratorResultObject(result, false)).
-                    create_array_from_list(agent, &[e.unbind(), e.unbind()], gc).into()
-                }
-                CollectionIteratorKind::Value => {
-                    // 2. Else,
-                    //   a. Assert: kind is VALUE.
-                    //   b. Perform ? GeneratorYield(CreateIteratorResultObject(e, false)).
-                    e
-                }
-            };
-
-            return create_iter_result_object(agent, result.unbind(), false, gc.into_nogc())
-                .map(|o| o.into());
-        }
-
-        debug_assert_eq!(iterator.get(agent).next_index, set.get(agent).values.len());
-
-        // e. Return undefined.
-        iterator.get_mut(agent).set = None;
-        create_iter_result_object(agent, Value::Undefined, true, gc.into_nogc()).map(|o| o.into())
+        let result = match iterator.get(agent).kind {
+            CollectionIteratorKind::Key => unreachable!(),
+            CollectionIteratorKind::KeyAndValue => {
+                // 1. If kind is KEY+VALUE, then
+                //   a. Let result be CreateArrayFromList(« e, e »).
+                //   b. Perform ? GeneratorYield(CreateIteratorResultObject(result, false)).
+                create_array_from_list(agent, &[e, e], gc).into()
+            }
+            CollectionIteratorKind::Value => {
+                // 2. Else,
+                //   a. Assert: kind is VALUE.
+                //   b. Perform ? GeneratorYield(CreateIteratorResultObject(e, false)).
+                e
+            }
+        };
+        create_iter_result_object(agent, result, false, gc).map(|o| o.into())
     }
 
     pub(crate) fn create_intrinsic(agent: &mut Agent, realm: Realm<'static>) {

@@ -6,19 +6,17 @@ mod data;
 
 pub(crate) use data::*;
 
-use hashbrown::HashTable;
-use soavec::SoAVec;
-
 use crate::{
     ecmascript::{
-        Agent, InternalMethods, InternalSlots, OrdinaryObject, ProtoIntrinsics, Value,
-        object_handle,
+        Agent, ExceptionType, InternalMethods, InternalSlots, JsResult, OrdinaryObject,
+        ProtoIntrinsics, Value, builtins::keyed_collections::KeyedEntries,
+        canonicalize_keyed_collection_key, object_handle,
     },
-    engine::Bindable,
+    engine::{Bindable, NoGcScope},
     heap::{
-        ArenaAccessSoA, ArenaAccessSoAMut, CompactionLists, CreateHeapData, Heap, HeapMarkAndSweep,
-        HeapSweepWeakReference, PrimitiveHeapAccess, WorkQueues, arena_vec_access,
-        {BaseIndex, HeapIndexHandle},
+        ArenaAccessSoA, ArenaAccessSoAMut, CompactionLists, CreateHeapData,
+        DirectArenaAccessSoAMut, Heap, HeapMarkAndSweep, HeapSweepWeakReference, PrimitiveHeap,
+        WorkQueues, arena_vec_access, {BaseIndex, HeapIndexHandle},
     },
 };
 
@@ -52,61 +50,94 @@ arena_vec_access!(
     MapHeapDataMut
 );
 
-impl<'gc> Map<'gc> {
-    pub(crate) fn entries_len(self, agent: &Agent) -> u32 {
-        self.get(agent).entries_len()
+impl Map<'_> {
+    pub(crate) fn entries(self, agent: &Agent) -> &KeyedEntries<(Value<'static>, Value<'static>)> {
+        self.get(agent).entries
     }
 
-    pub(crate) fn clear(self, agent: &mut Agent) {
-        self.get_mut(agent).clear();
-    }
-
-    pub(crate) fn get_entries(
+    pub(crate) fn entries_mut(
         self,
-        agent: &Agent,
-    ) -> (&[Option<Value<'gc>>], &[Option<Value<'gc>>]) {
-        let data = self.get(agent);
-        (data.keys, data.values)
+        agent: &mut Agent,
+    ) -> &mut KeyedEntries<(Value<'static>, Value<'static>)> {
+        self.get_mut(agent).entries
     }
 
-    pub(crate) fn get_map_data<'soa>(
+    /// The value that the Map has for the key.
+    pub(crate) fn value<'gc>(
         self,
-        maps: &'soa mut SoAVec<MapHeapData<'static>>,
-        arena: &impl PrimitiveHeapAccess,
-    ) -> (
-        &'soa HashTable<u32>,
-        &'soa [Option<Value<'gc>>],
-        &'soa [Option<Value<'gc>>],
-    ) {
-        let mut data = self.get_mut(maps);
-        data.rehash_if_needed_mut(arena);
-        let MapHeapDataMut {
-            map_data,
-            keys,
-            values,
+        agent: &mut Agent,
+        key: Value,
+        gc: NoGcScope<'gc, '_>,
+    ) -> Option<Value<'gc>> {
+        let Heap {
+            bigints,
+            numbers,
+            strings,
+            maps,
             ..
-        } = data;
-        (map_data.get_mut(), keys, values)
+        } = &mut agent.heap;
+        let key = canonicalize_keyed_collection_key(numbers, key);
+        let arena = PrimitiveHeap::new(bigints, numbers, strings);
+        let entries = self.get_direct_mut(maps).entries;
+        entries.get(key, &arena).map(|(_, value)| value.bind(gc))
     }
 
-    pub(crate) fn get_map_data_mut<'soa>(
+    /// Sets the value of the key, and adds the key if the Map doesn't have it.
+    pub(crate) fn insert<'gc>(
         self,
-        maps: &'soa mut SoAVec<MapHeapData<'static>>,
-        arena: &impl PrimitiveHeapAccess,
-    ) -> (
-        &'soa mut HashTable<u32>,
-        &'soa mut Vec<Option<Value<'static>>>,
-        &'soa mut Vec<Option<Value<'static>>>,
-    ) {
-        let mut data = self.get_mut(maps);
-        data.rehash_if_needed_mut(arena);
-        let MapHeapDataMut {
-            map_data,
-            keys,
-            values,
+        agent: &mut Agent,
+        key: Value,
+        value: Value,
+        gc: NoGcScope<'gc, '_>,
+    ) -> JsResult<'gc, ()> {
+        let Heap {
+            bigints,
+            numbers,
+            strings,
+            maps,
+            map_iterators,
+            alloc_counter,
             ..
-        } = data;
-        (map_data.get_mut(), keys, values)
+        } = &mut agent.heap;
+        let key = canonicalize_keyed_collection_key(numbers, key).unbind();
+        let value = value.unbind();
+        let arena = PrimitiveHeap::new(bigints, numbers, strings);
+        let entries = self.get_direct_mut(maps).entries;
+        if entries.has_many_gaps(map_iterators.len()) {
+            let moved = entries.close_gaps(&arena);
+            for iterator in map_iterators {
+                if iterator.map == Some(self.unbind()) {
+                    iterator.position = moved.follow(iterator.position);
+                }
+            }
+        }
+        if entries.is_full() && entries.get(key, &arena).is_none() {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::RangeError,
+                "Map maximum size exceeded",
+                gc,
+            ));
+        }
+        if let Some(entry) = entries.add((key, value), &arena) {
+            entry.1 = value;
+        } else {
+            *alloc_counter += KeyedEntries::<(Value, Value)>::ENTRY_BYTES;
+        }
+        Ok(())
+    }
+
+    /// Deletes a key and its value. Returns whether the Map had it.
+    pub(crate) fn remove(self, agent: &mut Agent, key: Value) -> bool {
+        let Heap {
+            bigints,
+            numbers,
+            strings,
+            maps,
+            ..
+        } = &mut agent.heap;
+        let key = canonicalize_keyed_collection_key(numbers, key);
+        let arena = PrimitiveHeap::new(bigints, numbers, strings);
+        self.get_direct_mut(maps).entries.delete(key, &arena)
     }
 }
 

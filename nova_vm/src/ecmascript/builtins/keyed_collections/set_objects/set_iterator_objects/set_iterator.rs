@@ -39,7 +39,7 @@ impl SetIterator<'_> {
             let created: SetIterator = agent.heap.create(SetIteratorHeapData {
                 object_index: None,
                 set: Some(set.unbind()),
-                next_index: 0,
+                position: 0,
                 kind,
             });
             created.create_backing_object(agent);
@@ -98,7 +98,8 @@ bindable_handle!(SetIteratorHeapData);
 pub(crate) struct SetIteratorHeapData<'a> {
     pub(crate) object_index: Option<OrdinaryObject<'a>>,
     pub(crate) set: Option<Set<'a>>,
-    pub(crate) next_index: usize,
+    /// Where the next entry is looked for, see [KeyedEntries](crate::ecmascript::KeyedEntries).
+    pub(crate) position: u64,
     pub(crate) kind: CollectionIteratorKind,
 }
 
@@ -107,7 +108,7 @@ impl HeapMarkAndSweep for SetIteratorHeapData<'static> {
         let Self {
             object_index,
             set,
-            next_index: _,
+            position: _,
             kind: _,
         } = self;
         object_index.mark_values(queues);
@@ -118,7 +119,7 @@ impl HeapMarkAndSweep for SetIteratorHeapData<'static> {
         let Self {
             object_index,
             set,
-            next_index: _,
+            position: _,
             kind: _,
         } = self;
         object_index.sweep_values(compactions);

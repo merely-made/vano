@@ -2,29 +2,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use core::hash::Hasher;
-
-use ahash::AHasher;
-
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
-        BuiltinIntrinsic, CollectionIteratorKind, ExceptionType, JsResult, Number, PropertyKey,
-        Realm, Set, SetHeapData, SetIterator, String, Value, builders::OrdinaryObjectBuilder,
-        call_function, canonicalize_keyed_collection_key, is_callable, same_value,
+        BuiltinIntrinsic, CollectionIteratorKind, ExceptionType, Function, JsResult, Number,
+        PropertyKey, Realm, Set, SetIterator, String, Value, builders::OrdinaryObjectBuilder,
+        call_function, is_callable,
     },
-    engine::{Bindable, GcScope, NoGcScope, Scopable},
-    heap::{
-        ArenaAccessSoA, ArenaAccessSoAMut, DirectArenaAccessSoA, DirectArenaAccessSoAMut, Heap,
-        IntrinsicFunctionIndexes, PrimitiveHeap, WellKnownSymbols,
-    },
+    engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped},
+    heap::{IntrinsicFunctionIndexes, WellKnownSymbols},
 };
-
-use crate::ecmascript::builtins::set::rehash_set_if_needed;
 
 pub(crate) struct SetPrototype;
 
-struct SetPrototypeAdd;
+pub(super) struct SetPrototypeAdd;
 impl Builtin for SetPrototypeAdd {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.add;
     const LENGTH: u8 = 1;
@@ -54,7 +45,7 @@ impl Builtin for SetPrototypeForEach {
     const LENGTH: u8 = 1;
     const BEHAVIOUR: Behaviour = Behaviour::Regular(SetPrototype::for_each);
 }
-struct SetPrototypeHas;
+pub(super) struct SetPrototypeHas;
 impl Builtin for SetPrototypeHas {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.has;
     const LENGTH: u8 = 1;
@@ -68,7 +59,7 @@ impl Builtin for SetPrototypeGetSize {
     const BEHAVIOUR: Behaviour = Behaviour::Regular(SetPrototype::get_size);
 }
 impl BuiltinGetter for SetPrototypeGetSize {}
-struct SetPrototypeValues;
+pub(super) struct SetPrototypeValues;
 impl Builtin for SetPrototypeValues {
     const NAME: String<'static> = BUILTIN_STRING_MEMORY.values;
     const LENGTH: u8 = 0;
@@ -93,53 +84,11 @@ impl SetPrototype {
         // 2. Perform ? RequireInternalSlot(S, [[SetData]]).
         let s = require_set_data_internal_slot(agent, this_value, gc)?;
 
-        let Heap {
-            bigints,
-            numbers,
-            strings,
-            sets,
-            alloc_counter,
-            ..
-        } = &mut agent.heap;
-        let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
-
         // 3. Set value to CanonicalizeKeyedCollectionKey(value).
-        let value = canonicalize_keyed_collection_key(&primitive_heap.numbers, value);
-
-        let set_heap_data = s.get_direct_mut(sets);
-        rehash_set_if_needed(
-            set_heap_data.set_data,
-            set_heap_data.values,
-            set_heap_data.needs_primitive_rehashing,
-            &primitive_heap,
-        );
-        let values = set_heap_data.values;
-        let set_data = set_heap_data.set_data.get_mut();
-        let hasher = |value: Value| {
-            let mut hasher = AHasher::default();
-            value.hash(&primitive_heap, &mut hasher);
-            hasher.finish()
-        };
-
-        let value_hash = hasher(value);
-
         // 4. For each element e of S.[[SetData]], do
         // a. If e is not empty and SameValue(e, value) is true, then
-        if let hashbrown::hash_table::Entry::Vacant(entry) = set_data.entry(
-            value_hash,
-            |hash_equal_index| {
-                let found_value = values[*hash_equal_index as usize].unwrap();
-                // Quick check: Equal values have the same value.
-                found_value == value || same_value(&primitive_heap, found_value, value)
-            },
-            |index_to_hash| hasher(values[*index_to_hash as usize].unwrap()),
-        ) {
-            // 5. Append value to S.[[SetData]].
-            let index = u32::try_from(values.len()).unwrap();
-            entry.insert(index);
-            values.push(Some(value.unbind()));
-            *alloc_counter += SetHeapData::ENTRY_BYTES;
-        }
+        // 5. Append value to S.[[SetData]].
+        s.insert(agent, value, gc)?;
         // i. Return S.
         // 6. Return S.
         Ok(s.into())
@@ -164,11 +113,7 @@ impl SetPrototype {
         // 3. For each element e of S.[[SetData]], do
         // a. Replace the element of S.[[SetData]] whose value is e with an
         // element whose value is EMPTY.
-        let data = s.get_mut(agent);
-        data.set_data.borrow_mut().clear();
-        data.values.clear();
-        data.needs_primitive_rehashing
-            .store(false, core::sync::atomic::Ordering::Relaxed);
+        s.entries_mut(agent).clear();
         // 4. Return undefined.
         Ok(Value::Undefined)
     }
@@ -191,50 +136,14 @@ impl SetPrototype {
         // 1. Let S be the this value.
         // 2. Perform ? RequireInternalSlot(S, [[SetData]]).
         let s = require_set_data_internal_slot(agent, this_value, gc)?;
-
-        let Heap {
-            bigints,
-            numbers,
-            strings,
-            sets,
-            ..
-        } = &mut agent.heap;
-        let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
-
         // 3. Set value to CanonicalizeKeyedCollectionKey(value).
-        let value = canonicalize_keyed_collection_key(numbers, value);
-        let mut hasher = AHasher::default();
-        let value_hash = {
-            value.hash(&primitive_heap, &mut hasher);
-            hasher.finish()
-        };
-        let set_heap_data = s.get_direct_mut(sets);
-        rehash_set_if_needed(
-            set_heap_data.set_data,
-            set_heap_data.values,
-            set_heap_data.needs_primitive_rehashing,
-            &primitive_heap,
-        );
-        let values = set_heap_data.values;
-        let set_data = set_heap_data.set_data.get_mut();
         // 4. For each element e of S.[[SetData]], do
-        if let Ok(entry) = set_data.find_entry(value_hash, |hash_equal_index| {
-            let found_value = values[*hash_equal_index as usize].unwrap();
-            // Quick check: Equal keys have the same value.
-            found_value == value || same_value(&primitive_heap, found_value, value)
-        }) {
-            // a. If e is not EMPTY and SameValue(e, value) is true, then
-            let index = *entry.get() as usize;
-            // i. Replace the element of S.[[SetData]] whose value is e with
-            // an element whose value is EMPTY.
-            values[index] = None;
-            let _ = entry.remove();
-            // ii. Return true.
-            Ok(true.into())
-        } else {
-            // 5. Return false.
-            Ok(false.into())
-        }
+        // a. If e is not EMPTY and SameValue(e, value) is true, then
+        // i. Replace the element of S.[[SetData]] whose value is e with an
+        //    element whose value is EMPTY.
+        // ii. Return true.
+        // 5. Return false.
+        Ok(s.remove(agent, value).into())
     }
 
     /// ### [24.2.4.6 Set.prototype.entries ( )](https://tc39.es/ecma262/#sec-set.prototype.entries)
@@ -302,7 +211,7 @@ impl SetPrototype {
         let this_arg = arguments.get(1).bind(nogc);
         // 1. Let S be the this value.
         // 2. Perform ? RequireInternalSlot(S, [[SetData]]).
-        let mut s = require_set_data_internal_slot(agent, this_value, nogc)
+        let s = require_set_data_internal_slot(agent, this_value, nogc)
             .unbind()?
             .bind(nogc);
         // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
@@ -313,46 +222,17 @@ impl SetPrototype {
                 gc.into_nogc(),
             ));
         };
-        // 4. Let entries be S.[[SetData]].
-        // 5. Let numEntries be the number of elements in entries.
-        // Note: We must use the values vector length, not the size. The size
-        // does not contain empty slots.
-        let mut num_entries = s.get(agent).values.len() as u32;
-
         let callback_fn = callback_fn.scope(agent, nogc);
         let scoped_s = s.scope(agent, nogc);
-        let scoped_this_arg = this_arg.scope(agent, nogc);
+        let this_arg = this_arg.scope(agent, nogc);
 
-        // 6. Let index be 0.
-        let mut index = 0;
-        // 7. Repeat, while index < numEntries,
-        while index < num_entries {
-            // a. Let e be entries[index].
-            let e = s.get(agent).values[index as usize];
-            // b. Set index to index + 1.
-            index += 1;
-            // c. If e is not EMPTY, then
-            if let Some(e) = e {
-                // i. Perform ? Call(callbackfn, thisArg, « e, e, S »).
-                call_function(
-                    agent,
-                    callback_fn.get(agent),
-                    scoped_this_arg.get(agent),
-                    Some(ArgumentsList::from_mut_slice(&mut [
-                        e.unbind(),
-                        e.unbind(),
-                        s.unbind().into(),
-                    ])),
-                    gc.reborrow(),
-                )
-                .unbind()?;
-                // ii. NOTE: The number of elements in entries may have increased during execution of callbackfn.
-                // iii. Set numEntries to the number of elements in entries.
-                s = scoped_s.get(agent).bind(gc.nogc());
-                num_entries = s.get(agent).values.len() as u32;
-            }
-        }
+        s.entries_mut(agent).enter_loop();
+        let result = call_for_each_value(agent, &scoped_s, callback_fn, this_arg, gc.reborrow())
+            .unbind()
+            .bind(gc.nogc());
+        scoped_s.get(agent).entries_mut(agent).leave_loop();
         // 8. Return undefined.
+        result.unbind()?;
         Ok(Value::Undefined)
     }
 
@@ -370,42 +250,11 @@ impl SetPrototype {
         // 2. Perform ? RequireInternalSlot(S, [[SetData]]).
         let s = require_set_data_internal_slot(agent, this_value, gc)?;
 
-        let Heap {
-            bigints,
-            numbers,
-            strings,
-            sets,
-            ..
-        } = &mut agent.heap;
-        let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
-        let set_heap_data = s.get_direct(sets);
-        rehash_set_if_needed(
-            set_heap_data.set_data,
-            set_heap_data.values,
-            set_heap_data.needs_primitive_rehashing,
-            &primitive_heap,
-        );
-        let values = set_heap_data.values;
-        let set_data = set_heap_data.set_data.borrow();
-
         // 3. Set value to CanonicalizeKeyedCollectionKey(value).
-        let value = canonicalize_keyed_collection_key(&primitive_heap, value);
-        let mut hasher = AHasher::default();
-        let value_hash = {
-            value.hash(&primitive_heap, &mut hasher);
-            hasher.finish()
-        };
         // 4. For each element e of S.[[SetData]], do
         // a. If e is not EMPTY and SameValue(e, value) is true, return true.
-        let found = set_data
-            .find(value_hash, |hash_equal_index| {
-                let found_value = values[*hash_equal_index as usize].unwrap();
-                // Quick check: Equal values have the same value.
-                found_value == value || same_value(&primitive_heap, found_value, value)
-            })
-            .is_some();
         // 5. Return false.
-        Ok(found.into())
+        Ok(s.contains(agent, value).into())
     }
 
     /// ### [24.2.4.14 get Set.prototype.size](https://tc39.es/ecma262/#sec-get-set.prototype.size)
@@ -424,7 +273,7 @@ impl SetPrototype {
         // 2. Perform ? RequireInternalSlot(S, [[SetData]]).
         let s = require_set_data_internal_slot(agent, this_value, gc)?;
         // 3. Let size be SetDataSize(S.[[SetData]]).
-        let size = s.get(agent).set_data.borrow().len() as u32;
+        let size = s.entries(agent).len();
         // 4. Return 𝔽(size).
         Ok(Number::from(size).into())
     }
@@ -494,8 +343,46 @@ impl SetPrototype {
     }
 }
 
+/// Steps 4 to 7 of [`SetPrototype::for_each`].
+fn call_for_each_value<'gc>(
+    agent: &mut Agent,
+    s: &Scoped<Set>,
+    callback_fn: Scoped<Function>,
+    this_arg: Scoped<Value>,
+    mut gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
+    // 4. Let entries be S.[[SetData]].
+    // 5. Let numEntries be the number of elements in entries.
+    // 6. Let index be 0.
+    let mut position = 0;
+    // 7. Repeat, while index < numEntries,
+    // a. Let e be entries[index].
+    // b. Set index to index + 1.
+    // c. If e is not EMPTY, then
+    // ii. NOTE: The number of elements in entries may have increased during
+    //     execution of callbackfn.
+    // iii. Set numEntries to the number of elements in entries.
+    while let Some((e, next)) = s.get(agent).entries(agent).next(position) {
+        position = next;
+        // i. Perform ? Call(callbackfn, thisArg, « e, e, S »).
+        call_function(
+            agent,
+            callback_fn.get(agent),
+            this_arg.get(agent),
+            Some(ArgumentsList::from_mut_slice(&mut [
+                e,
+                e,
+                s.get(agent).into(),
+            ])),
+            gc.reborrow(),
+        )
+        .unbind()?;
+    }
+    Ok(())
+}
+
 #[inline(always)]
-fn require_set_data_internal_slot<'a>(
+pub(super) fn require_set_data_internal_slot<'a>(
     agent: &mut Agent,
     value: Value,
     gc: NoGcScope<'a, '_>,

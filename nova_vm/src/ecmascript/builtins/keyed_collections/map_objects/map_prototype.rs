@@ -2,22 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use core::hash::Hasher;
-
-use ahash::AHasher;
-
 use crate::{
     ecmascript::{
         Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
-        BuiltinIntrinsic, CollectionIteratorKind, ExceptionType, HeapNumber, JsResult, Map,
-        MapHeapData, MapIterator, PropertyKey, Realm, String, Value,
-        builders::OrdinaryObjectBuilder, call_function, is_callable, same_value,
+        BuiltinIntrinsic, CollectionIteratorKind, ExceptionType, Function, HeapNumber, JsResult,
+        Map, MapIterator, Number, PropertyKey, Realm, String, Value,
+        builders::OrdinaryObjectBuilder, call_function, is_callable,
     },
-    engine::{Bindable, GcScope, NoGcScope, Scopable},
-    heap::{
-        ArenaAccess, ArenaAccessSoA, Heap, IntrinsicFunctionIndexes, PrimitiveHeap,
-        WellKnownSymbols,
-    },
+    engine::{Bindable, GcScope, NoGcScope, Scopable, Scoped},
+    heap::{ArenaAccess, IntrinsicFunctionIndexes, WellKnownSymbols},
 };
 
 pub(crate) struct MapPrototype;
@@ -108,7 +101,7 @@ impl MapPrototype {
         // 3. For each Record { [[Key]], [[Value]] } p of M.[[MapData]], do
         // a. Set p.[[Key]] to EMPTY.
         // b. Set p.[[Value]] to EMPTY.
-        m.clear(agent);
+        m.entries_mut(agent).clear();
         // 4. Return undefined.
         Ok(Value::Undefined)
     }
@@ -131,43 +124,14 @@ impl MapPrototype {
         let key = arguments.get(0).bind(gc);
         let m = require_map_data_internal_slot(agent, this_value, gc)?;
 
-        let Heap {
-            bigints,
-            numbers,
-            strings,
-            maps,
-            ..
-        } = &mut agent.heap;
-
         // 3. Set key to CanonicalizeKeyedCollectionKey(key).
-        let key = canonicalize_keyed_collection_key(numbers, key);
-        let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
-        let key_hash = {
-            let mut hasher = AHasher::default();
-            key.hash(&primitive_heap, &mut hasher);
-            hasher.finish()
-        };
         // 4. For each Record { [[Key]], [[Value]] } p of M.[[MapData]], do
-        let (map_data, keys, values) = m.get_map_data_mut(maps, &primitive_heap);
-
         // a. If p.[[Key]] is not EMPTY and SameValue(p.[[Key]], key) is true, then
-        if let Ok(entry) = map_data.find_entry(key_hash, |hash_equal_index| {
-            let found_key = keys[*hash_equal_index as usize].unwrap();
-            // Quick check: Equal keys have the same value.
-            found_key == key || same_value(&primitive_heap, found_key, key)
-        }) {
-            let index = *entry.get() as usize;
-            let _ = entry.remove();
-            // i. Set p.[[Key]] to EMPTY.
-            keys[index] = None;
-            // ii. Set p.[[Value]] to EMPTY.
-            values[index] = None;
-            // iii. Return true.
-            Ok(true.into())
-        } else {
-            // 5. Return false.
-            Ok(false.into())
-        }
+        // i. Set p.[[Key]] to EMPTY.
+        // ii. Set p.[[Value]] to EMPTY.
+        // iii. Return true.
+        // 5. Return false.
+        Ok(m.remove(agent, key).into())
     }
 
     /// ### [24.1.3.4 Map.prototype.entries ( )](https://tc39.es/ecma262/#sec-map.prototype.entries)
@@ -224,7 +188,7 @@ impl MapPrototype {
         let this_arg = arguments.get(1).bind(nogc);
         // 1. Let M be the this value.
         // 2. Perform ? RequireInternalSlot(M, [[MapData]]).
-        let mut m = require_map_data_internal_slot(agent, this_value, nogc)
+        let m = require_map_data_internal_slot(agent, this_value, nogc)
             .unbind()?
             .bind(nogc);
         // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
@@ -235,49 +199,17 @@ impl MapPrototype {
                 gc.into_nogc(),
             ));
         };
-
-        // 4. Let entries be M.[[MapData]].
-        // 5. Let numEntries be the number of elements in entries.
-        let mut num_entries = m.entries_len(agent);
-
         let this_arg = this_arg.scope(agent, nogc);
         let callback_fn = callback_fn.scope(agent, nogc);
         let scoped_m = m.scope(agent, nogc);
 
-        // 6. Let index be 0.
-        let mut index = 0;
-        // 7. Repeat, while index < numEntries,
-        while index < num_entries {
-            // a. Let e be entries[index].
-            let (keys, values) = m.get_entries(agent);
-            let entry_index = index;
-            // b. Set index to index + 1.
-            index += 1;
-            let k = keys[entry_index as usize];
-            // c. If e.[[Key]] is not EMPTY, then
-            if let Some(k) = k {
-                let v = values[entry_index as usize].unwrap();
-                // i. Perform ? Call(callbackfn, thisArg, « e.[[Value]], e.[[Key]], M »).
-                call_function(
-                    agent,
-                    callback_fn.get(agent),
-                    this_arg.get(agent),
-                    Some(ArgumentsList::from_mut_slice(&mut [
-                        v.unbind(),
-                        k.unbind(),
-                        m.unbind().into(),
-                    ])),
-                    gc.reborrow(),
-                )
-                .unbind()?;
-                // ii. NOTE: The number of elements in entries may have
-                //     increased during execution of callbackfn.
-                // iii. Set numEntries to the number of elements in entries.
-                m = scoped_m.get(agent).bind(gc.nogc());
-                num_entries = m.entries_len(agent);
-            }
-        }
+        m.entries_mut(agent).enter_loop();
+        let result = call_for_each_entry(agent, &scoped_m, callback_fn, this_arg, gc.reborrow())
+            .unbind()
+            .bind(gc.nogc());
+        scoped_m.get(agent).entries_mut(agent).leave_loop();
         // 8. Return undefined.
+        result.unbind()?;
         Ok(Value::Undefined)
     }
 
@@ -294,41 +226,14 @@ impl MapPrototype {
         // 2. Perform ? RequireInternalSlot(M, [[MapData]]).
         let m = require_map_data_internal_slot(agent, this_value, gc)?;
 
-        let Heap {
-            bigints,
-            numbers,
-            strings,
-            maps,
-            ..
-        } = &mut agent.heap;
-
         // 3. Set key to CanonicalizeKeyedCollectionKey(key).
-        let key = canonicalize_keyed_collection_key(numbers, key);
-        let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
-        let key_hash = {
-            let mut hasher = AHasher::default();
-            key.hash(&primitive_heap, &mut hasher);
-            hasher.finish()
-        };
-
         // 4. For each Record { [[Key]], [[Value]] } p of M.[[MapData]], do
-        let (map_data, keys, values) = m.get_map_data_mut(maps, &primitive_heap);
-
         // a. If p.[[Key]] is not EMPTY and SameValue(p.[[Key]], key) is true, return p.[[Value]].
-        let found = map_data.find(key_hash, |hash_equal_index| {
-            let found_key = keys[*hash_equal_index as usize].unwrap();
-            // Quick check: Equal keys have the same value.
-            found_key == key || same_value(&primitive_heap, found_key, key)
-        });
-        if let Some(index) = found {
-            Ok(values[*index as usize].unwrap().unbind().bind(gc))
-        } else {
-            // 5. Return undefined.
-            Ok(Value::Undefined)
-        }
+        // 5. Return undefined.
+        Ok(m.value(agent, key, gc).unwrap_or(Value::Undefined))
     }
 
-    /// ### [24.1.3.7 Map.prototype.has ( key )](https://tc39.es/ecma262/#sec-map.prototype.has)
+    /// ### [24.1.3.9 Map.prototype.has ( key )](https://tc39.es/ecma262/#sec-map.prototype.has)
     fn has<'gc>(
         agent: &mut Agent,
         this_value: Value,
@@ -341,38 +246,14 @@ impl MapPrototype {
         // 2. Perform ? RequireInternalSlot(M, [[MapData]]).
         let m = require_map_data_internal_slot(agent, this_value, gc)?;
 
-        let Heap {
-            bigints,
-            numbers,
-            strings,
-            maps,
-            ..
-        } = &mut agent.heap;
-
         // 3. Set key to CanonicalizeKeyedCollectionKey(key).
-        let key = canonicalize_keyed_collection_key(numbers, key);
-        let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
-        let key_hash = {
-            let mut hasher = AHasher::default();
-            key.hash(&primitive_heap, &mut hasher);
-            hasher.finish()
-        };
         // 4. For each Record { [[Key]], [[Value]] } p of M.[[MapData]], do
-        let (map_data, keys, _) = m.get_map_data(maps, &primitive_heap);
-
         // a. If p.[[Key]] is not EMPTY and SameValue(p.[[Key]], key) is true, return true.
         // 5. Return false.
-        let found = map_data
-            .find(key_hash, |hash_equal_index| {
-                let found_key = keys[*hash_equal_index as usize].unwrap();
-                // Quick check: Equal keys have the same value.
-                found_key == key || same_value(&primitive_heap, found_key, key)
-            })
-            .is_some();
-        Ok(found.into())
+        Ok(m.value(agent, key, gc).is_some().into())
     }
 
-    /// ### [24.1.3.8 Map.prototype.keys ( )](https://tc39.es/ecma262/#sec-map.prototype.keys)
+    /// ### [24.1.3.10 Map.prototype.keys ( )](https://tc39.es/ecma262/#sec-map.prototype.keys)
     fn keys<'gc>(
         agent: &mut Agent,
         this_value: Value,
@@ -389,7 +270,7 @@ impl MapPrototype {
         Ok(MapIterator::from_map(agent, m, CollectionIteratorKind::Key).into())
     }
 
-    /// ### [24.1.3.9 Map.prototype.set ( key, value )](https://tc39.es/ecma262/#sec-map.prototype.set)
+    /// ### [24.1.3.11 Map.prototype.set ( key, value )](https://tc39.es/ecma262/#sec-map.prototype.set)
     fn set<'gc>(
         agent: &mut Agent,
         this_value: Value,
@@ -403,59 +284,19 @@ impl MapPrototype {
         // 2. Perform ? RequireInternalSlot(M, [[MapData]]).
         let m = require_map_data_internal_slot(agent, this_value, gc)?;
 
-        let Heap {
-            bigints,
-            numbers,
-            strings,
-            maps,
-            alloc_counter,
-            ..
-        } = &mut agent.heap;
-        let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
-        let (map_data, keys, values) = m.get_map_data_mut(maps, &primitive_heap);
-
         // 3. Set key to CanonicalizeKeyedCollectionKey(key).
-        let key = canonicalize_keyed_collection_key(numbers, key);
-        let hasher = |value: Value| {
-            let mut hasher = AHasher::default();
-            value.hash(&primitive_heap, &mut hasher);
-            hasher.finish()
-        };
-        let key_hash = hasher(key);
-
         // 4. For each Record { [[Key]], [[Value]] } p of M.[[MapData]], do
         // a. If p.[[Key]] is not EMPTY and SameValue(p.[[Key]], key) is true, then
-        let entry = map_data.entry(
-            key_hash,
-            |hash_equal_index| {
-                let found_key = keys[*hash_equal_index as usize].unwrap();
-                // Quick check: Equal keys have the same value.
-                found_key == key || same_value(&primitive_heap, found_key, key)
-            },
-            |index_to_hash| hasher(keys[*index_to_hash as usize].unwrap()),
-        );
-        match entry {
-            hashbrown::hash_table::Entry::Occupied(occupied) => {
-                let index = *occupied.get();
-                // i. Set p.[[Value]] to value.
-                values[index as usize] = Some(value.unbind());
-                // ii. Return M.
-            }
-            hashbrown::hash_table::Entry::Vacant(vacant) => {
-                // 5. Let p be the Record { [[Key]]: key, [[Value]]: value }.
-                // 6. Append p to M.[[MapData]].
-                let index = u32::try_from(values.len()).unwrap();
-                vacant.insert(index);
-                keys.push(Some(key.unbind()));
-                values.push(Some(value.unbind()));
-                *alloc_counter += MapHeapData::ENTRY_BYTES;
-            }
-        }
+        // i. Set p.[[Value]] to value.
+        // ii. Return M.
+        // 5. Let p be the Record { [[Key]]: key, [[Value]]: value }.
+        // 6. Append p to M.[[MapData]].
+        m.insert(agent, key, value, gc)?;
         // 7. Return M.
         Ok(m.into())
     }
 
-    /// ### [24.1.3.10 get Map.prototype.size](https://tc39.es/ecma262/#sec-get-map.prototype.size)
+    /// ### [24.1.3.12 get Map.prototype.size](https://tc39.es/ecma262/#sec-get-map.prototype.size)
     fn get_size<'gc>(
         agent: &mut Agent,
         this_value: Value,
@@ -464,11 +305,11 @@ impl MapPrototype {
     ) -> JsResult<'gc, Value<'gc>> {
         let gc = gc.into_nogc();
         let m = require_map_data_internal_slot(agent, this_value, gc)?;
-        let count = m.get(agent).size();
+        let count = m.entries(agent).len();
         Ok(count.into())
     }
 
-    /// ### [24.1.3.11 Map.prototype.values ( )](https://tc39.es/ecma262/#sec-map.prototype.values)
+    /// ### [24.1.3.13 Map.prototype.values ( )](https://tc39.es/ecma262/#sec-map.prototype.values)
     fn values<'gc>(
         agent: &mut Agent,
         this_value: Value,
@@ -526,6 +367,44 @@ impl MapPrototype {
     }
 }
 
+/// Steps 4 to 7 of [`MapPrototype::for_each`].
+fn call_for_each_entry<'gc>(
+    agent: &mut Agent,
+    m: &Scoped<Map>,
+    callback_fn: Scoped<Function>,
+    this_arg: Scoped<Value>,
+    mut gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, ()> {
+    // 4. Let entries be M.[[MapData]].
+    // 5. Let numEntries be the number of elements in entries.
+    // 6. Let index be 0.
+    let mut position = 0;
+    // 7. Repeat, while index < numEntries,
+    // a. Let e be entries[index].
+    // b. Set index to index + 1.
+    // c. If e.[[Key]] is not EMPTY, then
+    // ii. NOTE: The number of elements in entries may have increased during
+    //     execution of callbackfn.
+    // iii. Set numEntries to the number of elements in entries.
+    while let Some(((key, value), next)) = m.get(agent).entries(agent).next(position) {
+        position = next;
+        // i. Perform ? Call(callbackfn, thisArg, « e.[[Value]], e.[[Key]], M »).
+        call_function(
+            agent,
+            callback_fn.get(agent),
+            this_arg.get(agent),
+            Some(ArgumentsList::from_mut_slice(&mut [
+                value,
+                key,
+                m.get(agent).into(),
+            ])),
+            gc.reborrow(),
+        )
+        .unbind()?;
+    }
+    Ok(())
+}
+
 #[inline(always)]
 fn require_map_data_internal_slot<'a>(
     agent: &mut Agent,
@@ -550,14 +429,19 @@ pub(crate) fn canonicalize_keyed_collection_key<'gc, T>(agent: &T, key: Value<'g
 where
     HeapNumber<'gc>: ArenaAccess<T, Output = f64>,
 {
+    let number = match key {
+        Value::SmallF64(key) => key.into_f64(),
+        Value::Number(key) => *key.get(agent),
+        _ => return key,
+    };
     // 1. If key is -0𝔽, return +0𝔽.
-    if let Value::SmallF64(key) = key {
-        // Note: Only f32 should hold -0.
-        if key.into_f64() == -0.0 {
-            return 0.into();
-        }
-    } else if let Value::Number(key) = key {
-        debug_assert_ne!(*key.get(agent), -0.0, "HeapNumber should never be -0.0");
+    if number == 0.0 {
+        return 0.into();
+    }
+    // NOTE: All NaNs are the same value, but not all of them have the same
+    // bits, and keys are looked up by their bits.
+    if number.is_nan() {
+        return Number::nan().into();
     }
     // 2. Return key.
     key

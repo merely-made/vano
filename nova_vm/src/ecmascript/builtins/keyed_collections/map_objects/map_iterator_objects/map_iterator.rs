@@ -40,7 +40,7 @@ impl MapIterator<'_> {
             let created: MapIterator = agent.heap.create(MapIteratorHeapData {
                 object_index: None,
                 map: Some(map.unbind()),
-                next_index: 0,
+                position: 0,
                 kind,
             });
             created.create_backing_object(agent);
@@ -97,7 +97,8 @@ impl HeapSweepWeakReference for MapIterator<'static> {
 pub(crate) struct MapIteratorHeapData<'a> {
     pub(crate) object_index: Option<OrdinaryObject<'a>>,
     pub(crate) map: Option<Map<'a>>,
-    pub(crate) next_index: usize,
+    /// Where the next entry is looked for, see [KeyedEntries](crate::ecmascript::KeyedEntries).
+    pub(crate) position: u64,
     pub(crate) kind: CollectionIteratorKind,
 }
 
@@ -108,7 +109,7 @@ impl HeapMarkAndSweep for MapIteratorHeapData<'static> {
         let Self {
             object_index,
             map,
-            next_index: _,
+            position: _,
             kind: _,
         } = self;
         object_index.mark_values(queues);
@@ -119,7 +120,7 @@ impl HeapMarkAndSweep for MapIteratorHeapData<'static> {
         let Self {
             object_index,
             map,
-            next_index: _,
+            position: _,
             kind: _,
         } = self;
         object_index.sweep_values(compactions);

@@ -2,23 +2,17 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use core::hash::Hasher;
-
-use ahash::AHasher;
-
+use super::set_prototype::SetPrototypeAdd;
 use crate::{
     ecmascript::{
-        Agent, ArgumentsList, ArrayHeap, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
+        Agent, ArgumentsList, BUILTIN_STRING_MEMORY, Behaviour, Builtin, BuiltinGetter,
         BuiltinIntrinsicConstructor, ExceptionType, Function, IteratorRecord, JsResult, Object,
-        PropertyKey, ProtoIntrinsics, Realm, Set, SetHeapData, String, Value,
-        builders::BuiltinFunctionBuilder, call_function, canonicalize_keyed_collection_key, get,
-        get_iterator, if_abrupt_close_iterator, is_callable, iterator_step_value,
-        ordinary_create_from_constructor, same_value, throw_not_callable,
+        PropertyKey, ProtoIntrinsics, Realm, Set, String, Value, builders::BuiltinFunctionBuilder,
+        call_function, get, get_iterator, if_abrupt_close_iterator, is_callable,
+        iterator_step_value, ordinary_create_from_constructor, throw_not_callable,
     },
     engine::{Bindable, GcScope, Scopable},
-    heap::{
-        DirectArenaAccessSoAMut, Heap, IntrinsicConstructorIndexes, PrimitiveHeap, WellKnownSymbols,
-    },
+    heap::{ArenaAccess, IntrinsicConstructorIndexes, WellKnownSymbols},
 };
 
 pub(crate) struct SetConstructor;
@@ -107,78 +101,25 @@ impl SetConstructor {
                 gc.into_nogc(),
             ));
         };
+        let is_plain_adder = matches!(
+            adder,
+            Function::BuiltinFunction(adder)
+                if adder.get(agent).behaviour == SetPrototypeAdd::BEHAVIOUR
+        );
         let adder = adder.scope(agent, gc.nogc());
-        if let Value::Array(iterable) = scoped_iterable.get(agent) {
+        if is_plain_adder && let Value::Array(iterable) = scoped_iterable.get(agent) {
             let iterable = iterable.bind(gc.nogc());
             if iterable.is_trivial(agent) && iterable.is_trivially_iterable(agent, gc.nogc()) {
                 // Accessorless, holeless array with standard Array values
                 // iterator. We can fast-path this.
                 let set = scoped_set.get(agent).bind(gc.nogc());
-                let Value::Array(iterable) = scoped_iterable.get(agent).bind(gc.nogc()) else {
-                    unreachable!()
-                };
-                let Heap {
-                    elements,
-                    arrays,
-                    bigints,
-                    numbers,
-                    strings,
-                    sets,
-                    alloc_counter,
-                    ..
-                } = &mut agent.heap;
-                let array_heap = ArrayHeap::new(elements, arrays);
-                let primitive_heap = PrimitiveHeap::new(bigints, numbers, strings);
-
-                let mut set_heap_data = set.get_direct_mut(sets);
-                let values = &mut set_heap_data.values;
-                let set_data = set_heap_data.set_data.get_mut();
-
-                let hasher = |value: Value| {
-                    let mut hasher = AHasher::default();
-                    value.hash(&primitive_heap, &mut hasher);
-                    hasher.finish()
-                };
-
-                let iterable_elements = iterable.get_elements(&array_heap);
-                let iterable_length = iterable_elements.len() as usize;
-                values.reserve(iterable_length);
-                // Note: There should be no items in the set data. Hence the
-                // hasher function should never be called.
-                assert!(set_data.is_empty());
-                set_data.reserve(iterable_length, |_| unreachable!());
-                iterable_elements
-                    .get_storage(&array_heap)
-                    .values
-                    .iter()
-                    .for_each(|value| {
-                        let value = canonicalize_keyed_collection_key(numbers, value.unwrap());
-                        let value_hash = hasher(value);
-                        let next_index = values.len() as u32;
-                        let entry = set_data.entry(
-                            value_hash,
-                            |hash_equal_index| {
-                                let found_value = values[*hash_equal_index as usize].unwrap();
-                                found_value == value
-                                    || same_value(&primitive_heap, found_value, value)
-                            },
-                            |index_to_hash| hasher(values[*index_to_hash as usize].unwrap()),
-                        );
-                        match entry {
-                            hashbrown::hash_table::Entry::Occupied(occupied) => {
-                                // We have duplicates in the array. Latter
-                                // ones overwrite earlier ones.
-                                let index = *occupied.get();
-                                values[index as usize] = Some(value.unbind());
-                            }
-                            hashbrown::hash_table::Entry::Vacant(vacant) => {
-                                vacant.insert(next_index);
-                                values.push(Some(value.unbind()));
-                                *alloc_counter += SetHeapData::ENTRY_BYTES;
-                            }
-                        }
-                    });
-                return Ok(set.unbind().into());
+                let length = iterable.len(agent);
+                set.entries_mut(agent).reserve(length as usize);
+                for index in 0..length as usize {
+                    let value = iterable.as_slice(agent)[index].unwrap();
+                    set.insert(agent, value, gc.nogc()).unbind()?;
+                }
+                return Ok(scoped_set.get(agent).into());
             }
         }
         // 7. Let iteratorRecord be ? GetIterator(iterable, SYNC).

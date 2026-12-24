@@ -52,58 +52,33 @@ impl MapIteratorPrototype {
         // a. Let entries be map.[[MapData]].
         // c. Let numEntries be the number of elements in entries.
         // d. Repeat, while index < numEntries,
-        while iterator.get(agent).next_index < map.entries_len(agent) as usize {
-            // i. Let e be entries[index].
-            // ii. Set index to index + 1.
-            let index = iterator.get(agent).next_index;
-            iterator.get_mut(agent).next_index += 1;
+        // i. Let e be entries[index].
+        // ii. Set index to index + 1.
+        // iii. If e.[[Key]] is not EMPTY, then
+        let position = iterator.get(agent).position;
+        let Some(((key, value), position)) = map.entries(agent).next(position) else {
+            // e. Return undefined.
+            iterator.get_mut(agent).map = None;
+            return create_iter_result_object(agent, Value::Undefined, true, gc).map(|o| o.into());
+        };
+        iterator.get_mut(agent).position = position;
 
-            let (keys, values) = map.get_entries(agent);
-            let result = match iterator.get(agent).kind {
-                CollectionIteratorKind::Key => {
-                    // iii. If e.[[Key]] is not EMPTY, then
-                    //   1. If kind is KEY, then
-                    //     a. Let result be e.[[Key]].
-                    let Some(key) = keys[index] else {
-                        continue;
-                    };
-                    key
-                }
-                CollectionIteratorKind::Value => {
-                    // iii. If e.[[Key]] is not EMPTY, then
-                    //   2. If kind is VALUE, then
-                    //     a. Let result be e.[[Value]].
-                    let Some(value) = values[index] else {
-                        continue;
-                    };
-                    value
-                }
-                CollectionIteratorKind::KeyAndValue => {
-                    // iii. If e.[[Key]] is not EMPTY, then
-                    //   3. Else,
-                    //     a. Assert: kind is KEY+VALUE.
-                    //     b. Let result be CreateArrayFromList(« e.[[Key]], e.[[Value]] »).
-                    let Some(key) = keys[index] else {
-                        continue;
-                    };
-                    let value = values[index].unwrap();
-                    create_array_from_list(agent, &[key, value], gc).into()
-                }
-            };
-
-            // 4. Perform ? GeneratorYield(CreateIteratorResultObject(result, false)).
-            return create_iter_result_object(agent, result, false, gc.into_nogc())
-                .map(|o| o.into());
-        }
-
-        debug_assert_eq!(
-            iterator.get(agent).next_index,
-            map.entries_len(agent) as usize
-        );
-
-        // e. Return undefined.
-        iterator.get_mut(agent).map = None;
-        create_iter_result_object(agent, Value::Undefined, true, gc.into_nogc()).map(|o| o.into())
+        let result = match iterator.get(agent).kind {
+            // 1. If kind is KEY, then
+            //   a. Let result be e.[[Key]].
+            CollectionIteratorKind::Key => key,
+            // 2. If kind is VALUE, then
+            //   a. Let result be e.[[Value]].
+            CollectionIteratorKind::Value => value,
+            // 3. Else,
+            //   a. Assert: kind is KEY+VALUE.
+            //   b. Let result be CreateArrayFromList(« e.[[Key]], e.[[Value]] »).
+            CollectionIteratorKind::KeyAndValue => {
+                create_array_from_list(agent, &[key, value], gc).into()
+            }
+        };
+        // 4. Perform ? GeneratorYield(CreateIteratorResultObject(result, false)).
+        create_iter_result_object(agent, result, false, gc).map(|o| o.into())
     }
 
     pub(crate) fn create_intrinsic(agent: &mut Agent, realm: Realm<'static>) {

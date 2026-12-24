@@ -8,12 +8,15 @@ pub(crate) use data::*;
 
 use crate::{
     ecmascript::{
-        Agent, InternalMethods, InternalSlots, OrdinaryObject, ProtoIntrinsics, object_handle,
+        Agent, ExceptionType, InternalMethods, InternalSlots, JsResult, OrdinaryObject,
+        ProtoIntrinsics, Value, builtins::keyed_collections::KeyedEntries,
+        canonicalize_keyed_collection_key, object_handle,
     },
-    engine::Bindable,
+    engine::{Bindable, NoGcScope},
     heap::{
-        ArenaAccessSoA, ArenaAccessSoAMut, CompactionLists, CreateHeapData, Heap, HeapMarkAndSweep,
-        HeapSweepWeakReference, WorkQueues, arena_vec_access, {BaseIndex, HeapIndexHandle},
+        ArenaAccessSoA, ArenaAccessSoAMut, CompactionLists, CreateHeapData,
+        DirectArenaAccessSoAMut, Heap, HeapMarkAndSweep, HeapSweepWeakReference, PrimitiveHeap,
+        WorkQueues, arena_vec_access, {BaseIndex, HeapIndexHandle},
     },
 };
 
@@ -38,7 +41,84 @@ pub struct Set<'a>(BaseIndex<'a, SetHeapData<'static>>);
 object_handle!(Set);
 arena_vec_access!(soa: Set, 'a, SetHeapData, sets, SetHeapDataRef, SetHeapDataMut);
 
-impl<'gc> Set<'gc> {}
+impl Set<'_> {
+    pub(crate) fn entries(self, agent: &Agent) -> &KeyedEntries<Value<'static>> {
+        self.get(agent).entries
+    }
+
+    pub(crate) fn entries_mut(self, agent: &mut Agent) -> &mut KeyedEntries<Value<'static>> {
+        self.get_mut(agent).entries
+    }
+
+    /// ### [24.2.1.3 SetDataHas ( setData, value )](https://tc39.es/ecma262/#sec-setdatahas)
+    pub(crate) fn contains(self, agent: &mut Agent, value: Value) -> bool {
+        let Heap {
+            bigints,
+            numbers,
+            strings,
+            sets,
+            ..
+        } = &mut agent.heap;
+        let value = canonicalize_keyed_collection_key(numbers, value);
+        let arena = PrimitiveHeap::new(bigints, numbers, strings);
+        let entries = self.get_direct_mut(sets).entries;
+        entries.get(value, &arena).is_some()
+    }
+
+    /// Adds a value unless the Set has it.
+    pub(crate) fn insert<'gc>(
+        self,
+        agent: &mut Agent,
+        value: Value,
+        gc: NoGcScope<'gc, '_>,
+    ) -> JsResult<'gc, ()> {
+        let Heap {
+            bigints,
+            numbers,
+            strings,
+            sets,
+            set_iterators,
+            alloc_counter,
+            ..
+        } = &mut agent.heap;
+        let value = canonicalize_keyed_collection_key(numbers, value).unbind();
+        let arena = PrimitiveHeap::new(bigints, numbers, strings);
+        let entries = self.get_direct_mut(sets).entries;
+        if entries.has_many_gaps(set_iterators.len()) {
+            let moved = entries.close_gaps(&arena);
+            for iterator in set_iterators {
+                if iterator.set == Some(self.unbind()) {
+                    iterator.position = moved.follow(iterator.position);
+                }
+            }
+        }
+        if entries.is_full() && entries.get(value, &arena).is_none() {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::RangeError,
+                "Set maximum size exceeded",
+                gc,
+            ));
+        }
+        if entries.add(value, &arena).is_none() {
+            *alloc_counter += KeyedEntries::<Value>::ENTRY_BYTES;
+        }
+        Ok(())
+    }
+
+    /// Deletes a value. Returns whether the Set had it.
+    pub(crate) fn remove(self, agent: &mut Agent, value: Value) -> bool {
+        let Heap {
+            bigints,
+            numbers,
+            strings,
+            sets,
+            ..
+        } = &mut agent.heap;
+        let value = canonicalize_keyed_collection_key(numbers, value);
+        let arena = PrimitiveHeap::new(bigints, numbers, strings);
+        self.get_direct_mut(sets).entries.delete(value, &arena)
+    }
+}
 
 impl<'a> InternalSlots<'a> for Set<'a> {
     const DEFAULT_PROTOTYPE: ProtoIntrinsics = ProtoIntrinsics::Set;
@@ -90,12 +170,10 @@ impl<'a> CreateHeapData<SetHeapData<'a>, Set<'a>> for Heap {
 impl HeapMarkAndSweep for SetHeapDataRef<'_, 'static> {
     fn mark_values(&self, queues: &mut WorkQueues) {
         let Self {
-            set_data: _,
-            values,
+            entries,
             object_index,
-            needs_primitive_rehashing: _,
         } = self;
-        values.mark_values(queues);
+        entries.mark_values(queues);
         object_index.mark_values(queues);
     }
 
@@ -105,42 +183,20 @@ impl HeapMarkAndSweep for SetHeapDataRef<'_, 'static> {
 }
 
 impl HeapMarkAndSweep for SetHeapDataMut<'_, 'static> {
-    fn mark_values(&self, queues: &mut WorkQueues) {
-        let Self {
-            set_data: _,
-            values,
-            object_index,
-            needs_primitive_rehashing: _,
-        } = self;
-        values.mark_values(queues);
-        object_index.mark_values(queues);
+    fn mark_values(&self, _: &mut WorkQueues) {
+        unreachable!()
     }
 
     fn sweep_values(&mut self, compactions: &CompactionLists) {
         let Self {
-            set_data: _,
-            values,
+            entries,
             object_index,
-            needs_primitive_rehashing,
         } = self;
+        entries.sweep_values(compactions);
         object_index.sweep_values(compactions);
-        let mut moved = false;
-        for value in values.iter_mut() {
-            let Some(value) = value else {
-                continue;
-            };
-            let old_value = *value;
-            value.sweep_values(compactions);
-            // A value that moved hashes differently now; the table is rebuilt
-            // before the next lookup (see rehash_set_if_needed).
-            moved |= old_value != *value;
-        }
-        if moved {
-            needs_primitive_rehashing.store(true, core::sync::atomic::Ordering::Relaxed);
-        }
     }
 
     fn external_bytes(&self) -> usize {
-        self.values.len() * SetHeapData::ENTRY_BYTES
+        self.entries.external_bytes()
     }
 }
