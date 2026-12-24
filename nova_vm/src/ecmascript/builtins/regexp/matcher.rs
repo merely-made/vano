@@ -158,19 +158,47 @@ fn characters(source: &Wtf8, flags: RegExpFlags) -> Vec<u32> {
 /// With the flags `u` and `v`, `regress` 0.12 looks for the second half of a
 /// surrogate pair behind every escaped first half, and loses its place when a
 /// different escape stands there: `/\ud83d\ud83d\udc38/u`. In the classes of
-/// the flag `v` it reads `\b` as a "b".
+/// the flag `v` it reads `\b` as a "b", refuses two different punctuation marks
+/// side by side (`/[<>]/v`, only the same one twice is reserved), and forgets
+/// what stands before a second character `&`: `/[a&]/v`.
 fn code_points(characters: Vec<u32>, nested_classes: bool) -> Vec<u32> {
-    let [backslash, bracket, closing_bracket, brace, b, u] =
-        ['\\', '[', ']', '{', 'b', 'u'].map(u32::from);
+    let [
+        backslash,
+        bracket,
+        closing_bracket,
+        brace,
+        b,
+        u,
+        caret,
+        ampersand,
+    ] = ['\\', '[', ']', '{', 'b', 'u', '^', '&'].map(u32::from);
+    let is_reserved_twice = |character: u32| {
+        char::from_u32(character).is_some_and(|character| "&!#$%*+,.:;<=>?@^`~".contains(character))
+    };
 
     let mut points = Vec::with_capacity(characters.len());
     let mut class_depth = 0_usize;
     let mut rest = characters.as_slice();
     while let Some((&character, after)) = rest.split_first() {
         rest = after;
+        if class_depth > 0 && is_reserved_twice(character) {
+            let next = rest.first().copied();
+            if character == ampersand && next == Some(ampersand) {
+                points.push(character);
+                rest = &rest[1..];
+            } else if character == ampersand || next.is_some_and(is_reserved_twice) {
+                points.push(backslash);
+            }
+        }
         points.push(character);
         if character == bracket && nested_classes {
             class_depth += 1;
+            if let Some((&next, after)) = rest.split_first()
+                && next == caret
+            {
+                points.push(caret);
+                rest = after;
+            }
         } else if character == closing_bracket {
             class_depth = class_depth.saturating_sub(1);
         } else if character == backslash
@@ -600,6 +628,27 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert_eq!(found.join(" "), expected, "/{source}/{names}");
+        }
+    }
+
+    #[test]
+    fn different_punctuation_marks_stand_side_by_side_in_classes() {
+        for (source, text, expected) in [
+            ("[<>]+", "a<><b", Some(1..4)),
+            ("[^<>]+", "<ab>", Some(1..3)),
+            ("[^^?]+", "^ab?", Some(1..3)),
+            ("[x&!&?]+", "a&!?&x", Some(1..6)),
+            ("[[!-~]&&[?<]]+", "a<?!", Some(1..3)),
+            ("[[<?]&&[<>]&&<]+", "><?!", Some(1..2)),
+            ("[<&&[<?]]+", "><?!", Some(1..2)),
+            ("[a&]+", "<a&>", Some(1..3)),
+            ("[\\q{<>|?!a}]", "<?!a", Some(1..4)),
+            ("[.*[$^]]+", "a.$*^b", Some(1..5)),
+            ("[!-<>]+", "a!:>?", Some(1..4)),
+        ] {
+            let text = CodeUnits::Ascii(text);
+            let found = matcher(source, "v").find(text, 0, false);
+            assert_eq!(found.map(|found| found.range()), expected, "/{source}/v");
         }
     }
 
