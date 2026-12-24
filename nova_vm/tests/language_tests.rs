@@ -442,3 +442,8 @@ fn large_array_tests() {
 fn object_spread_tests() {
     run_test_file("objectSpread.test.js");
 }
+
+#[test]
+fn async_iterator_close_tests() {
+    run_test_file("asyncIteratorClose.test.js");
+}

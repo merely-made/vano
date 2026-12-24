@@ -851,7 +851,7 @@ impl Vm {
             }
             Instruction::IteratorCloseWithError => execute_iterator_close_with_error(agent, vm, gc),
             Instruction::AsyncIteratorCloseWithError => {
-                if execute_async_iterator_close_with_error(agent, vm, gc) {
+                if execute_async_iterator_close_with_error(agent, vm, gc)? {
                     return Ok(ContinuationKind::Await);
                 }
             }

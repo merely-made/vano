@@ -3097,7 +3097,7 @@ pub(super) fn execute_async_iterator_close<'gc>(
     agent: &mut Agent,
     vm: &mut Vm,
     instr: Instr,
-    gc: GcScope<'gc, '_>,
+    mut gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, bool> {
     if !vm
         .get_active_iterator()
@@ -3110,8 +3110,10 @@ pub(super) fn execute_async_iterator_close<'gc>(
         agent,
         vm,
         |agent, gc| ActiveIterator::new(agent, gc.nogc()).r#return(agent, None, gc),
-        gc,
-    )?;
+        gc.reborrow(),
+    )
+    .unbind()?
+    .bind(gc.nogc());
     if let Some(result) = result {
         // AsyncIteratorClose
         // Iterator return method did return a value: we should
@@ -3119,6 +3121,7 @@ pub(super) fn execute_async_iterator_close<'gc>(
         // result into the stack, and perform an Await.
         let result = vm.result.replace(result.unbind());
         vm.stack.push(result.unwrap_or(Value::Undefined));
+        execute_await_promise_resolve(agent, vm, gc)?;
         return Ok(true);
     }
     vm.ip = instr.get_jump_slot();
@@ -3146,11 +3149,11 @@ pub(super) fn execute_iterator_close_with_error(agent: &mut Agent, vm: &mut Vm, 
     // throw or an IteratorPop followed by a throw.
 }
 
-pub(super) fn execute_async_iterator_close_with_error(
+pub(super) fn execute_async_iterator_close_with_error<'gc>(
     agent: &mut Agent,
     vm: &mut Vm,
-    gc: GcScope,
-) -> bool {
+    mut gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, bool> {
     if vm
         .get_active_iterator()
         .requires_return_call(agent, gc.nogc())
@@ -3159,7 +3162,7 @@ pub(super) fn execute_async_iterator_close_with_error(
             agent,
             vm,
             |agent, gc| ActiveIterator::new(agent, gc.nogc()).r#return(agent, None, gc),
-            gc,
+            gc.reborrow(),
         );
         if let Ok(Some(value)) = inner_result_value {
             // ### 7.4.13 AsyncIteratorClose
@@ -3189,8 +3192,10 @@ pub(super) fn execute_async_iterator_close_with_error(
             // will trigger our exception handler which will skip
             // the exception handler pop instruction but otherwise
             // continue as above. As a result, our error is always
-            // rethrown.
-            return true;
+            // rethrown. The same goes for an error from turning the
+            // value into a promise.
+            execute_await_promise_resolve(agent, vm, gc)?;
+            return Ok(true);
         }
     }
     // If we did not find a return method or get a value to await
@@ -3199,7 +3204,7 @@ pub(super) fn execute_async_iterator_close_with_error(
     // do not manually rethrow as there may be more steps between
     // this and the final Throw instruction.
     vm.ip += 2;
-    false
+    Ok(false)
 }
 
 pub(super) fn execute_create_unmapped_arguments_object<'gc>(
