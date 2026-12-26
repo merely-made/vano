@@ -280,6 +280,31 @@ impl<'a> Reference<'a> {
         }
     }
 
+    /// Get the name and the receiver of an assignment to the reference.
+    /// Variables live on the global object or on the object of a `with`
+    /// statement when a \[\[Set]] method has to finish their assignment.
+    ///
+    /// ## Panics
+    ///
+    /// Panics if the referenced name is not a PropertyKey yet.
+    pub(crate) fn assignment_target<'gc>(
+        &self,
+        agent: &Agent,
+        gc: NoGcScope<'gc, '_>,
+    ) -> (PropertyKey<'gc>, Value<'gc>) {
+        let (name, receiver) = match self {
+            Reference::Unresolvable(name) | Reference::UnresolvableStrict(name) => (
+                name.to_property_key(),
+                get_global_object(agent, gc).unbind().into(),
+            ),
+            Reference::Variable(v) | Reference::VariableStrict(v) => {
+                (v.referenced_name.to_property_key(), self.this_value(agent))
+            }
+            _ => (self.referenced_name_property_key(), self.this_value(agent)),
+        };
+        (name.unbind().bind(gc), receiver.unbind().bind(gc))
+    }
+
     /// Get \[\[Base]] as a Value.
     ///
     /// ## Panics

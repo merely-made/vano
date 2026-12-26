@@ -3501,8 +3501,8 @@ fn handle_set_value_break<'gc>(
         | ControlFlow::Continue(SetResult::Unwritable)
         | ControlFlow::Continue(SetResult::Accessor) => Ok(()),
         ControlFlow::Continue(SetResult::Proxy(proxy)) => {
-            let p = reference.referenced_name_property_key();
-            let receiver = reference.this_value(agent);
+            let (p, receiver) = reference.assignment_target(agent, gc.nogc());
+            let (p, receiver) = (p.unbind(), receiver.unbind());
             let strict = reference.strict();
             with_vm_gc(
                 agent,
